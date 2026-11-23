@@ -34,6 +34,7 @@ public enum AppPreferences {
 public final class AppAppearancePreferences {
     public private(set) var showsDockIcon: Bool
     public private(set) var showsSelectionPopup: Bool
+    public private(set) var showsRecentTrayClips: Bool
     public private(set) var captureDefaults: CapturePreferences
     public private(set) var languagePreference: AppLanguagePreference
     public private(set) var effectiveLanguage: AppLanguage
@@ -47,6 +48,7 @@ public final class AppAppearancePreferences {
     @ObservationIgnored private var localeObserver: NSObjectProtocol?
 
     private static let dockKey = "showsDockIcon"
+    private static let recentTrayClipsKey = "showsRecentTrayClips"
     private static let selectionPopupKey = "showsSelectionPopup"
     private static let captureDefaultsKey = "captureDefaults"
     private static let languagePreferenceKey = "languagePreference"
@@ -63,6 +65,7 @@ public final class AppAppearancePreferences {
         self.applyPolicy = applyPolicy
         self.showsDockIcon = defaults.object(forKey: Self.dockKey) as? Bool ?? true
         self.showsSelectionPopup = defaults.object(forKey: Self.selectionPopupKey) as? Bool ?? true
+        self.showsRecentTrayClips = defaults.object(forKey: Self.recentTrayClipsKey) as? Bool ?? true
         let capture = defaults.dictionary(forKey: Self.captureDefaultsKey)
         self.captureDefaults = CapturePreferences(
             defaultPlace: (capture?["place"] as? String).flatMap(PlaceRef.init(tag:)),
@@ -111,6 +114,11 @@ public final class AppAppearancePreferences {
     public func setShowsSelectionPopup(_ enabled: Bool) {
         showsSelectionPopup = enabled
         defaults.set(enabled, forKey: Self.selectionPopupKey)
+    }
+
+    public func setShowsRecentTrayClips(_ enabled: Bool) {
+        showsRecentTrayClips = enabled
+        defaults.set(enabled, forKey: Self.recentTrayClipsKey)
     }
 
     public func setCaptureDefaults(_ preferences: CapturePreferences) {

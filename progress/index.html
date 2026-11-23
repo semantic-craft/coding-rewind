@@ -5,6 +5,14 @@
 <h1>Coding Rewind 开发进度</h1>
 <p>Observed: 2026-11-23T04:44:35.139583Z</p>
 <p>Main: <code>main: a81b05eeff5c2f7061de315420b90f189f1fb0df</code></p>
+<section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
+<article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/SettingsViews.swift">file Sources/CodingRewindApp/SettingsViews.swift: 原生设置导航与分组控件</a></li>
+</ul><p>Next: 无</p></article>
+<article id="settings-workflow-layout-device"><h3>菜单栏显示选项与本机安装</h3><span class="badge">done</span><p>在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift">file Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift: 设置持久化及更多菜单隐藏与恢复的回归</a></li>
+</ul><p>Next: 无</p></article>
+</section>
 <section id="menu-bar-text-tray"><h2>菜单栏文本托盘</h2>
 <article id="menu-bar-text-tray-implementation"><h3>浅色托盘与双向文本拖放</h3><span class="badge">done</span><p>点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/StatusTextTray.swift">file Sources/CodingRewindApp/StatusTextTray.swift: 原生 AppKit 拖放与浅色托盘</a></li>

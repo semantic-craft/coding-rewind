@@ -524,6 +524,40 @@
   "schema_version": 1,
   "sections": [
     {
+      "id": "settings-workflow-layout",
+      "title": "设置分类与菜单栏显示",
+      "items": [
+        {
+          "id": "settings-workflow-layout-implementation",
+          "title": "按工作流程与接入服务组织设置",
+          "status": "done",
+          "summary": "浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。",
+          "evidence": [
+            {
+              "kind": "file",
+              "ref": "Sources/CodingRewindApp/SettingsViews.swift",
+              "note": "原生设置导航与分组控件"
+            }
+          ],
+          "next": "无"
+        },
+        {
+          "id": "settings-workflow-layout-device",
+          "title": "菜单栏显示选项与本机安装",
+          "status": "done",
+          "summary": "在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。",
+          "evidence": [
+            {
+              "kind": "file",
+              "ref": "Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift",
+              "note": "设置持久化及更多菜单隐藏与恢复的回归"
+            }
+          ],
+          "next": "无"
+        }
+      ]
+    },
+    {
       "id": "menu-bar-text-tray",
       "title": "菜单栏文本托盘",
       "items": [

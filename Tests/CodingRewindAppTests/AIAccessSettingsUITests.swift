@@ -190,7 +190,7 @@ extension AppShortcutsTests {
         #expect(envLockedCoord.bannerMessage?.contains("CODING_REWIND_AI_ACCESS") == true)
     }
 
-    @Test("Integrations settings renders AI access section, copies MCP JSON, switches zh-Hans/en, and HUD toggle refreshes AI clips")
+    @Test("Settings separates plug-ins and AI access, copies MCP JSON, and relocalizes both pages")
     func integrationsSettingsUIAndHUDReopenRefresh() async throws {
         let getEnhanced = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
         let setEnhanced = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
@@ -221,7 +221,7 @@ extension AppShortcutsTests {
         var copiedPayloads: [String] = []
         var dispatchedCommands: [AppCommand] = []
 
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: NSSize(width: 720, height: 540)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: SettingsRootView(
             coordinator: coord,
@@ -256,7 +256,10 @@ extension AppShortcutsTests {
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.dshInstallOrRepair" }, in: window))
         drainAIAccessRunLoop(0.05)
         #expect(dispatchedCommands.contains(.installOrRepairDSHPlugin))
-
+        #expect(!hasAIAXText("AI 接入与权限", in: window))
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.navigation.agents" }, in: window))
+        drainAIAccessRunLoop(0.05)
+        #expect(nav.selectedPage == .agents)
         #expect(hasAIAXText("AI 接入与权限", in: window))
         #expect(hasAIAXText("Claude Desktop", in: window))
         #expect(hasAIAXText("DSH", in: window))
@@ -281,8 +284,6 @@ extension AppShortcutsTests {
         appearance.setLanguagePreference(.en)
         coord.setLanguage(.en)
         drainAIAccessRunLoop(0.05)
-        #expect(hasAIAXText("Antigravity Plugin", in: window))
-        #expect(hasAIAXText("DSH Plugin", in: window))
         #expect(hasAIAXText("AI Access & Permissions", in: window))
         #expect(hasAIAXText("Read-Only", in: window))
         #expect(hasAIAXText("Copied", in: window))
@@ -302,6 +303,10 @@ extension AppShortcutsTests {
         let lockedSegmented = try #require(findSegmentedControl(in: rootView))
         #expect(!lockedSegmented.isEnabled)
         #expect(hasAIAXText("CODING_REWIND_AI_ACCESS", in: window))
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.navigation.integrations" }, in: window))
+        drainAIAccessRunLoop(0.05)
+        #expect(hasAIAXText("Antigravity Plugin", in: window))
+        #expect(hasAIAXText("DSH Plugin", in: window))
 
         let repo = SnippetRepository(paths: paths, environment: env)
         let created = try await repo.createSnippet(SnippetCreateInput(text: "AI synthesized outline via CLI"))

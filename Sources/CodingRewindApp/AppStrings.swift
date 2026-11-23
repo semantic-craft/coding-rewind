@@ -375,6 +375,8 @@ enum AppStrings {
             switch page {
             case .general: return "通用"
             case .capture: return "采集"
+            case .menuBar: return "菜单栏"
+            case .agents: return "AI 接入"
             case .connection: return "云端同步"
             case .keyboard: return "快捷键"
             case .integrations: return "插件与权限"
@@ -384,6 +386,8 @@ enum AppStrings {
             switch page {
             case .general: return "General"
             case .capture: return "Capture"
+            case .menuBar: return "Menu Bar"
+            case .agents: return "AI Access"
             case .connection: return "Cloud Sync"
             case .keyboard: return "Shortcuts"
             case .integrations: return "Integrations"

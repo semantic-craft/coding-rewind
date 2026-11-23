@@ -1174,6 +1174,18 @@ extension AppShortcutsTests {
         #expect(recentSubmenu.items[0].title == "Swift concurrency note · #claude")
         #expect(recentSubmenu.items[0].state == .on)
 
+        #expect(appearance.showsRecentTrayClips)
+        statusController.installTextTray(coordinator: coord, appearance: appearance)
+        appearance.setShowsRecentTrayClips(false)
+        let reloaded = AppAppearancePreferences(defaults: defaults, applyPolicy: { _ in true })
+        #expect(!reloaded.showsRecentTrayClips)
+        statusController.menuNeedsUpdate(statusController.menu)
+        #expect(!statusController.menu.items.contains { $0.title == "最近片段" })
+        appearance.setShowsRecentTrayClips(true)
+        statusController.menuNeedsUpdate(statusController.menu)
+        #expect(statusController.menu.items.contains { $0.title == "最近片段" })
+
+
         snapshotBox.value = MenuStatusSnapshot(
             isHUDVisible: false,
             hotCardCount: 0,

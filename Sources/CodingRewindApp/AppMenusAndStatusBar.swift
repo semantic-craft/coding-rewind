@@ -383,9 +383,10 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         tray?.update(snapshot)
     }
 
-    func installTextTray(coordinator: AppCoordinator) {
+    func installTextTray(coordinator: AppCoordinator, appearance: AppAppearancePreferences) {
         tray = StatusTextTray(
             coordinator: coordinator,
+            appearance: appearance,
             onCommand: onCommand,
             onMore: { [weak self] in
                 guard let self, let button = self.statusItem.button else { return }
@@ -494,7 +495,7 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         shortcuts.applyMenuShortcut(to: quickCaptureItem, for: .quickCapture)
         menu.addItem(quickCaptureItem)
 
-        if !snapshot.recentCards.isEmpty {
+        if tray?.showsRecentClips != false, !snapshot.recentCards.isEmpty {
             let recentTitle = AppStrings.recentClips(in: lang)
             let recentRoot = NSMenuItem(title: recentTitle, action: nil, keyEquivalent: "")
             let recentMenu = NSMenu(title: recentTitle)

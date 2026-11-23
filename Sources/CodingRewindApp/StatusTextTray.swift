@@ -72,6 +72,7 @@ final class StatusTextTray {
     }
 
     private let coordinator: AppCoordinator
+    private let appearance: AppAppearancePreferences
     private let onCommand: (AppCommand) -> Void
     private let onMore: () -> Void
     private let onSaved: () -> Void
@@ -88,9 +89,11 @@ final class StatusTextTray {
     fileprivate var highlighted = false
     fileprivate var captureState = CaptureState.idle
 
-    init(coordinator: AppCoordinator, onCommand: @escaping (AppCommand) -> Void,
+    init(coordinator: AppCoordinator, appearance: AppAppearancePreferences,
+         onCommand: @escaping (AppCommand) -> Void,
          onMore: @escaping () -> Void, onSaved: @escaping () -> Void) {
         self.coordinator = coordinator
+        self.appearance = appearance
         self.onCommand = onCommand
         self.onMore = onMore
         self.onSaved = onSaved
@@ -118,6 +121,7 @@ final class StatusTextTray {
     }
 
     var isVisible: Bool { panel.isVisible }
+    var showsRecentClips: Bool { appearance.showsRecentTrayClips }
 
     private func configureDrop(on view: StatusTextDropView) {
         view.acceptsText = { [weak self] in
@@ -231,7 +235,9 @@ private struct StatusTextTrayBody: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Coding Rewind").font(.headline)
-                    Text(label("拖入文本暂存 · 拖出卡片使用原文", "Drop text to save · Drag a card for its original text"))
+                    Text(tray.showsRecentClips
+                        ? label("拖入文本暂存 · 拖出卡片使用原文", "Drop text to save · Drag a card for its original text")
+                        : label("拖入文本暂存", "Drop text to save"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -250,12 +256,15 @@ private struct StatusTextTrayBody: View {
                         .frame(maxWidth: .infinity, minHeight: 20)
                 }
             }
-            HStack {
-                Text(AppStrings.recentClips(in: language)).font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(label("近 72 小时", "Last 72 hours")).font(.caption).foregroundStyle(.secondary)
+            if tray.showsRecentClips {
+                HStack {
+                    Text(AppStrings.recentClips(in: language)).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(label("近 72 小时", "Last 72 hours")).font(.caption).foregroundStyle(.secondary)
+                }
             }
-            if let cards = tray.snapshot?.recentCards.prefix(3), !cards.isEmpty {
+            if tray.showsRecentClips,
+               let cards = tray.snapshot?.recentCards.prefix(3), !cards.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(cards) { card in
                         if let original = tray.original(for: card.id) {
