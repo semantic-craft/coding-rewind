@@ -524,6 +524,62 @@
   "schema_version": 1,
   "sections": [
     {
+      "id": "menu-bar-text-tray",
+      "title": "菜单栏文本托盘",
+      "items": [
+        {
+          "id": "menu-bar-text-tray-implementation",
+          "title": "浅色托盘与双向文本拖放",
+          "status": "done",
+          "summary": "点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。",
+          "evidence": [
+            {
+              "kind": "file",
+              "ref": "Sources/CodingRewindApp/StatusTextTray.swift",
+              "note": "原生 AppKit 拖放与浅色托盘"
+            }
+          ],
+          "next": "无"
+        },
+        {
+          "id": "menu-bar-text-tray-native-verification",
+          "title": "隔离应用原生往返验收",
+          "status": "done",
+          "summary": "在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致。",
+          "evidence": [
+            {
+              "kind": "file",
+              "ref": "Tests/CodingRewindAppTests/StatusTextTrayTests.swift",
+              "note": "拖放载荷保真与非文本拖放回归"
+            }
+          ],
+          "next": "无"
+        },
+        {
+          "id": "menu-bar-text-tray-local-install",
+          "title": "本机试用版安装",
+          "status": "done",
+          "summary": "Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。",
+          "evidence": [
+            {
+              "kind": "note",
+              "ref": "2026-11-23 本机安装",
+              "note": "/Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。"
+            }
+          ],
+          "next": "验收两个聊天输入框的纯文本接收。"
+        },
+        {
+          "id": "menu-bar-text-tray-chat-receivers",
+          "title": "微信与 ChatGPT 输入框实测",
+          "status": "unverified",
+          "summary": "原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。",
+          "evidence": [],
+          "next": "先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。"
+        }
+      ]
+    },
+    {
       "id": "v0-8-0-capture-release",
       "items": [
         {

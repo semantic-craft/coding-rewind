@@ -318,6 +318,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onCommand: dispatchCommand
             )
+            statusController.installTextTray(coordinator: coord)
             self.statusItemController = statusController
 
             let selectionPopup = SelectionPopupController(

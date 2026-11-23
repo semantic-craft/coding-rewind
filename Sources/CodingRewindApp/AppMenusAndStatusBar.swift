@@ -342,6 +342,7 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     private var isPoppingUpMenu = false
     private var lastIconRenderKey: IconRenderKey?
+    private var tray: StatusTextTray?
 
     public init(
         shortcuts: AppShortcuts,
@@ -379,6 +380,29 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     public func refreshIcon() {
         let snapshot = snapshotProvider()
         applyIcon(for: snapshot)
+        tray?.update(snapshot)
+    }
+
+    func installTextTray(coordinator: AppCoordinator) {
+        tray = StatusTextTray(
+            coordinator: coordinator,
+            onCommand: onCommand,
+            onMore: { [weak self] in
+                guard let self, let button = self.statusItem.button else { return }
+                self.popUpMenu(from: button)
+            },
+            onSaved: { [weak self] in self?.refreshIcon() }
+        )
+    }
+
+    private func showTray() {
+        guard let anchor = anchorFrame, let tray, !tray.isVisible else { return }
+        let point = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) })
+                ?? statusItem.button?.window?.screen ?? NSScreen.main else { return }
+        let screenAnchor = screen.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY))
+            ? anchor : NSRect(origin: point, size: .zero)
+        tray.show(anchor: screenAnchor, screen: screen, snapshot: snapshotProvider())
     }
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -390,10 +414,16 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
         let isOptionClick = event?.modifierFlags.contains(.option) == true
 
         if isRightClick || isOptionClick {
+            tray?.close()
             onCommand(.toggleHUD)
-            return
+        } else if let tray {
+            if tray.isVisible { tray.close() } else { showTray() }
+        } else {
+            popUpMenu(from: sender)
         }
+    }
 
+    private func popUpMenu(from sender: NSStatusBarButton) {
         isPoppingUpMenu = true
         defer {
             statusItem.menu = nil
