@@ -196,8 +196,8 @@ extension AppStrings {
 
     static func showInDockHelp(in language: AppLanguage) -> String {
         switch language {
-        case .zhHans: return "点击 Dock 图标或从 Finder 打开应用，会显示片段浮窗。"
-        case .en: return "Clicking the Dock icon or opening the app from Finder brings up the Clips HUD."
+        case .zhHans: return "点击 Dock 图标或从 Finder 打开应用，可打开资料库。"
+        case .en: return "Click the Dock icon or open the app from Finder to open the library."
         }
     }
 
@@ -217,8 +217,8 @@ extension AppStrings {
 
     static func menuBarIconHelp(in language: AppLanguage) -> String {
         switch language {
-        case .zhHans: return "点击图标可查看最近片段、保存所选文本或打开设置。若图标未显示，请在系统菜单栏设置中允许 Coding Rewind。"
-        case .en: return "Click the menu bar icon to view recent clips, save selected text, or open Settings. Allow Coding Rewind in Control Center settings if hidden."
+        case .zhHans: return "点击图标可打开托盘。若图标未显示，请在系统菜单栏设置中允许 Coding Rewind。"
+        case .en: return "Click the menu bar icon to open the tray. Allow Coding Rewind in Control Center settings if hidden."
         }
     }
 

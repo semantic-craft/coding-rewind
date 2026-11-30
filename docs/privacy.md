@@ -36,7 +36,7 @@ VPS 内部的 `rewind-enricher` 仅读取带 `#rewind/pending` 的新片段及�
 
 - **元数据改写绝不动原文**，`update_snippet_metadata`（及 `coding-rewind update`）只允许重写首行标签与顶部引用块元数据（`Title`、`Session`、`Context`、`Keywords`），正文 `<verbatim_selected_markdown>` 100% 逐字节原样保留。
 - **AI 批注独立挂载**，`append_snippet_note`（及 `coding-rewind note`）通过 `POST /api/memos/<serverId>/comments?commentId=<noteCommentId>` 写入首行带 `<!-- rewind-note-v1 -->` 的 `PRIVATE` 评论（纯本机模式下写入 `<dataDir>/local_notes.json`），既不篡改主记录原文，也与采集上下文评论 `<!-- rewind-context-v1 -->` 严格隔离，由 `get_snippet` 单独解析为 `notes` 返回。
-- **只读开关与禁止 MCP 物理删除**，物理删除（`delete`）严格保留给桌面 HUD 与终端 CLI 的人工操作，绝不通过 `coding-rewind mcp` 向 AI 暴露；用户可随时在“设置 → 插件与权限 → AI 接入与权限”切换为只读（`ai_access_mode: "read_only"`）或设置环境变量 `CODING_REWIND_AI_ACCESS=read_only`（非空非法值同样按故障关闭降级为 `read_only`），实时阻断 `create_snippet`、`update_snippet_metadata`、`append_snippet_note`、`archive_snippet` 全部 4 个 MCP 写入工具以及 CLI 写删子命令（`create`、`update`、`note`、`archive`、`delete`）。
+- **只读开关与禁止 MCP 物理删除**，物理删除（`delete`）严格保留给桌面 HUD 与终端 CLI 的人工操作，绝不通过 `coding-rewind mcp` 向 AI 暴露；用户可随时在“设置 → AI 接入”切换为只读（`ai_access_mode: "read_only"`）或设置环境变量 `CODING_REWIND_AI_ACCESS=read_only`（非空非法值同样按故障关闭降级为 `read_only`），实时阻断 `create_snippet`、`update_snippet_metadata`、`append_snippet_note`、`archive_snippet` 全部 4 个 MCP 写入工具以及 CLI 写删子命令（`create`、`update`、`note`、`archive`、`delete`）。
 
 ### 3. 客户端本地缓存与离线队列
 

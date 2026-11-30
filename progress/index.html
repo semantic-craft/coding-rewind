@@ -5,6 +5,27 @@
 <h1>Coding Rewind 开发进度</h1>
 <p>Observed: 2026-11-23T04:44:35.139583Z</p>
 <p>Main: <code>main: a81b05eeff5c2f7061de315420b90f189f1fb0df</code></p>
+<section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
+<article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/SettingsViews.swift">file Sources/CodingRewindApp/SettingsViews.swift: 原生设置导航与分组控件</a></li>
+</ul><p>Next: 无</p></article>
+<article id="settings-workflow-layout-device"><h3>菜单栏显示选项与本机安装</h3><span class="badge">done</span><p>在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift">file Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift: 设置持久化及更多菜单隐藏与恢复的回归</a></li>
+</ul><p>Next: 无</p></article>
+</section>
+<section id="menu-bar-text-tray"><h2>菜单栏文本托盘</h2>
+<article id="menu-bar-text-tray-implementation"><h3>浅色托盘与双向文本拖放</h3><span class="badge">done</span><p>点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/StatusTextTray.swift">file Sources/CodingRewindApp/StatusTextTray.swift: 原生 AppKit 拖放与浅色托盘</a></li>
+</ul><p>Next: 无</p></article>
+<article id="menu-bar-text-tray-native-verification"><h3>隔离应用原生往返验收</h3><span class="badge">done</span><p>在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/StatusTextTrayTests.swift">file Tests/CodingRewindAppTests/StatusTextTrayTests.swift: 拖放载荷保真与非文本拖放回归</a></li>
+</ul><p>Next: 无</p></article>
+<article id="menu-bar-text-tray-local-install"><h3>本机试用版安装</h3><span class="badge">done</span><p>Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。</p><ul>
+<li>note 2026-11-23 本机安装: /Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。</li>
+</ul><p>Next: 验收两个聊天输入框的纯文本接收。</p></article>
+<article id="menu-bar-text-tray-chat-receivers"><h3>微信与 ChatGPT 输入框实测</h3><span class="badge">unverified</span><p>原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。</p><ul>
+</ul><p>Next: 先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。</p></article>
+</section>
 <section id="v0-8-0-capture-release"><h2>v0.8.0 采集设置与灵感资料库发布</h2>
 <article id="v0-8-0-capture-merge"><h3>合并采集设置与统一版本号</h3><span class="badge">done</span><p>默认落位、标签、全局快速暂存与处理控制已合并。桌面、CLI、MCP 和 Chrome 扩展对齐 v0.8.0。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/61">pull 61: 采集设置经 macOS 与 Linux CI 验证后合并。</a></li>

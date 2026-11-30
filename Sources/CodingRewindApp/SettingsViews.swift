@@ -109,8 +109,10 @@ public final class SettingsConnectionDraft {
 public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
     case general
     case capture
-    case connection
+    case menuBar
     case keyboard
+    case connection
+    case agents
     case integrations
     case about
 
@@ -128,7 +130,9 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: "gearshape"
         case .capture: "tray.and.arrow.down"
+        case .menuBar: "menubar.rectangle"
         case .connection: "network"
+        case .agents: "terminal"
         case .keyboard: "keyboard"
         case .integrations: "puzzlepiece.extension"
         case .about: "info.circle"
@@ -147,8 +151,8 @@ public final class SettingsNavigationModel {
 }
 
 enum SettingsLayout {
-    static let contentSize = NSSize(width: 720, height: 540)
-    static let sidebarWidth: CGFloat = 168
+    static let contentSize = NSSize(width: 800, height: 560)
+    static let sidebarWidth: CGFloat = 176
 }
 
 @MainActor
@@ -164,6 +168,7 @@ public struct SettingsRootView: View {
     public var onCopyText: (@MainActor (String) -> Void)?
     public let onCommand: @MainActor (AppCommand) -> Void
     public let onClose: @MainActor () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var didCopyMCPConfig = false
     @State private var copyFeedbackResetTask: Task<Void, Never>?
 
@@ -199,49 +204,82 @@ public struct SettingsRootView: View {
 
     public var body: some View {
         HStack(spacing: 0) {
-            List(selection: Binding<SettingsPage?>(
-                get: { navigationModel.selectedPage },
-                set: { if let page = $0 { navigationModel.selectedPage = page } }
-            )) {
-                ForEach(SettingsPage.allCases) { page in
-                    Label(page.title(in: lang), systemImage: page.systemImage)
-                        .tag(page)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(SettingsPage.allCases) { page in
+                        if page == .connection || page == .about {
+                            Divider().padding(.vertical, 6).padding(.horizontal, 8)
+                        }
+                        let selected = navigationModel.selectedPage == page
+                        Button {
+                            navigationModel.selectedPage = page
+                        } label: {
+                            Label {
+                                Text(page.title(in: lang))
+                                    .fontWeight(selected ? .semibold : .regular)
+                            } icon: {
+                                Image(systemName: page.systemImage)
+                                    .frame(width: 19)
+                                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .background {
+                                if selected {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(Color.primary.opacity(0.075))
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityIdentifier("settings.navigation.\(page.rawValue)")
+                    }
                 }
+                .padding(12)
             }
-            .listStyle(.sidebar)
             .accessibilityLabel(AppStrings.settingsCategoriesLabel(in: lang))
             .frame(width: SettingsLayout.sidebarWidth)
+            .background(Color(nsColor: .windowBackgroundColor))
 
             Divider()
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(navigationModel.selectedPage.title(in: lang))
                     .font(.title2.weight(.semibold))
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
-
-                Divider()
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         switch navigationModel.selectedPage {
                         case .general: general
-                        case .capture: CaptureSettingsView(coordinator: coordinator, appearance: appearance)
+                        case .capture: capture
+                        case .menuBar: menuBar
+                        case .agents: agents
                         case .connection: connection
                         case .keyboard: keyboard
                         case .integrations: integrations
                         case .about: about
                         }
                     }
-                    .padding(24)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 4)
+                    .padding(.bottom, 22)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .id(navigationModel.selectedPage)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color(nsColor: .controlBackgroundColor))
         }
         .environment(\.locale, lang.locale)
+        .tint(colorScheme == .light
+            ? Color(red: 0.24, green: 0.40, blue: 0.34)
+            : Color(red: 0.42, green: 0.65, blue: 0.54))
         .frame(width: SettingsLayout.contentSize.width, height: SettingsLayout.contentSize.height)
         .onDisappear {
             copyFeedbackResetTask?.cancel()
@@ -276,8 +314,8 @@ public struct SettingsRootView: View {
                 }
             }
 
-            if let loginItemController {
-                SettingsSection(AppStrings.startupSectionTitle(in: lang)) {
+            SettingsSection(lang == .zhHans ? "启动与显示" : "Startup & Visibility") {
+                if let loginItemController {
                     let itemState = loginItemController.state
                     let isUnavailable: Bool = {
                         if case .unavailable = itemState { return true }
@@ -311,10 +349,9 @@ public struct SettingsRootView: View {
                     if let error = loginItemController.errorMessage {
                         Text(error).foregroundStyle(.red)
                     }
+                    Divider()
                 }
-            }
 
-            SettingsSection(AppStrings.dockSectionTitle(in: lang)) {
                 SettingsRow(
                     AppStrings.showInDockTitle(in: lang),
                     help: AppStrings.showInDockHelp(in: lang)
@@ -331,6 +368,26 @@ public struct SettingsRootView: View {
                     Text(error).foregroundStyle(.red)
                 }
             }
+        }
+    }
+
+    private var menuBar: some View {
+        Group {
+            SettingsSection(lang == .zhHans ? "托盘内容" : "Tray Content") {
+                let title = lang == .zhHans ? "显示最近片段" : "Show Recent Clips"
+                SettingsRow(title, help: lang == .zhHans
+                    ? "关闭后，菜单栏托盘及其更多菜单会隐藏最近片段。仍可拖入文字暂存。"
+                    : "Hide recent clips in the menu bar tray and its More menu. You can still drop text to save it."
+                ) {
+                    Toggle(title, isOn: Binding(
+                        get: { appearance.showsRecentTrayClips },
+                        set: { appearance.setShowsRecentTrayClips($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.menuBar.recentClips")
+                }
+            }
             SettingsSection(AppStrings.menuBarSectionTitle(in: lang)) {
                 SettingsRow(
                     AppStrings.menuBarIconTitle(in: lang),
@@ -345,7 +402,14 @@ public struct SettingsRootView: View {
                     .rewindButtonRole(.secondary)
                 }
             }
-            SettingsSection(AppStrings.selectionPopupSectionTitle(in: lang)) {
+        }
+    }
+
+    private var capture: some View {
+        Group {
+            SettingsSection(lang == .zhHans ? "快速采集" : "Quick Capture") {
+                SettingsShortcutRow(action: .quickCapture, shortcuts: shortcuts, language: lang)
+                Divider()
                 SettingsRow(
                     AppStrings.showSelectionPopupTitle(in: lang),
                     help: AppStrings.showSelectionPopupHelp(in: lang)
@@ -358,6 +422,14 @@ public struct SettingsRootView: View {
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("settings.selectionPopup")
                 }
+            }
+            CaptureSettingsView(coordinator: coordinator, appearance: appearance)
+            SettingsSection(lang == .zhHans ? "浏览器采集" : "Browser Capture") {
+                Text(lang == .zhHans
+                    ? "网页正文、划词采集范围及浏览器的采集默认值，可在 Chrome 的 Coding Rewind 扩展选项中设置。"
+                    : "Manage page capture, selection scope, and browser defaults in the Coding Rewind extension options in Chrome.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -467,25 +539,7 @@ public struct SettingsRootView: View {
                 .font(.callout).foregroundStyle(.secondary)
             ForEach(ShortcutAction.allCases) { action in
                 Divider()
-                SettingsRow(
-                    action.title(in: lang),
-                    help: shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
-                ) {
-                    HStack(spacing: 8) {
-                        KeyboardShortcuts.Recorder(for: action.name)
-                            .shortcutValidation { shortcuts.validate($0, for: action) }
-                            .keyboardShortcutsConflictPolicy(.init(systemShortcut: .block))
-                            .id(lang)
-                        Button(AppStrings.restoreDefaultButton(in: lang)) {
-                            shortcuts.restoreDefault(for: action)
-                        }
-                        .rewindButtonRole(.secondary)
-                        if case .failed = shortcuts.state(for: action) {
-                            Button(AppStrings.retryButton(in: lang)) { shortcuts.retry(action) }
-                                .rewindButtonRole(.secondary)
-                        }
-                    }
-                }
+                SettingsShortcutRow(action: action, shortcuts: shortcuts, language: lang)
             }
         }
     }
@@ -537,61 +591,6 @@ public struct SettingsRootView: View {
                     .accessibilityIdentifier("settings.dshInstallOrRepair")
                 }
             }
-            SettingsSection(AppStrings.aiAccessSectionTitle(in: lang)) {
-                SettingsRow(
-                    AppStrings.mcpServiceRowTitle(in: lang),
-                    help: coordinator.mcpServiceStatusText
-                ) {
-                    HStack(spacing: 8) {
-                        if !coordinator.isMCPBinaryInstalled {
-                            Button(AppStrings.installOrRepairShortButton(in: lang)) {
-                                onCommand(.installOrRepairPlugin)
-                            }
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier("settings.mcpInstallOrRepair")
-                        }
-                        Button(
-                            didCopyMCPConfig
-                                ? AppStrings.copiedMCPConfigFeedback(in: lang)
-                                : AppStrings.copyMCPConfigButton(in: lang)
-                        ) {
-                            copyMCPConfiguration()
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("settings.copyMCPConfig")
-                    }
-                }
-                Text(AppStrings.mcpConfigCompatibilityCaption(in: lang))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Divider()
-                SettingsRow(
-                    AppStrings.aiAccessPermissionRowTitle(in: lang),
-                    help: AppStrings.aiAccessPermissionHelp(
-                        isManaged: coordinator.isAIAccessManagedByEnvironment,
-                        in: lang
-                    )
-                ) {
-                    Picker(
-                        AppStrings.aiAccessPermissionRowTitle(in: lang),
-                        selection: Binding(
-                            get: { coordinator.aiAccessMode },
-                            set: { coordinator.setAIAccessMode($0) }
-                        )
-                    ) {
-                        ForEach(AIAccessMode.allCases, id: \.self) { mode in
-                            Text(AppStrings.aiAccessModeOptionTitle(mode, in: lang))
-                                .tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .id(lang)
-                    .disabled(coordinator.isAIAccessManagedByEnvironment)
-                    .accessibilityIdentifier("settings.aiAccessMode")
-                }
-            }
             SettingsSection(AppStrings.accessibilitySectionTitle(in: lang)) {
                 SettingsRow(AppStrings.readSelectedTextRowTitle(in: lang)) {
                     if permissionState.isTrusted {
@@ -622,6 +621,64 @@ public struct SettingsRootView: View {
                 Text(AppStrings.accessibilityDescription(isTrusted: permissionState.isTrusted, in: lang))
                     .font(.callout)
                     .foregroundStyle(permissionState.isTrusted ? Color.secondary : Color.orange)
+            }
+        }
+    }
+
+    private var agents: some View {
+        SettingsSection(AppStrings.aiAccessSectionTitle(in: lang)) {
+            SettingsRow(
+                AppStrings.mcpServiceRowTitle(in: lang),
+                help: coordinator.mcpServiceStatusText
+            ) {
+                HStack(spacing: 8) {
+                    if !coordinator.isMCPBinaryInstalled {
+                        Button(AppStrings.installOrRepairShortButton(in: lang)) {
+                            onCommand(.installOrRepairPlugin)
+                        }
+                        .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier("settings.mcpInstallOrRepair")
+                    }
+                    Button(
+                        didCopyMCPConfig
+                            ? AppStrings.copiedMCPConfigFeedback(in: lang)
+                            : AppStrings.copyMCPConfigButton(in: lang)
+                    ) {
+                        copyMCPConfiguration()
+                    }
+                    .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier("settings.copyMCPConfig")
+                }
+            }
+            Text(AppStrings.mcpConfigCompatibilityCaption(in: lang))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            SettingsRow(
+                AppStrings.aiAccessPermissionRowTitle(in: lang),
+                help: AppStrings.aiAccessPermissionHelp(
+                    isManaged: coordinator.isAIAccessManagedByEnvironment,
+                    in: lang
+                )
+            ) {
+                Picker(
+                    AppStrings.aiAccessPermissionRowTitle(in: lang),
+                    selection: Binding(
+                        get: { coordinator.aiAccessMode },
+                        set: { coordinator.setAIAccessMode($0) }
+                    )
+                ) {
+                    ForEach(AIAccessMode.allCases, id: \.self) { mode in
+                        Text(AppStrings.aiAccessModeOptionTitle(mode, in: lang))
+                            .tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .id(lang)
+                .disabled(coordinator.isAIAccessManagedByEnvironment)
+                .accessibilityIdentifier("settings.aiAccessMode")
             }
         }
     }
@@ -836,7 +893,7 @@ private struct CaptureSettingsView: View {
     }
 
     var body: some View {
-        SettingsSection(label("桌面采集默认值", "Desktop Capture Defaults")) {
+        SettingsSection(label("保存时", "When Saving")) {
             SettingsRow(label("默认落位", "Default Place"), layout: .field) {
                 Picker(label("默认落位", "Default Place"), selection: $place) {
                     Text(label("无默认落位", "No Default Place")).tag(nil as PlaceRef?)
@@ -852,6 +909,7 @@ private struct CaptureSettingsView: View {
                 .labelsHidden()
                 .accessibilityIdentifier("settings.capture.place")
             }
+            Divider()
             SettingsRow(
                 label("默认标签", "Default Tags"), layout: .field,
                 help: label("用逗号或空格分隔。", "Separate tags with commas or spaces.")
@@ -860,13 +918,22 @@ private struct CaptureSettingsView: View {
                     .labelsHidden()
                     .accessibilityIdentifier("settings.capture.tags")
             }
-            Toggle(label("随片段保存对话脉络", "Save Conversation Context"), isOn: $includeContext)
-                .accessibilityIdentifier("settings.capture.context")
-            Toggle(label("用 AI 生成摘要并自动落位", "Use AI to Summarize and Place Clips"), isOn: $enrichWithAI)
-                .accessibilityIdentifier("settings.capture.ai")
-            Text(label("关闭 AI 整理后，片段仍会同步到 Memos。", "Clips still sync to Memos with AI processing off."))
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Divider()
+            let contextTitle = label("随片段保存对话脉络", "Save Conversation Context")
+            SettingsRow(contextTitle) {
+                Toggle(contextTitle, isOn: $includeContext)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.capture.context")
+            }
+            Divider()
+            let aiTitle = label("用 AI 生成摘要并自动落位", "Use AI to Summarize and Place Clips")
+            SettingsRow(aiTitle, help: label("关闭后，片段仍会同步到 Memos。", "Clips still sync to Memos with AI processing off.")) {
+                Toggle(aiTitle, isOn: $enrichWithAI)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.capture.ai")
+            }
             if hasInvalidTags {
                 Text(label("请使用普通标签。来源、状态和位置标签有各自的设置。", "Use ordinary tags. Source, status, and place tags are managed separately."))
                     .font(.callout)
@@ -904,17 +971,23 @@ private struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
-            content()
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }
@@ -938,7 +1011,7 @@ private struct SettingsRow<Content: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
+        HStack(alignment: layout == .field ? .firstTextBaseline : .center, spacing: 16) {
             switch layout {
             case .preference:
                 VStack(alignment: .leading, spacing: 6) {
@@ -967,6 +1040,34 @@ private struct SettingsRow<Content: View>: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct SettingsShortcutRow: View {
+    let action: ShortcutAction
+    let shortcuts: AppShortcuts
+    let language: AppLanguage
+
+    var body: some View {
+        SettingsRow(
+            action.title(in: language),
+            help: shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
+        ) {
+            HStack(spacing: 8) {
+                KeyboardShortcuts.Recorder(for: action.name)
+                    .shortcutValidation { shortcuts.validate($0, for: action) }
+                    .keyboardShortcutsConflictPolicy(.init(systemShortcut: .block))
+                    .id(language)
+                Button(AppStrings.restoreDefaultButton(in: language)) {
+                    shortcuts.restoreDefault(for: action)
+                }
+                .rewindButtonRole(.secondary)
+                if case .failed = shortcuts.state(for: action) {
+                    Button(AppStrings.retryButton(in: language)) { shortcuts.retry(action) }
+                        .rewindButtonRole(.secondary)
+                }
+            }
         }
     }
 }

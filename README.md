@@ -49,7 +49,7 @@ git show HEAD:Sources/Worker.swift | sed -n '42,57p' |
 
 ## 设置采集默认值
 
-- 在 **设置 → 快捷键** 录入「快速暂存」的全局快捷键。初始留空，应用菜单里的 `⌘N` 也能打开。
+- 在 **设置 → 采集 → 快速采集** 录入「快速暂存」的全局快捷键。初始留空，应用菜单里的 `⌘N` 也能打开。
 - 在 **设置 → 采集** 选择默认项目或主题、录入默认标签，并分别设置是否保存对话脉络和是否用 AI 整理。「快速暂存」可为当前片段覆盖落位、标签和 AI 设置。
 - 在 **Chrome 扩展 → 选项** 设置浏览器的默认标签、上下文和 AI 整理。浏览器设置独立于桌面设置。
 
@@ -92,7 +92,7 @@ git show HEAD:Sources/Worker.swift | sed -n '42,57p' |
   - `coding-rewind delete <id> [--data-dir <path>] [--json]`（严格保留给人工终端操作，绝不通过 MCP 向 AI 暴露；仅删除尚未同步的离线队列项或经云端 `DELETE` 确认的已同步片段，离线状态下拒绝删除已同步片段）
 - **内嵌领域 MCP 服务（`coding-rewind mcp`）**：通过标准 `stdio` JSON-RPC 2.0 固定暴露 7 个领域工具：`list_snippets`、`search_snippets`、`get_snippet`、`archive_snippet`、`create_snippet`、`update_snippet_metadata`、`append_snippet_note`（替代通用 Memos 远端 41 个低信噪比工具与外部 Node 桥接进程，绝不向 Agent 暴露物理删除能力）。默认返回近 72 小时未归档片段；需要调阅更早历史或已归档片段时传入 `window: "all"` 或 `status: "synthesized"` / `"all"`。未配置云端或离线时自动回退读写本机 `hot_cache.json`、`outbox.jsonl` 与 `local_notes.json`。
 - **只读与读写权限门控**：`<dataDir>/config.json` 持久化 `ai_access_mode`（`"read_only"` | `"read_write"`，默认 `"read_write"`，与 `memos_url` 互不覆盖且绝不存储任何令牌），可通过环境变量 `CODING_REWIND_AI_ACCESS=read_only|read_write` 覆盖（非空非法值按故障关闭降级为 `read_only`）。`coding-rewind mcp` 在每次工具调用时实时解析权限，切换设置无须重启 MCP 进程；处于 `read_only` 时立即拒绝全部 4 个写入工具（`create_snippet`、`update_snippet_metadata`、`append_snippet_note`、`archive_snippet`），仅放行 3 个读取工具。
-- **跨宿主零明文接线**：可在桌面端“设置 → 插件与权限 → AI 接入与权限”中点击“复制 MCP 配置”一键粘贴至 Claude Desktop、Cursor、DSH、Antigravity 等客户端，也可在 `~/.config/agent-mcp/servers.json` 中注册后运行 `mcp-sync apply` 统一同步，无需在任何 JSON 配置文件写入访问令牌：
+- **跨宿主零明文接线**：可在桌面端“设置 → AI 接入”中点击“复制 MCP 配置”一键粘贴至 Claude Desktop、Cursor、DSH、Antigravity 等客户端，也可在 `~/.config/agent-mcp/servers.json` 中注册后运行 `mcp-sync apply` 统一同步，无需在任何 JSON 配置文件写入访问令牌：
 
 ```json
 {
@@ -158,8 +158,8 @@ CODING_REWIND_MEMOS_TOKEN_REFERENCE='op://vault/item/password' \
 
 应用与 Chrome 扩展均支持 **跟随系统 / 简体中文 / English** 多语言显示，切换语言后菜单、片段浮窗、划词胶囊与设置窗口立即生效，无须重启应用；云端 `rewind-enricher` 默认按剪藏正文与对话脉络自动选择中文或英文摘要（可通过 `REWIND_SUMMARY_LANGUAGE` 固定为 `zh-Hans` 或 `en`），底层 Memos 标签与引用块字段名在各语言下保持统一。
 
-应用默认显示 Dock 图标，在“设置 → 通用”提供显示语言、登录时自动打开（`SMAppService` 登录项后台静默启动，不自动弹出浮窗）、Dock 图标显示、系统菜单栏入口以及“选中文本时显示暂存胶囊”开关；在“设置 → 插件与权限”集中管理辅助功能授权、Antigravity 与 DSH 插件安装修复，以及“AI 接入与权限”（`AI Access & Permissions`）分区，展示本机 MCP 服务状态、只读与读写权限切换开关（立即写入 `<dataDir>/config.json` 的 `ai_access_mode`；若由环境变量 `CODING_REWIND_AI_ACCESS` 接管则自动禁用开关并标明来源）以及面向 Claude Desktop、Cursor、DSH、Antigravity 等宿主的一键“复制 MCP 配置”按钮；在“设置 → 关于”提供版本与构建号、MIT 许可证、仓库与更新日志链接、手动“检查更新”以及“自动检查更新”开关（后台定期从 GitHub Releases 下载并经 `SHA256SUMS.txt` 与 `SecStaticCode` 代码签名及 `TeamIdentifier` 防降级校验后一键重启替换，签名权限不兼容时自动转为引导前往 GitHub 手动查看以保护辅助功能授权）。点击 Dock 图标或按 `⌘0`（打开资料库 / Open Library）可打开三栏资料库窗口（支持 `⌥1` 卡片墙与 `⌥2` 会话时间轴视图切换），全局 `⌃⌥R` 继续独立开关 72 小时速览浮窗。右侧状态栏菜单仅保留高频控制，并在缺少辅助功能权限或当前宿主插件异常时条件展示提醒入口，插件与权限管理统一位于“设置 → 插件与权限”。菜单栏“设置…”、顶部应用主菜单的“关于 Coding Rewind”与“检查更新…”、浮窗齿轮和 `⌘,` 都指向同一设置窗口（“关于”与“检查更新…”位于设置或顶部应用菜单，不再出现在右侧菜单栏状态项下拉菜单中）。设置分为通用、采集、云端同步、快捷键、插件与权限、关于；通用开关、AI 读写权限开关、自动更新开关与快捷键修改立即保存，云端同步设置单独保存。
+应用默认显示 Dock 图标，在“设置 → 通用”提供显示语言、登录时自动打开（`SMAppService` 登录项后台静默启动，不自动弹出浮窗）、Dock 图标显示；在“设置 → 菜单栏”管理托盘的最近片段显示和系统菜单栏入口；在“设置 → 采集”管理划词暂存与保存默认值；在“设置 → 插件与权限”管理辅助功能授权及 Antigravity 与 DSH 插件；“设置 → AI 接入”展示本机 MCP 服务状态、只读与读写权限切换开关（立即写入 `<dataDir>/config.json` 的 `ai_access_mode`；若由环境变量 `CODING_REWIND_AI_ACCESS` 接管则自动禁用开关并标明来源）以及面向 Claude Desktop、Cursor、DSH、Antigravity 等宿主的一键“复制 MCP 配置”按钮；在“设置 → 关于”提供版本与构建号、MIT 许可证、仓库与更新日志链接、手动“检查更新”以及“自动检查更新”开关（后台定期从 GitHub Releases 下载并经 `SHA256SUMS.txt` 与 `SecStaticCode` 代码签名及 `TeamIdentifier` 防降级校验后一键重启替换，签名权限不兼容时自动转为引导前往 GitHub 手动查看以保护辅助功能授权）。点击 Dock 图标或按 `⌘0`（打开资料库 / Open Library）可打开三栏资料库窗口（支持 `⌥1` 卡片墙与 `⌥2` 会话时间轴视图切换），全局 `⌃⌥R` 继续独立开关 72 小时速览浮窗。右侧状态栏菜单仅保留高频控制，并在缺少辅助功能权限或当前宿主插件异常时条件展示提醒入口，插件与权限管理统一位于“设置 → 插件与权限”。菜单栏“设置…”、顶部应用主菜单的“关于 Coding Rewind”与“检查更新…”、浮窗齿轮和 `⌘,` 都指向同一设置窗口（“关于”与“检查更新…”位于设置或顶部应用菜单，不再出现在右侧菜单栏状态项下拉菜单中）。通用、菜单栏、划词暂存、AI 读写权限、自动更新与快捷键的修改立即保存。采集默认值和云端连接各自保存。
 
-如果菜单栏图标消失，先从 Finder 打开应用，再进入“设置 → 通用 → 打开系统菜单栏设置”。在系统的“允许在菜单栏中显示”列表开启 CodingRewind。应用不会反复覆盖系统的隐藏选择。
+如果菜单栏图标消失，先从 Finder 打开应用，再进入“设置 → 菜单栏 → 打开系统菜单栏设置”。在系统的“允许在菜单栏中显示”列表开启 CodingRewind。应用不会反复覆盖系统的隐藏选择。
 
 不配置云端同步时，桌面端仍可在本机暂存片段、查看近 72 小时卡片并交付 Antigravity 或 DSH 开始对话；按需部署自托管 Memos（步骤见 [deploy/vps/README.md](deploy/vps/README.md)）后，可启用跨设备同步、网页剪藏持久化与自动 AI 摘要。在桌面端“设置 → 云端同步”或 Chrome 扩展设置页输入服务地址后，可点击地址旁的“打开后台拿令牌 ↗”按钮直达 Memos 网页获取访问令牌。已保存的访问令牌不会回填明文到输入框，仅调整地址时留空即可保留现有令牌。点击保存后，若服务地址与可用令牌（含已保存的令牌）均已就绪，客户端会自动调用 `/api/memos?pageSize=1` 验证服务连通性与 JSON 响应并直接在设置页显示结果；任一缺失则跳过网络探测。云端同步页会标明由启动环境管理的地址或令牌并禁用对应编辑；立即同步的反馈显示在“最近操作”中，菜单中的“已配置”只表示地址有效，不代表服务已经连通。
