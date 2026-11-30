@@ -3,11 +3,16 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-11-23T04:44:35.139583Z</p>
-<p>Main: <code>main: a81b05eeff5c2f7061de315420b90f189f1fb0df</code></p>
+<p>Observed: 2026-11-30T14:44:27.687311Z</p>
+<p>Main: <code>main: 1366cf70d4d480ab4bdd9ab6fdf8237ac001826c</code></p>
+<section id="agy-bookmarks-benchmark"><h2>对照参考：LNPANDY/agy-bookmarks 严肃比对</h2>
+<article id="agy-bookmarks-architecture-benchmark"><h3>Antigravity 会话内书签与精准跳转方案比对</h3><span class="badge">planned</span><p>已登记 MIT 参考仓库 LNPANDY/agy-bookmarks（Antigravity 2.0 消息旁一键收藏、stepIndex/turnIndex 抗漂移跳转、悬浮抽屉与官方右侧栏双向同步、一键引用到输入框），待完成逐项架构与交互对照并决定是否吸收其精准定位/宿主侧交互能力。</p><ul>
+</ul><p>Next: 逐项比对 agy-bookmarks 与 Coding Rewind 在 Antigravity 会话捕获、原位精准跳转、右侧栏集成与零侵入边界上的差异并形成取舍结论。</p></article>
+</section>
 <section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
-<article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。</p><ul>
+<article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。已随 codex/menu-bar-text-tray 合并入 main 并通过全仓门禁。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/SettingsViews.swift">file Sources/CodingRewindApp/SettingsViews.swift: 原生设置导航与分组控件</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/1366cf7">commit 1366cf7: 合并 codex/menu-bar-text-tray 至 main 并通过 ./scripts/check 全部 9 项门禁</a></li>
 </ul><p>Next: 无</p></article>
 <article id="settings-workflow-layout-device"><h3>菜单栏显示选项与本机安装</h3><span class="badge">done</span><p>在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift">file Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift: 设置持久化及更多菜单隐藏与恢复的回归</a></li>

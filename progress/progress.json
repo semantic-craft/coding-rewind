@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "a81b05eeff5c2f7061de315420b90f189f1fb0df",
+    "main": "1366cf70d4d480ab4bdd9ab6fdf8237ac001826c",
     "open_pulls": [],
     "pulls": [
       {
@@ -413,6 +413,70 @@
         "state": "closed"
       },
       {
+        "base": "bc4d84104cc3bc46d0cca06dc25d8a4a9f5b67e0",
+        "head": "902cb9156f9b8f9b8508c375de8c71893ce3d6a5",
+        "merge_commit": "414fa2b7380cf6e66f65688473a979d54a1111c0",
+        "merged": true,
+        "number": 53,
+        "state": "closed"
+      },
+      {
+        "base": "414fa2b7380cf6e66f65688473a979d54a1111c0",
+        "head": "6c69e0bac7d1c916fd15b8d6888eba764630b84d",
+        "merge_commit": "65eaeb2de50888262b46f341ca42c8a6f58e5f50",
+        "merged": true,
+        "number": 54,
+        "state": "closed"
+      },
+      {
+        "base": "65eaeb2de50888262b46f341ca42c8a6f58e5f50",
+        "head": "9f1f20676da4367082c8f49f08fbb83642b7ab98",
+        "merge_commit": "6a35932e040419dfbeea6b8a2f271f0bdcae5dbf",
+        "merged": true,
+        "number": 55,
+        "state": "closed"
+      },
+      {
+        "base": "6a35932e040419dfbeea6b8a2f271f0bdcae5dbf",
+        "head": "9a9766a88d4629d1dccad0f9ebee3c9698016866",
+        "merge_commit": "746603fbd11f6e4b1aa272a0848a8fa913032168",
+        "merged": true,
+        "number": 56,
+        "state": "closed"
+      },
+      {
+        "base": "746603fbd11f6e4b1aa272a0848a8fa913032168",
+        "head": "2bf0ce2480a24a126263a16e62f6de327b84bdc0",
+        "merge_commit": "0e5f5845133ccf0f9dc6c5860d651d3487221fd5",
+        "merged": true,
+        "number": 57,
+        "state": "closed"
+      },
+      {
+        "base": "746603fbd11f6e4b1aa272a0848a8fa913032168",
+        "head": "1faf8136a4e3abd7f41089424358ce6096f66b03",
+        "merge_commit": "59c559b16f885450186454e36372b0869881c48e",
+        "merged": true,
+        "number": 58,
+        "state": "closed"
+      },
+      {
+        "base": "0e5f5845133ccf0f9dc6c5860d651d3487221fd5",
+        "head": "9f9884f9b30f1471fdffb1c4e697d2c2e0cc298c",
+        "merge_commit": "957bf26021e4deeadf5e48c607b74a74917f945b",
+        "merged": true,
+        "number": 59,
+        "state": "closed"
+      },
+      {
+        "base": "59c559b16f885450186454e36372b0869881c48e",
+        "head": "c03c521444d7e36583645740dd7676f3b38d289c",
+        "merge_commit": "5427845ec20b8358a62782718e29eed099e58828",
+        "merged": true,
+        "number": 60,
+        "state": "closed"
+      },
+      {
         "base": "5427845ec20b8358a62782718e29eed099e58828",
         "head": "9ae5efb5c8b186147ddcb561e3e85e522b005e09",
         "merge_commit": "b9116ea456e8c10780deb41612a7af73c31fcb18",
@@ -426,6 +490,14 @@
         "merge_commit": "a81b05eeff5c2f7061de315420b90f189f1fb0df",
         "merged": true,
         "number": 62,
+        "state": "closed"
+      },
+      {
+        "base": "c3158259788a202f68a372341996799ee2ce17a8",
+        "head": "62ac6bbbd389a7be71464f21fcf8db58db3af139",
+        "merge_commit": "3fa9d30b3a413dd898f14c02bda07422f81ebc03",
+        "merged": true,
+        "number": 63,
         "state": "closed"
       }
     ],
@@ -506,13 +578,14 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-11-23T04:44:35.139583Z",
+  "observed_at": "2026-11-30T14:44:27.687311Z",
   "outputs": [
     "progress/index.html"
   ],
   "page": "progress/index.html",
   "related_repositories": [
     "GaimsDevSoftware/linuxpop",
+    "LNPANDY/agy-bookmarks",
     "daaain/claude-code-log",
     "entireio/cli",
     "kepano/defuddle",
@@ -524,94 +597,113 @@
   "schema_version": 1,
   "sections": [
     {
-      "id": "settings-workflow-layout",
-      "title": "设置分类与菜单栏显示",
+      "id": "agy-bookmarks-benchmark",
       "items": [
         {
-          "id": "settings-workflow-layout-implementation",
-          "title": "按工作流程与接入服务组织设置",
-          "status": "done",
-          "summary": "浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。",
+          "evidence": [],
+          "id": "agy-bookmarks-architecture-benchmark",
+          "next": "逐项比对 agy-bookmarks 与 Coding Rewind 在 Antigravity 会话捕获、原位精准跳转、右侧栏集成与零侵入边界上的差异并形成取舍结论。",
+          "status": "planned",
+          "summary": "已登记 MIT 参考仓库 LNPANDY/agy-bookmarks（Antigravity 2.0 消息旁一键收藏、stepIndex/turnIndex 抗漂移跳转、悬浮抽屉与官方右侧栏双向同步、一键引用到输入框），待完成逐项架构与交互对照并决定是否吸收其精准定位/宿主侧交互能力。",
+          "title": "Antigravity 会话内书签与精准跳转方案比对"
+        }
+      ],
+      "title": "对照参考：LNPANDY/agy-bookmarks 严肃比对"
+    },
+    {
+      "id": "settings-workflow-layout",
+      "items": [
+        {
           "evidence": [
             {
               "kind": "file",
-              "ref": "Sources/CodingRewindApp/SettingsViews.swift",
-              "note": "原生设置导航与分组控件"
+              "note": "原生设置导航与分组控件",
+              "ref": "Sources/CodingRewindApp/SettingsViews.swift"
+            },
+            {
+              "kind": "commit",
+              "note": "合并 codex/menu-bar-text-tray 至 main 并通过 ./scripts/check 全部 9 项门禁",
+              "ref": "1366cf7"
             }
           ],
-          "next": "无"
+          "id": "settings-workflow-layout-implementation",
+          "next": "无",
+          "status": "done",
+          "summary": "浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。已随 codex/menu-bar-text-tray 合并入 main 并通过全仓门禁。",
+          "title": "按工作流程与接入服务组织设置"
         },
         {
-          "id": "settings-workflow-layout-device",
-          "title": "菜单栏显示选项与本机安装",
-          "status": "done",
-          "summary": "在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。",
           "evidence": [
             {
               "kind": "file",
-              "ref": "Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift",
-              "note": "设置持久化及更多菜单隐藏与恢复的回归"
+              "note": "设置持久化及更多菜单隐藏与恢复的回归",
+              "ref": "Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift"
             }
           ],
-          "next": "无"
+          "id": "settings-workflow-layout-device",
+          "next": "无",
+          "status": "done",
+          "summary": "在隔离应用关闭显示最近片段，读回本机偏好并观察托盘重新打开后隐藏测试片段。安装签名试用版后从快捷键打开设置并切换到采集。",
+          "title": "菜单栏显示选项与本机安装"
         }
-      ]
+      ],
+      "title": "设置分类与菜单栏显示"
     },
     {
       "id": "menu-bar-text-tray",
-      "title": "菜单栏文本托盘",
       "items": [
         {
+          "evidence": [
+            {
+              "kind": "file",
+              "note": "原生 AppKit 拖放与浅色托盘",
+              "ref": "Sources/CodingRewindApp/StatusTextTray.swift"
+            }
+          ],
           "id": "menu-bar-text-tray-implementation",
-          "title": "浅色托盘与双向文本拖放",
+          "next": "无",
           "status": "done",
           "summary": "点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。",
+          "title": "浅色托盘与双向文本拖放"
+        },
+        {
           "evidence": [
             {
               "kind": "file",
-              "ref": "Sources/CodingRewindApp/StatusTextTray.swift",
-              "note": "原生 AppKit 拖放与浅色托盘"
+              "note": "拖放载荷保真与非文本拖放回归",
+              "ref": "Tests/CodingRewindAppTests/StatusTextTrayTests.swift"
             }
           ],
-          "next": "无"
-        },
-        {
           "id": "menu-bar-text-tray-native-verification",
-          "title": "隔离应用原生往返验收",
+          "next": "无",
           "status": "done",
           "summary": "在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致。",
-          "evidence": [
-            {
-              "kind": "file",
-              "ref": "Tests/CodingRewindAppTests/StatusTextTrayTests.swift",
-              "note": "拖放载荷保真与非文本拖放回归"
-            }
-          ],
-          "next": "无"
+          "title": "隔离应用原生往返验收"
         },
         {
-          "id": "menu-bar-text-tray-local-install",
-          "title": "本机试用版安装",
-          "status": "done",
-          "summary": "Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。",
           "evidence": [
             {
               "kind": "note",
-              "ref": "2026-11-23 本机安装",
-              "note": "/Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。"
+              "note": "/Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。",
+              "ref": "2026-11-23 本机安装"
             }
           ],
-          "next": "验收两个聊天输入框的纯文本接收。"
+          "id": "menu-bar-text-tray-local-install",
+          "next": "验收两个聊天输入框的纯文本接收。",
+          "status": "done",
+          "summary": "Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。",
+          "title": "本机试用版安装"
         },
         {
+          "evidence": [],
           "id": "menu-bar-text-tray-chat-receivers",
-          "title": "微信与 ChatGPT 输入框实测",
+          "next": "先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。",
           "status": "unverified",
           "summary": "原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。",
-          "evidence": [],
-          "next": "先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。"
+          "title": "微信与 ChatGPT 输入框实测"
         }
-      ]
+      ],
+      "title": "菜单栏文本托盘"
     },
     {
       "id": "v0-8-0-capture-release",
@@ -3616,8 +3708,17 @@
       50,
       51,
       52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
       61,
-      62
+      62,
+      63
     ]
   }
 }
