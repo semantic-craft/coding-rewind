@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: MIT
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const injectPath = join(__dirname, '..', 'lib', 'inject-client.js');
+const injectSource = readFileSync(injectPath, 'utf8');
+
+class MiniTextNode {
+  constructor(value) {
+    this.nodeType = 3;
+    this.nodeValue = String(value ?? '');
+    this.parentElement = null;
+    this.childNodes = [];
+  }
+  get textContent() {
+    return this.nodeValue;
+  }
+  set textContent(v) {
+    this.nodeValue = String(v ?? '');
+  }
+}
+
+class MiniElement {
+  constructor(tagName, ownerDocument) {
+    this.tagName = String(tagName || 'DIV').toUpperCase();
+    this.nodeType = 1;
+    this.ownerDocument = ownerDocument;
+    this.attrs = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.childNodes = [];
+    this.parentElement = null;
+    this.listeners = new Map();
+    this.scrollTop = 0;
+    this.scrollHeight = 4000;
+    this.clientHeight = 700;
+    this._rectTop = 0;
+    this.value = '';
+    this.focused = false;
+    this.offsetWidth = 100;
+    this.clickedCount = 0;
+    this.scrolledIntoViewCount = 0;
+    this.classList = {
+      _set: new Set(),
+      add: (...cls) => cls.forEach((c) => this.classList._set.add(c)),
+      remove: (...cls) => cls.forEach((c) => this.classList._set.delete(c)),
+      toggle: (c, f) =>
+        f === undefined
+          ? (this.classList._set.has(c) ? this.classList._set.delete(c) : this.classList._set.add(c))
+          : f
+            ? this.classList._set.add(c)
+            : this.classList._set.delete(c),
+      contains: (c) => this.classList._set.has(c),
+    };
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (
+        cur === this.ownerDocument.documentElement ||
+        cur === this.ownerDocument.body ||
+        cur === this.ownerDocument.head
+      ) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  get id() {
+    return this.attrs.get('id') || '';
+  }
+  set id(val) {
+    this.attrs.set('id', String(val));
+  }
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+  get firstElementChild() {
+    return this.children[0] || null;
+  }
+  get textContent() {
+    return this.childNodes.map((n) => (n.nodeType === 3 ? n.nodeValue : n.textContent)).join('');
+  }
+  set textContent(val) {
+    this.childNodes = [];
+    if (val !== '' && val != null) {
+      this.appendChild(new MiniTextNode(val));
+    }
+  }
+  get className() {
+    return [...this.classList._set].join(' ');
+  }
+  set className(val) {
+    this.classList._set = new Set(String(val || '').split(/\s+/).filter(Boolean));
+  }
+  setAttribute(name, value) {
+    const v = String(value);
+    this.attrs.set(name, v);
+    if (name === 'class') this.className = v;
+  }
+  getAttribute(name) {
+    return this.attrs.has(name) ? this.attrs.get(name) : null;
+  }
+  hasAttribute(name) {
+    return this.attrs.has(name);
+  }
+  removeAttribute(name) {
+    this.attrs.delete(name);
+  }
+  appendChild(child) {
+    if (child.parentElement) child.parentElement.removeChild(child);
+    child.parentElement = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  removeChild(child) {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentElement = null;
+    }
+    return child;
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.removeChild(this);
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev) {
+    const set = this.listeners.get(ev.type);
+    if (set) for (const fn of [...set]) fn(ev);
+    return !ev.defaultPrevented;
+  }
+  click() {
+    this.clickedCount += 1;
+    this.dispatchEvent({ type: 'click', target: this, currentTarget: this, preventDefault() {} });
+  }
+  focus() {
+    this.focused = true;
+  }
+  select() {}
+  scrollIntoView() {
+    this.scrolledIntoViewCount += 1;
+  }
+  getBoundingClientRect() {
+    return { top: this._rectTop, left: 0, width: 600, height: 120, bottom: this._rectTop + 120, right: 600 };
+  }
+  matches(selector) {
+    return selector.split(',').some((part) => {
+      let rest = part.trim();
+      if (!rest) return false;
+      const attrChecks = [];
+      rest = rest.replace(/\[([^\]=*]+)(?:(\*?=)"([^"]*)"(?:\s+i)?)?\]/g, (full, name, op, val) => {
+        attrChecks.push({ name: name.trim(), op, val, ci: /\s+i\]$/.test(full) });
+        return '';
+      });
+      const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
+      if (idMatch) {
+        if (this.id !== idMatch[1]) return false;
+        rest = rest.replace(idMatch[0], '');
+      }
+      const tag = rest.trim().toUpperCase();
+      if (tag && tag !== '*' && this.tagName !== tag) return false;
+      for (const chk of attrChecks) {
+        const actual = this.getAttribute(chk.name);
+        if (!chk.op) {
+          if (actual === null) return false;
+        } else if (chk.op === '=') {
+          if (actual !== chk.val) return false;
+        } else if (chk.op === '*=') {
+          if (actual === null) return false;
+          const a = chk.ci ? actual.toLowerCase() : actual;
+          const b = chk.ci ? chk.val.toLowerCase() : chk.val;
+          if (!a.includes(b)) return false;
+        }
+      }
+      return true;
+    });
+  }
+  closest(selector) {
+    for (let cur = this; cur; cur = cur.parentElement) {
+      if (cur.matches(selector)) return cur;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch.matches(selector)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+class MockDataTransfer {
+  constructor() {
+    this._data = new Map();
+  }
+  setData(type, val) {
+    this._data.set(type, String(val));
+  }
+  getData(type) {
+    return this._data.get(type) || '';
+  }
+}
+
+class MockClipboardEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.bubbles = Boolean(init.bubbles);
+    this.cancelable = Boolean(init.cancelable);
+    this.clipboardData = init.clipboardData || null;
+    this.defaultPrevented = false;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+}
+
+function createHarness({
+  pathname = '/c/conv-long',
+  readyState = 'complete',
+  withHeadBody = true,
+  withViewport = true,
+  execCommandResult = true,
+} = {}) {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const copiedTexts = [];
+  const selectionRanges = [];
+
+  const doc = {
+    readyState,
+    title: 'Long Chat - Antigravity',
+    documentElement: null,
+    head: null,
+    body: null,
+    execCommandCalls: [],
+    createElement(tag) {
+      return new MiniElement(tag, doc);
+    },
+    createElementNS(_ns, tag) {
+      return new MiniElement(tag, doc);
+    },
+    createTextNode(text) {
+      return new MiniTextNode(text);
+    },
+    createRange() {
+      return {
+        selected: null,
+        collapsedToEnd: false,
+        selectNodeContents(node) {
+          this.selected = node;
+        },
+        collapse(toStart) {
+          this.collapsedToEnd = toStart === false;
+        },
+      };
+    },
+    getElementById(id) {
+      return doc.documentElement.querySelector('#' + id);
+    },
+    querySelectorAll(sel) {
+      return doc.documentElement.querySelectorAll(sel);
+    },
+    querySelector(sel) {
+      return doc.documentElement.querySelector(sel);
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      const set = docListeners.get(ev.type);
+      if (set) for (const fn of [...set]) fn(ev);
+      return !ev.defaultPrevented;
+    },
+    execCommand(cmd, showUi, val) {
+      doc.execCommandCalls.push({ cmd, showUi, val });
+      return cmd === 'insertText' ? execCommandResult : false;
+    },
+  };
+
+  doc.documentElement = new MiniElement('html', doc);
+  if (withHeadBody) {
+    doc.head = doc.documentElement.appendChild(new MiniElement('head', doc));
+    doc.body = doc.documentElement.appendChild(new MiniElement('body', doc));
+  }
+
+  let viewport = null;
+  if (withHeadBody && withViewport) {
+    viewport = doc.body.appendChild(new MiniElement('div', doc));
+    viewport.setAttribute('data-testid', 'autoscroll-viewport');
+    viewport.getBoundingClientRect = () => ({ top: 0, left: 0, width: 900, height: 700, bottom: 700, right: 900 });
+  }
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Promise,
+    Set,
+    Map,
+    Error,
+    encodeURIComponent,
+    decodeURIComponent,
+    document: doc,
+    location: { pathname, href: 'https://127.0.0.1:59839' + pathname },
+    navigator: {
+      language: 'zh-CN',
+      clipboard: {
+        writeText: async (text) => {
+          copiedTexts.push(text);
+        },
+      },
+    },
+    getSelection() {
+      return {
+        removeAllRanges() {
+          selectionRanges.length = 0;
+        },
+        addRange(r) {
+          selectionRanges.push(r);
+        },
+      };
+    },
+    history: {
+      pushState(_s, _t, nextUrl) {
+        sandbox.location.pathname = nextUrl;
+        sandbox.location.href = 'https://127.0.0.1:59839' + nextUrl;
+      },
+    },
+    DataTransfer: MockDataTransfer,
+    ClipboardEvent: MockClipboardEvent,
+    PopStateEvent: class PopStateEvent {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    Event: class Event {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      const set = winListeners.get(ev.type);
+      if (set) for (const fn of [...set]) fn(ev);
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    __CODING_REWIND_BOOTSTRAP__: { version: '0.8.0' },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(injectSource, sandbox, { filename: 'inject-client.js' });
+  return { doc, viewport, sandbox, api: sandbox.__codingRewind, copiedTexts, selectionRanges };
+}
+
+test('inject-client.js is valid JS without unsafe HTML sinks, FAB clutter, or 600-char truncation', () => {
+  assert.doesNotThrow(() => new vm.Script(injectSource, { filename: 'inject-client.js' }));
+  assert.equal(/\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\bdocument\.write\b|\beval\s*\(/.test(injectSource), false);
+  assert.equal(injectSource.includes('agy-bm-fab'), false);
+  assert.equal(injectSource.includes('.slice(0, 600)'), false);
+});
+
+test('4-tier locator resolves stepIndex, fingerprint, turnIndex, and full-length substring beyond 600 chars', async () => {
+  const { doc, viewport, api } = createHarness();
+  try {
+    const turns = [{ startStepIndex: 0 }, { startStepIndex: 141 }, { startStepIndex: 8913 }, { startStepIndex: 8950 }];
+    const stepObj = { type: 132 };
+    const navFiber = { memoizedProps: { value: { turns, jumpTo() {} } }, return: null };
+    const sliceFiber = {
+      memoizedProps: {
+        trajectorySlice: { stepsSlice: { startIndex: 8880 }, stepsInSlice: [{}, {}, stepObj] },
+      },
+      return: navFiber,
+    };
+
+    const userEl = viewport.appendChild(doc.createElement('div'));
+    userEl.setAttribute('data-testid', 'user-input-step');
+    userEl.textContent = 'Check cross-session navigation stability';
+    userEl.__reactFiber$test = { memoizedProps: { userStepIndex: 8913 }, return: sliceFiber };
+
+    const longBody = 'A'.repeat(700) + ' middle unique architectural invariant with Markdown ';
+    const agentEl = viewport.appendChild(doc.createElement('div'));
+    agentEl.setAttribute('data-testid', 'agent-response');
+    const stepChild = agentEl.appendChild(doc.createElement('div'));
+    stepChild.setAttribute('data-step-index', '8936');
+    stepChild.textContent = longBody;
+    agentEl.__reactFiber$test = { memoizedProps: {}, return: sliceFiber };
+
+    const edgeEl = viewport.appendChild(doc.createElement('div'));
+    edgeEl.setAttribute('data-testid', 'agent-response');
+    edgeEl.textContent = 'Edge slice response with unique fingerprint prefix that exceeds forty characters easily';
+    edgeEl.__reactFiber$test = { memoizedProps: { container: { steps: [stepObj] } }, return: sliceFiber };
+
+    const fullExtracted = api._helpers.extractMessageText(agentEl);
+    assert.ok(fullExtracted.length > 700);
+
+    assert.equal(api._helpers.locateMessageInDom({ stepIndex: 8936 }).strategy, 'stepIndex');
+    assert.equal(
+      api._helpers.locateMessageInDom({
+        fingerprint: 'Edge slice response with unique fingerprint prefix that exceeds forty characters easily',
+      }).strategy,
+      'fingerprint'
+    );
+    assert.equal(api._helpers.locateMessageInDom({ turnIndex: 1, role: 'assistant' }).strategy, 'turnIndex');
+
+    const subMatch = api._helpers.locateMessageInDom({
+      fingerprint: '**middle unique architectural invariant**',
+    });
+    assert.equal(subMatch.el, agentEl);
+    assert.equal(subMatch.strategy, 'substring');
+  } finally {
+    api.dispose();
+  }
+});
+
+test('2.8s anti-drift scroll lock recovers async layout shift and yields immediately on user interaction', async () => {
+  const { doc, viewport, sandbox, api } = createHarness();
+  try {
+    const turns = [{ startStepIndex: 0 }, { startStepIndex: 500 }, { startStepIndex: 1000 }];
+    let stopAutoScrollCalls = 0;
+    const jumpedToTurnIndices = [];
+    let loadedTarget = null;
+
+    const navFiber = {
+      memoizedProps: {
+        value: {
+          turns,
+          jumpTo(idx) {
+            jumpedToTurnIndices.push(idx);
+            setTimeout(() => {
+              const histEl = viewport.appendChild(doc.createElement('div'));
+              histEl.setAttribute('data-testid', 'agent-response');
+              const s = histEl.appendChild(doc.createElement('div'));
+              s.setAttribute('data-step-index', '520');
+              s.textContent = 'Historical architecture invariant recovered after slice load';
+              histEl.__reactFiber$test = { memoizedProps: {}, return: containerFiber };
+              histEl._yInContent = 1200;
+              histEl.getBoundingClientRect = () => ({
+                top: histEl._yInContent - viewport.scrollTop,
+                left: 0,
+                width: 600,
+                height: 120,
+                bottom: histEl._yInContent - viewport.scrollTop + 120,
+                right: 600,
+              });
+              loadedTarget = histEl;
+            }, 150);
+            return true;
+          },
+        },
+      },
+      return: null,
+    };
+    const containerFiber = {
+      memoizedProps: {
+        stopAutoScroll() {
+          stopAutoScrollCalls += 1;
+        },
+      },
+      return: navFiber,
+    };
+
+    const latestEl = viewport.appendChild(doc.createElement('div'));
+    latestEl.setAttribute('data-testid', 'agent-response');
+    const latestStep = latestEl.appendChild(doc.createElement('div'));
+    latestStep.setAttribute('data-step-index', '1005');
+    latestStep.textContent = 'Latest message';
+    latestEl.__reactFiber$test = { memoizedProps: {}, return: containerFiber };
+    viewport.scrollTop = 2600;
+
+    const res = await api.jumpToSnippet({
+      sessionId: 'conv-long',
+      stepIndex: 520,
+      turnIndex: 1,
+      fingerprint: 'Historical architecture invariant recovered',
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.jumped, true);
+    assert.equal(res.strategy, 'nav+stepIndex');
+    assert.deepEqual(jumpedToTurnIndices, [1]);
+    assert.ok(stopAutoScrollCalls >= 1);
+    assert.ok(loadedTarget);
+    assert.equal(loadedTarget.classList.contains('coding-rewind-highlight'), true);
+
+    const initialTop = loadedTarget.getBoundingClientRect().top;
+    assert.ok(Math.abs(initialTop - 160) <= 16);
+
+    loadedTarget._yInContent += 650;
+    await new Promise((r) => setTimeout(r, 120));
+    const recoveredTop = loadedTarget.getBoundingClientRect().top;
+    assert.ok(Math.abs(recoveredTop - 160) <= 16);
+
+    sandbox.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
+    const scrollAfterKey = viewport.scrollTop;
+    loadedTarget._yInContent += 400;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(viewport.scrollTop, scrollAfterKey);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('3-tier conversation navigation (router -> sidebar -> history) and Lexical-safe insertQuote', async () => {
+  const { doc, sandbox, api, copiedTexts, selectionRanges } = createHarness({
+    pathname: '/',
+    withViewport: false,
+    execCommandResult: false,
+  });
+
+  try {
+    const navigateCalls = [];
+    const routerBranchFiber = {
+      memoizedProps: {
+        value: {
+          navigate: (to) => {
+            navigateCalls.push(to);
+            sandbox.location.pathname = to;
+          },
+        },
+      },
+      child: null,
+      sibling: null,
+    };
+    const topFiber = { memoizedProps: {}, return: null, child: null, sibling: routerBranchFiber };
+    const main = doc.createElement('main');
+    main['__reactFiber$mock'] = { memoizedProps: {}, return: topFiber, child: null, sibling: null };
+    doc.body.appendChild(main);
+
+    const msgInput = doc.createElement('div');
+    msgInput.setAttribute('aria-label', 'Message input');
+    msgInput.setAttribute('contenteditable', 'true');
+    doc.body.appendChild(msgInput);
+
+    const clipRes = await api.insertQuote('> fallback quote');
+    assert.equal(selectionRanges.length, 1);
+    assert.equal(selectionRanges[0].collapsedToEnd, true);
+    assert.equal(msgInput.childNodes.length, 0);
+    assert.equal(clipRes.method, 'clipboard');
+    assert.equal(copiedTexts[0], '> fallback quote');
+
+    let pastedText = '';
+    msgInput.addEventListener('paste', (ev) => {
+      pastedText = ev.clipboardData.getData('text/plain');
+      ev.preventDefault();
+    });
+    const pasteRes = await api.insertQuote('> pasted quote');
+    assert.equal(pasteRes.ok, true);
+    assert.equal(pasteRes.inserted, true);
+    assert.equal(pasteRes.method, 'paste');
+    assert.equal(pastedText, '> pasted quote');
+
+    const navRes = await api.jumpToSnippet({ sessionId: 'conv-beta', fingerprint: 'Delayed target text' });
+    assert.equal(navRes.ok, true);
+    assert.equal(navRes.pending, true);
+    assert.equal(navRes.strategy, 'cross_conversation:router');
+    assert.equal(navigateCalls[0], '/c/conv-beta');
+
+    const delayedMsg = doc.createElement('div');
+    delayedMsg.setAttribute('data-testid', 'agent-response');
+    delayedMsg.textContent = 'Delayed target text loaded asynchronously';
+    main.appendChild(delayedMsg);
+
+    await new Promise((r) => setTimeout(r, 340));
+    assert.equal(delayedMsg.scrolledIntoViewCount, 1);
+    assert.equal(delayedMsg.classList.contains('coding-rewind-highlight'), true);
+  } finally {
+    api.dispose();
+  }
+
+  const sidebarEnv = createHarness({ pathname: '/c/conv-1', withViewport: false });
+  try {
+    const sidebarLink = sidebarEnv.doc.createElement('a');
+    sidebarLink.setAttribute('href', '/c/conv-sidebar');
+    sidebarLink.addEventListener('click', () => {
+      sidebarEnv.sandbox.location.pathname = '/c/conv-sidebar';
+    });
+    sidebarEnv.doc.body.appendChild(sidebarLink);
+
+    const resSidebar = await sidebarEnv.api.jumpToSnippet({ sessionId: 'conv-sidebar', fingerprint: 'hi' });
+    assert.equal(resSidebar.strategy, 'cross_conversation:sidebar');
+    assert.equal(sidebarLink.clickedCount, 1);
+  } finally {
+    sidebarEnv.api.dispose();
+  }
+
+  const historyEnv = createHarness({ pathname: '/c/conv-1', withViewport: false });
+  try {
+    const resHistory = await historyEnv.api.jumpToSnippet({ sessionId: 'conv-history', fingerprint: 'hi' });
+    assert.equal(resHistory.strategy, 'cross_conversation:history');
+    assert.equal(historyEnv.sandbox.location.pathname, '/c/conv-history');
+  } finally {
+    historyEnv.api.dispose();
+  }
+});
+
+test('document_start defers boot until DOMContentLoaded and dispose cancels pending mount', () => {
+  const envA = createHarness({ readyState: 'loading', withHeadBody: false });
+  assert.equal(envA.api.status.healthy, false);
+  envA.doc.head = envA.doc.documentElement.appendChild(envA.doc.createElement('head'));
+  envA.doc.body = envA.doc.documentElement.appendChild(envA.doc.createElement('body'));
+  envA.doc.readyState = 'interactive';
+  envA.doc.dispatchEvent({ type: 'DOMContentLoaded' });
+  assert.equal(envA.api.status.healthy, true);
+  assert.ok(envA.doc.getElementById('coding-rewind-style'));
+  envA.api.dispose();
+  assert.equal(envA.api.status.healthy, false);
+
+  const envB = createHarness({ readyState: 'loading', withHeadBody: false });
+  envB.api.dispose();
+  envB.doc.head = envB.doc.documentElement.appendChild(envB.doc.createElement('head'));
+  envB.doc.body = envB.doc.documentElement.appendChild(envB.doc.createElement('body'));
+  envB.doc.dispatchEvent({ type: 'DOMContentLoaded' });
+  assert.equal(envB.doc.getElementById('coding-rewind-style'), null);
+});
