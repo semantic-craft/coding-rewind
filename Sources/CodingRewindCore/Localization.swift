@@ -57,6 +57,9 @@ public enum PluginRepairReason: Equatable, Hashable, Sendable {
     case missingSidecarBinary
     case invalidSidecarConfig
     case sidecarLauncherDisabled
+    case missingPaneAssets
+    case invalidPaneSidecarConfig
+    case sidecarPaneDisabled
 }
 
 public enum BannerNotice: Equatable, Sendable {
@@ -102,6 +105,9 @@ public enum BannerNotice: Equatable, Sendable {
     case dshPluginInstallFailedMessage(String)
     case openedDSHConversation
     case copiedDSHSessionFallback(String)
+    case jumpedToAntigravityConversation
+    case insertedIntoAntigravityInput(count: Int)
+    case copiedAntigravityQuoteFallback
     case openURLFailed(String)
     case copiedSessionID(String)
     case copiedClipText
@@ -330,6 +336,9 @@ public enum L10n {
             case .missingSidecarBinary: return "对话发送组件尚未安装"
             case .invalidSidecarConfig: return "对话发送组件的配置缺失或不匹配"
             case .sidecarLauncherDisabled: return "对话发送组件尚未启用"
+            case .missingPaneAssets: return "侧栏面板资源尚未安装"
+            case .invalidPaneSidecarConfig: return "侧栏面板组件的配置缺失或不匹配"
+            case .sidecarPaneDisabled: return "侧栏面板组件尚未启用"
             }
         case .en:
             switch reason {
@@ -346,6 +355,9 @@ public enum L10n {
             case .missingSidecarBinary: return "launcher sidecar not installed"
             case .invalidSidecarConfig: return "missing or mismatched sidecar.json"
             case .sidecarLauncherDisabled: return "launcher sidecar not enabled"
+            case .missingPaneAssets: return "pane sidecar assets not installed"
+            case .invalidPaneSidecarConfig: return "missing or mismatched pane sidecar.json"
+            case .sidecarPaneDisabled: return "pane sidecar not enabled"
             }
         }
     }
@@ -702,6 +714,23 @@ public enum L10n {
             switch language {
             case .zhHans: return "未能直达 DSH 原对话，已复制会话 ID：\(sessionID)"
             case .en: return "Could not jump to DSH conversation; copied Session ID: \(sessionID)"
+            }
+        case .jumpedToAntigravityConversation:
+            switch language {
+            case .zhHans: return "已在 Antigravity 中跳转到原对话"
+            case .en: return "Jumped to original conversation in Antigravity."
+            }
+        case .insertedIntoAntigravityInput(let count):
+            switch language {
+            case .zhHans: return "已将 \(count) 条片段插入 Antigravity 输入框"
+            case .en:
+                let noun = count == 1 ? "clip" : "clips"
+                return "Inserted \(count) \(noun) into Antigravity composer."
+            }
+        case .copiedAntigravityQuoteFallback:
+            switch language {
+            case .zhHans: return "未能直接插入 Antigravity，已复制引用内容到剪贴板"
+            case .en: return "Could not insert into Antigravity; copied quote to clipboard."
             }
         case .openURLFailed(let rawURL):
             switch language {

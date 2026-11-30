@@ -23,6 +23,154 @@ public enum AntigravityIntegration {
             .appendingPathComponent("coding-rewind", isDirectory: false)
     }
 
+    public static func stablePaneDirectoryURL(in dataDirectoryURL: URL) -> URL {
+        dataDirectoryURL.standardizedFileURL.appendingPathComponent("antigravity-pane", isDirectory: true)
+    }
+
+    public static func isValidSourcePaneDirectory(
+        _ directoryURL: URL?,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        guard let directoryURL else { return false }
+        let mainURL = directoryURL.standardizedFileURL.appendingPathComponent("main.mjs", isDirectory: false)
+        var isDir: ObjCBool = false
+        return fileManager.fileExists(atPath: mainURL.path, isDirectory: &isDir) && !isDir.boolValue
+    }
+
+    private static func isDisallowedPanePath(_ url: URL) -> Bool {
+        let candidates = [url.standardizedFileURL.path, url.resolvingSymlinksInPath().path]
+        return candidates.contains { $0.contains("/.build/") || $0.hasSuffix("/.build") }
+    }
+
+    public static func stagePaneDirectory(
+        sourcePaneDirectoryURL: URL?,
+        in dataDirectoryURL: URL
+    ) throws {
+        let fm = FileManager.default
+        let resolvedData = dataDirectoryURL.standardizedFileURL
+        let destPane = stablePaneDirectoryURL(in: resolvedData)
+        guard !isDisallowedPanePath(resolvedData), !isDisallowedPanePath(destPane) else {
+            throw RewindError.ioError("Refusing to install antigravity-pane inside transient .build/ path")
+        }
+        guard let sourcePane = sourcePaneDirectoryURL?.standardizedFileURL else {
+            return
+        }
+        guard isValidSourcePaneDirectory(sourcePane, fileManager: fm) else {
+            throw RewindError.ioError("Missing antigravity-pane/main.mjs in source directory")
+        }
+        if sourcePane.resolvingSymlinksInPath() == destPane.resolvingSymlinksInPath() {
+            var info = stat()
+            guard lstat(destPane.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
+                throw RewindError.ioError("Unsafe antigravity-pane directory")
+            }
+            _ = chmod(destPane.path, 0o700)
+            return
+        }
+
+        try fm.createDirectory(at: resolvedData, withIntermediateDirectories: true)
+        var destInfo = stat()
+        if lstat(destPane.path, &destInfo) == 0, (destInfo.st_mode & S_IFMT) != S_IFDIR {
+            throw RewindError.ioError("Refusing to overwrite non-directory antigravity-pane path")
+        }
+
+        let skippedDirectories: Set<String> = ["test", "tests", ".git", "node_modules"]
+        var relativeFiles: [String] = []
+        try collectPaneFiles(
+            in: sourcePane,
+            relativePrefix: "",
+            skippedDirectories: skippedDirectories,
+            into: &relativeFiles
+        )
+
+        let staging = resolvedData.appendingPathComponent(".antigravity-pane-stage-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let backup = resolvedData.appendingPathComponent(".antigravity-pane-backup-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        _ = chmod(staging.path, 0o700)
+        do {
+            for rel in relativeFiles {
+                let src = sourcePane.appendingPathComponent(rel, isDirectory: false)
+                let dst = staging.appendingPathComponent(rel, isDirectory: false)
+                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try Data(contentsOf: src)
+                try AtomicFile.writeData(data, to: dst, permissions: 0o644)
+            }
+            if fm.fileExists(atPath: destPane.path) {
+                guard rename(destPane.path, backup.path) == 0 else {
+                    throw RewindError.ioError("Failed to prepare antigravity-pane replacement errno=\(errno)")
+                }
+                if rename(staging.path, destPane.path) != 0 {
+                    let code = errno
+                    _ = rename(backup.path, destPane.path)
+                    throw RewindError.ioError("Failed to replace antigravity-pane errno=\(code)")
+                }
+                try? fm.removeItem(at: backup)
+            } else {
+                guard rename(staging.path, destPane.path) == 0 else {
+                    throw RewindError.ioError("Failed to stage antigravity-pane errno=\(errno)")
+                }
+            }
+            _ = chmod(destPane.path, 0o700)
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    private static func collectPaneFiles(
+        in directory: URL,
+        relativePrefix: String,
+        skippedDirectories: Set<String>,
+        into result: inout [String]
+    ) throws {
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        )
+        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let values = try entry.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if values.isSymbolicLink == true { continue }
+            let name = entry.lastPathComponent
+            let rel = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
+            if values.isDirectory == true {
+                if skippedDirectories.contains(name) { continue }
+                try collectPaneFiles(
+                    in: entry,
+                    relativePrefix: rel,
+                    skippedDirectories: skippedDirectories,
+                    into: &result
+                )
+            } else if values.isRegularFile == true {
+                result.append(rel)
+            }
+        }
+    }
+
+    public static func refreshPaneDirectoryIfInstalled(
+        sourcePaneDirectoryURL: URL?,
+        in dataDirectoryURL: URL,
+        configDirectoryURL: URL
+    ) throws {
+        let fm = FileManager.default
+        let resolvedData = dataDirectoryURL.standardizedFileURL
+        let destPane = stablePaneDirectoryURL(in: resolvedData)
+        guard !isDisallowedPanePath(resolvedData), !isDisallowedPanePath(destPane) else {
+            throw RewindError.ioError("Refusing to install antigravity-pane inside transient .build/ path")
+        }
+        let paneSidecar = configDirectoryURL.standardizedFileURL
+            .appendingPathComponent("plugins", isDirectory: true)
+            .appendingPathComponent(pluginName, isDirectory: true)
+            .appendingPathComponent("sidecars/pane/sidecar.json", isDirectory: false)
+        guard fm.fileExists(atPath: destPane.path) || fm.fileExists(atPath: paneSidecar.path) else {
+            return
+        }
+        guard let sourcePane = sourcePaneDirectoryURL?.standardizedFileURL,
+              isValidSourcePaneDirectory(sourcePane, fileManager: fm) else {
+            return
+        }
+        try stagePaneDirectory(sourcePaneDirectoryURL: sourcePane, in: resolvedData)
+    }
+
     public static func stageCLIBinary(
         sourceCLIBinaryURL: URL?,
         in dataDirectoryURL: URL
@@ -86,6 +234,7 @@ public enum AntigravityIntegration {
         configDirectoryURL: URL,
         sourceCLIBinaryURL: URL? = nil,
         sourceSidecarBinaryURL: URL? = nil,
+        sourcePaneDirectoryURL: URL? = nil,
         language: AppLanguage = .zhHans
     ) throws -> URL {
         let fm = FileManager.default
@@ -125,6 +274,15 @@ public enum AntigravityIntegration {
         }
         _ = try ConversationHandoffStore(dataDirectoryURL: resolvedData)
 
+        let destPane = stablePaneDirectoryURL(in: resolvedData)
+        if sourcePaneDirectoryURL != nil {
+            try stagePaneDirectory(sourcePaneDirectoryURL: sourcePaneDirectoryURL, in: resolvedData)
+        }
+        let hasPane = isValidSourcePaneDirectory(destPane, fileManager: fm)
+        if hasPane {
+            _ = try AntigravityActionStore(dataDirectoryURL: resolvedData)
+        }
+
         let pluginDir = resolvedConfig
             .appendingPathComponent("plugins", isDirectory: true)
             .appendingPathComponent(pluginName, isDirectory: true)
@@ -140,17 +298,6 @@ public enum AntigravityIntegration {
             }
         }
 
-        try writePluginManifest(to: pluginDir, language: language)
-        try writeSkillFile(to: pluginDir)
-        let sidecarDirectory = pluginDir.appendingPathComponent("sidecars/launcher", isDirectory: true)
-        try fm.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
-        let sidecar: [String: Any] = [
-            "command": destSidecar.path,
-            "args": ["--data-dir", resolvedData.path],
-            "restart_policy": "always",
-            "display_name": "Coding Rewind"
-        ]
-        try AtomicFile.writeData(JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]), to: sidecarDirectory.appendingPathComponent("sidecar.json"))
         let configURL = resolvedConfig.appendingPathComponent("config.json")
         var config: [String: Any] = [:]
         if fm.fileExists(atPath: configURL.path) {
@@ -175,6 +322,65 @@ public enum AntigravityIntegration {
                 : "Antigravity launcher 配置类型无效，未改写配置"
             throw RewindError.ioError(detail)
         }
+        if hasPane {
+            guard sidecars["coding-rewind/pane"] == nil || sidecars["coding-rewind/pane"] is [String: Any] else {
+                let detail = language == .en
+                    ? "Invalid Antigravity pane configuration type; configuration left unchanged"
+                    : "Antigravity pane 配置类型无效，未改写配置"
+                throw RewindError.ioError(detail)
+            }
+        }
+
+        try writePluginManifest(to: pluginDir, language: language)
+        try writeSkillFile(to: pluginDir)
+        let sidecarDirectory = pluginDir.appendingPathComponent("sidecars/launcher", isDirectory: true)
+        try fm.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
+        let sidecar: [String: Any] = [
+            "command": destSidecar.path,
+            "args": ["--data-dir", resolvedData.path],
+            "restart_policy": "always",
+            "display_name": "Coding Rewind"
+        ]
+        try AtomicFile.writeData(JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]), to: sidecarDirectory.appendingPathComponent("sidecar.json"))
+
+        if hasPane {
+            let paneSidecarDirectory = pluginDir.appendingPathComponent("sidecars/pane", isDirectory: true)
+            try fm.createDirectory(at: paneSidecarDirectory, withIntermediateDirectories: true)
+            let paneSidecar: [String: Any] = [
+                "command": "node",
+                "args": [
+                    destPane.appendingPathComponent("main.mjs", isDirectory: false).path,
+                    "--data-dir",
+                    resolvedData.path,
+                    "--cli-bin",
+                    stableCLIBinaryURL(in: resolvedData).path
+                ],
+                "restart_policy": "always",
+                "display_name": "Coding Rewind",
+                "has_web_ui": true,
+                "agent_permissions": [
+                    "allows_user_interactions": false
+                ],
+                "ui_config": [
+                    "display_name": "Coding Rewind",
+                    "views": [
+                        [
+                            "path": "/",
+                            "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+                            "title": "Coding Rewind"
+                        ]
+                    ]
+                ]
+            ]
+            try AtomicFile.writeData(
+                JSONSerialization.data(withJSONObject: paneSidecar, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+                to: paneSidecarDirectory.appendingPathComponent("sidecar.json")
+            )
+            var pane = sidecars["coding-rewind/pane"] as? [String: Any] ?? [:]
+            pane["enabled"] = true
+            sidecars["coding-rewind/pane"] = pane
+        }
+
         var launcher = sidecars["coding-rewind/launcher"] as? [String: Any] ?? [:]
         launcher["enabled"] = true
         sidecars["coding-rewind/launcher"] = launcher
@@ -305,6 +511,44 @@ public enum AntigravityIntegration {
            let launcher = sidecars["coding-rewind/launcher"] as? [String: Any], launcher["enabled"] as? Bool == true {
         } else {
             reasons.append(.sidecarLauncherDisabled)
+        }
+
+        let fm = FileManager.default
+        let expectedPane = stablePaneDirectoryURL(in: resolvedData)
+        let paneSidecarURL = pluginDir.appendingPathComponent("sidecars/pane/sidecar.json")
+        if fm.fileExists(atPath: expectedPane.path) || fm.fileExists(atPath: paneSidecarURL.path) {
+            if !isValidSourcePaneDirectory(expectedPane, fileManager: fm) {
+                reasons.append(.missingPaneAssets)
+            }
+            if let data = try? Data(contentsOf: paneSidecarURL),
+               let definition = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let command = definition["command"] as? String,
+               (command == "node" || (command.hasSuffix("/node") && fm.isExecutableFile(atPath: command))),
+               definition["args"] as? [String] == [
+                   expectedPane.appendingPathComponent("main.mjs", isDirectory: false).path,
+                   "--data-dir",
+                   resolvedData.path,
+                   "--cli-bin",
+                   expectedCLI.path
+               ],
+               definition["restart_policy"] as? String == "always",
+               definition["has_web_ui"] as? Bool == true,
+               let uiConfig = definition["ui_config"] as? [String: Any],
+               let views = uiConfig["views"] as? [[String: Any]],
+               views.contains(where: {
+                   $0["path"] as? String == "/" && $0["entrypoint"] as? String == "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+               }) {
+            } else {
+                reasons.append(.invalidPaneSidecarConfig)
+            }
+            if let data = try? Data(contentsOf: configDirectoryURL.appendingPathComponent("config.json")),
+               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let sidecars = config["sidecars"] as? [String: Any],
+               let pane = sidecars["coding-rewind/pane"] as? [String: Any],
+               pane["enabled"] as? Bool == true {
+            } else {
+                reasons.append(.sidecarPaneDisabled)
+            }
         }
 
         return reasons

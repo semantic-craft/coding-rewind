@@ -135,3 +135,10 @@
 ## 通用灵感采集的实现依据
 
 桌面使用 AppKit 提供快速暂存入口。文件和截图原件作为私密附件保存到 Memos。浏览器扩展采集网页链接、选区或正文，并保留出处。各入口沿用片段格式与离线队列。接口和保存规则见 [通用灵感采集](architecture.md#通用灵感采集)。
+
+## 2026-12-01 Antigravity 右侧 Aux Pane 与可选 CDP 跳转桥对照
+
+核查 `LNPANDY/agy-bookmarks`（[LNPANDY/agy-bookmarks](https://github.com/LNPANDY/agy-bookmarks)，`MIT License`，`v0.1.0`，commit `693ba3e`），确认仓库根目录 `LICENSE` 为标准 `MIT`：
+
+- **适配的模式**：在 `antigravity-pane/` 中借鉴其官方 Sidecar Aux Pane 声明（`SIDECAR_UI_ENTRYPOINT_AUX_PANE`、`sidecar_sdk/preload.js`、Fail-Closed `X-Sidecar-Token` 与 `Sec-Fetch-Site`/`Origin` 同源写校验）、可选 `DevToolsActivePort` 顶层 loopback HTTPS 主框架白名单与 `Runtime.addBinding` 有界 RPC、四级消息定位与 2.8 秒抗漂移滚动稳定锁（用户输入即刻让权），以及 Lexical 安全 `ClipboardEvent('paste')` 输入框插入模式。
+- **明确排除的部分**：不采用单机 `bookmarks.json` 双库存储、不采用 600 字截断摘要替代原文、不强制要求 `--remote-debugging-port=0` 阻塞主链路、不在渲染进程或 Sidecar 中持有任何 Memos 凭据（全部片段读写经固定路径 `coding-rewind` CLI 完成）。

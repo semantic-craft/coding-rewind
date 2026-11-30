@@ -647,6 +647,14 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 configDirectoryURL: paths.antigravityConfigDirectoryURL
             )
         }
+        let bundledPane = bundleURL.appendingPathComponent("Contents/Resources/antigravity-pane", isDirectory: true)
+        if AntigravityIntegration.isValidSourcePaneDirectory(bundledPane, fileManager: fm) {
+            try? AntigravityIntegration.refreshPaneDirectoryIfInstalled(
+                sourcePaneDirectoryURL: bundledPane,
+                in: paths.dataDirectoryURL,
+                configDirectoryURL: paths.antigravityConfigDirectoryURL
+            )
+        }
     }
 
     public static func refreshInstalledDSHPluginIfPresent(
@@ -704,9 +712,12 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true),
             URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
         ]
+        let bundledPane = Bundle.main.resourceURL?.appendingPathComponent("antigravity-pane", isDirectory: true)
+        let sourcePaneURL = AntigravityIntegration.isValidSourcePaneDirectory(bundledPane, fileManager: fm) ? bundledPane : nil
         coord.installOrRepairPlugin(
             sourceCLIBinaryURL: dirs.map { $0.appendingPathComponent("coding-rewind") }.first { fm.isExecutableFile(atPath: $0.path) },
-            sourceSidecarURL: dirs.map { $0.appendingPathComponent("coding-rewind-sidecar") }.first { fm.isExecutableFile(atPath: $0.path) }
+            sourceSidecarURL: dirs.map { $0.appendingPathComponent("coding-rewind-sidecar") }.first { fm.isExecutableFile(atPath: $0.path) },
+            sourcePaneDirectoryURL: sourcePaneURL
         )
     }
 

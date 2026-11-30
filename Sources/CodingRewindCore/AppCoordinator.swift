@@ -255,6 +255,7 @@ public final class AppCoordinator {
     private let capturePreferences: @MainActor () -> CapturePreferences
     private let dshBinaryURLProvider: @Sendable () -> URL?
     private let dshActionRunner: @Sendable (String) async -> Bool
+    private let antigravityActionRunner: @Sendable (AntigravityActionRequest) async -> AntigravityActionReceipt.State
     public var capturer: any SelectionCapturing
 
     public private(set) var isCapturingSelection = false
@@ -358,6 +359,7 @@ public final class AppCoordinator {
         dshBinaryURLProvider: (@Sendable () -> URL?)? = nil,
         dshReadinessCheck: (@MainActor () -> Bool)? = nil,
         dshActionRunner: (@Sendable (String) async -> Bool)? = nil,
+        antigravityActionRunner: (@Sendable (AntigravityActionRequest) async -> AntigravityActionReceipt.State)? = nil,
         capturePreferences: @escaping @MainActor () -> CapturePreferences = { CapturePreferences() }
     ) throws {
         self.paths = paths
@@ -376,6 +378,11 @@ public final class AppCoordinator {
                 return false
             }
             return await actionStore.openSession(sessionID: sessionID)
+        }
+        let actionDataDirectoryURL = paths.dataDirectoryURL
+        self.antigravityActionRunner = antigravityActionRunner ?? { request in
+            let client = AntigravityActionClient(dataDirectoryURL: actionDataDirectoryURL)
+            return await client.perform(request)
         }
         let antigravityStore = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .antigravity)
         let dshStore = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .dsh)
@@ -1923,16 +1930,33 @@ public final class AppCoordinator {
 
     @discardableResult
     public func openSource(for card: RewindCard) async -> Bool {
-        await openSource(locator: card.sourceLocator)
+        await openSource(
+            locator: card.sourceLocator,
+            fingerprint: AntigravityActionRequest.normalizedFingerprint(card.verbatimText)
+        )
     }
 
     @discardableResult
-    public func openSource(locator: SourceLocator?) async -> Bool {
+    public func openSource(locator: SourceLocator?, fingerprint: String? = nil) async -> Bool {
         guard let locator else { return false }
         switch locator {
         case .web(let url, _):
             return openURL(url)
         case .antigravitySession(let sessionID):
+            let normalized = fingerprint.map(AntigravityActionRequest.normalizedFingerprint)
+            let cleanedFingerprint = (normalized?.isEmpty == false) ? normalized : nil
+            let request = AntigravityActionRequest.jumpToSnippet(
+                sessionId: sessionID,
+                fingerprint: cleanedFingerprint
+            )
+            let state = await antigravityActionRunner(request)
+            if state == .succeeded {
+                if onActivateHostApp?(.antigravity) != true {
+                    onWakeHost?(.antigravity)
+                }
+                setBanner(.jumpedToAntigravityConversation, isError: false)
+                return true
+            }
             copySessionID(sessionID)
             return true
         case .dshSession(let sessionID):
@@ -1955,13 +1979,38 @@ public final class AppCoordinator {
         switch locator {
         case .web(let url, _):
             openURL(url)
-        case .antigravitySession(let sessionID):
-            copySessionID(sessionID)
-        case .dshSession:
+        case .antigravitySession, .dshSession:
             Task { @MainActor [weak self] in
                 _ = await self?.openSource(for: card)
             }
         }
+    }
+
+    @discardableResult
+    public func insertIntoAntigravity(cards: [RewindCard]) async -> Bool {
+        guard !cards.isEmpty else {
+            setBanner(.selectAtLeastOneCard, isError: true)
+            return false
+        }
+        let effectiveAIAccessMode = paths.resolveAIAccessMode(environment: environment)
+        aiAccessMode = effectiveAIAccessMode
+        let quoteText = ConversationPrompt.buildPrompt(
+            for: cards,
+            language: language,
+            aiAccessMode: effectiveAIAccessMode
+        )
+        let request = AntigravityActionRequest.insertQuote(text: quoteText)
+        let state = await antigravityActionRunner(request)
+        if state == .succeeded {
+            if onActivateHostApp?(.antigravity) != true {
+                onWakeHost?(.antigravity)
+            }
+            setBanner(.insertedIntoAntigravityInput(count: cards.count), isError: false)
+            return true
+        }
+        onCopyText(quoteText)
+        setBanner(.copiedAntigravityQuoteFallback, isError: false)
+        return false
     }
 
     public func copySessionID(_ sessionID: String) {
@@ -2359,7 +2408,11 @@ public final class AppCoordinator {
         setBanner(notice, isError: true)
     }
 
-    public func installOrRepairPlugin(sourceCLIBinaryURL: URL? = nil, sourceSidecarURL: URL? = nil) {
+    public func installOrRepairPlugin(
+        sourceCLIBinaryURL: URL? = nil,
+        sourceSidecarURL: URL? = nil,
+        sourcePaneDirectoryURL: URL? = nil
+    ) {
         defer { mcpBinaryStateRevision &+= 1 }
         do {
             try AntigravityIntegration.installOrRepair(
@@ -2367,6 +2420,7 @@ public final class AppCoordinator {
                 configDirectoryURL: paths.antigravityConfigDirectoryURL,
                 sourceCLIBinaryURL: sourceCLIBinaryURL,
                 sourceSidecarBinaryURL: sourceSidecarURL,
+                sourcePaneDirectoryURL: sourcePaneDirectoryURL,
                 language: language
             )
             lastPluginInstallFailureNotice = nil

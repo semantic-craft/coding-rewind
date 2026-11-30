@@ -307,7 +307,8 @@ private struct HUDInspectorHarness {
             paths: paths,
             environment: environment,
             memosClient: memosClient,
-            capturer: HUDInspectorUnusedCapturer()
+            capturer: HUDInspectorUnusedCapturer(),
+            antigravityActionRunner: { _ in .unavailable }
         )
         let delegate = CodingRewindAppDelegate()
         delegate.coordinator = coordinator

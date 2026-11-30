@@ -142,6 +142,21 @@ if [[ ! -f "${DSH_PLUGIN_DST}/package.json" ]]; then
     exit 1
 fi
 
+PANE_SRC="${REPO_ROOT}/antigravity-pane"
+PANE_DST="${RESOURCES_DIR}/antigravity-pane"
+if [[ -f "${PANE_SRC}/main.mjs" ]]; then
+    mkdir -p "${PANE_DST}"
+    cp -R "${PANE_SRC}/." "${PANE_DST}/"
+    rm -rf "${PANE_DST}/test" "${PANE_DST}/tests" "${PANE_DST}/node_modules" "${PANE_DST}/.git"
+    find "${PANE_DST}" -name '.DS_Store' -delete
+    find "${PANE_DST}" -type d -exec chmod 0755 {} +
+    find "${PANE_DST}" -type f -exec chmod 0644 {} +
+    if [[ ! -f "${PANE_DST}/main.mjs" ]]; then
+        echo "Error: bundled antigravity-pane main.mjs is missing" >&2
+        exit 1
+    fi
+fi
+
 install -m 0755 "${BIN_DIR}/CodingRewindApp" "${MACOS_DIR}/CodingRewindApp"
 if [[ "${SKIP_DEV_CREDENTIALS}" != "1" && -n "${MEMOS_TOKEN_REFERENCE}" ]]; then
     LAUNCHER_CONFIG="${RESOURCES_DIR}/DeveloperCredentials.plist"

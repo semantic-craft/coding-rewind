@@ -395,7 +395,8 @@ struct ProvenanceLeadAndSourceLocatorTests {
             ],
             memosClient: memosClient,
             capturer: FixedSelectionCapturer(selection: selection),
-            language: .en
+            language: .en,
+            antigravityActionRunner: { _ in .unavailable }
         )
 
         var copiedStrings: [String] = []
@@ -451,6 +452,9 @@ struct ProvenanceLeadAndSourceLocatorTests {
         )
         openedURLs.removeAll()
         coord.performSourceAction(for: agCard)
+        for _ in 0..<50 where copiedStrings.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(openedURLs.isEmpty)
         #expect(copiedStrings == ["6eb720d3-188b-4783-a0c6-9592c554f3fc"])
         #expect(!coord.isErrorBanner)
@@ -746,7 +750,8 @@ struct ProvenanceLeadAndSourceLocatorTests {
             ],
             memosClient: memosClient,
             capturer: FixedSelectionCapturer(selection: selection),
-            language: .en
+            language: .en,
+            antigravityActionRunner: { _ in .unavailable }
         )
 
         await coord.refresh()
