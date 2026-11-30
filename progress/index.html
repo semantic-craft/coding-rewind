@@ -3,11 +3,18 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-11-30T14:44:27.687311Z</p>
-<p>Main: <code>main: 1366cf70d4d480ab4bdd9ab6fdf8237ac001826c</code></p>
-<section id="agy-bookmarks-benchmark"><h2>对照参考：LNPANDY/agy-bookmarks 严肃比对</h2>
-<article id="agy-bookmarks-architecture-benchmark"><h3>Antigravity 会话内书签与精准跳转方案比对</h3><span class="badge">planned</span><p>已登记 MIT 参考仓库 LNPANDY/agy-bookmarks（Antigravity 2.0 消息旁一键收藏、stepIndex/turnIndex 抗漂移跳转、悬浮抽屉与官方右侧栏双向同步、一键引用到输入框），待完成逐项架构与交互对照并决定是否吸收其精准定位/宿主侧交互能力。</p><ul>
-</ul><p>Next: 逐项比对 agy-bookmarks 与 Coding Rewind 在 Antigravity 会话捕获、原位精准跳转、右侧栏集成与零侵入边界上的差异并形成取舍结论。</p></article>
+<p>Observed: 2026-11-30T18:33:02.609034Z</p>
+<p>Main: <code>main: 4b47cd179ba775a3774f10bdbe893ab6e2270d27</code></p>
+<section id="agy-bookmarks-benchmark"><h2>Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）</h2>
+<article id="agy-bookmarks-architecture-benchmark"><h3>完成 LNPANDY/agy-bookmarks 源码级比对与架构取舍</h3><span class="badge">done</span><p>逐项拆解 LNPANDY/agy-bookmarks（MIT v0.1.0）的 Aux Pane 入口、CDP 注入边界、步号与 2.8s 抗漂移锁及 Lexical 粘贴机制，确立保留 Memos 单一事实源与零凭据隔离、分层吸收 P0 Aux Pane 与 P1 可选 CDP 桥的架构方案。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/docs/sources.md">file docs/sources.md: 登记 LNPANDY/agy-bookmarks（MIT v0.1.0）许可与适配/排除边界</a></li>
+</ul><p>Next: 无</p></article>
+<article id="antigravity-pane-and-cdp-implementation"><h3>实现 coding-rewind/pane 官方右侧栏与可选 CDP 跳转/引用桥</h3><span class="badge">done</span><p>新增零依赖 Node 22 Sidecar（antigravity-pane/）与私有 antigravity-actions/ 队列，接入 AntigravityIntegration 安装打包与 AppCoordinator 优雅降级跳转。全仓 ./scripts/check（含 Swift 全套单测与 antigravity-pane 18 项 Node 测试）全部通过。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/a69797c">commit a69797c: 新增零依赖 Node 22 Aux Pane 与可选 CDP 跳转/引用桥（18 项 Node 测试全过）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/4b47cd1">commit 4b47cd1: 接入私有 antigravity-actions 队列、Aux Pane 安装打包与 AppCoordinator 优雅降级跳转，全仓 ./scripts/check 通过</a></li>
+</ul><p>Next: 安装新打包应用并完成 Antigravity 桌面实机点检。</p></article>
+<article id="antigravity-pane-live-acceptance"><h3>Antigravity 桌面右侧栏与 CDP 真跳转实机点检</h3><span class="badge">unverified</span><p>单元、子进程冒烟与全仓打包门禁已通过，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话滚屏高亮及当前输入框插入。</p><ul>
+</ul><p>Next: 用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。</p></article>
 </section>
 <section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
 <article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。已随 codex/menu-bar-text-tray 合并入 main 并通过全仓门禁。</p><ul>
