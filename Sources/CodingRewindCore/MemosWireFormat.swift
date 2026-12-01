@@ -213,11 +213,88 @@ public enum MemosWireFormat {
             .replacingOccurrences(of: "]", with: "\\]")
     }
 
+    public static let anchorMarkerPrefix = "<!-- rewind-anchor:"
+    public static let anchorMarkerSuffix = "-->"
+
+    public static func formatAnchorMarker(_ anchor: MessageAnchor) -> String? {
+        var parts: [String] = []
+        if let stepIndex = anchor.stepIndex, stepIndex >= 0 {
+            parts.append("step=\(stepIndex)")
+        }
+        if let turnIndex = anchor.turnIndex, turnIndex >= 0 {
+            parts.append("turn=\(turnIndex)")
+        }
+        if let role = anchor.role {
+            parts.append("role=\(role.rawValue)")
+        }
+        guard !parts.isEmpty else { return nil }
+        return "\(anchorMarkerPrefix)\(parts.joined(separator: ";")) \(anchorMarkerSuffix)"
+    }
+
+    public static func parseAnchorMarker(from raw: String) -> (cleaned: String, anchor: MessageAnchor?) {
+        let trimmedEnd = trimTrailingHorizontalWhitespace(raw[...])
+        guard trimmedEnd.hasSuffix(anchorMarkerSuffix),
+              let prefixRange = trimmedEnd.range(of: anchorMarkerPrefix, options: .backwards) else {
+            return (raw, nil)
+        }
+        let suffixStart = trimmedEnd.index(trimmedEnd.endIndex, offsetBy: -anchorMarkerSuffix.count)
+        guard prefixRange.upperBound <= suffixStart else {
+            return (raw, nil)
+        }
+        let payloadSlice = trimmedEnd[prefixRange.upperBound..<suffixStart]
+        if payloadSlice.contains(anchorMarkerSuffix) {
+            return (raw, nil)
+        }
+        let cleaned = trimTrailingHorizontalWhitespace(trimmedEnd[..<prefixRange.lowerBound])
+        let payload = payloadSlice.trimmingCharacters(in: .whitespaces)
+        guard !payload.isEmpty else {
+            return (cleaned, nil)
+        }
+
+        var stepIndex: Int?
+        var turnIndex: Int?
+        var role: MessageRole?
+
+        for part in payload.split(separator: ";", omittingEmptySubsequences: false) {
+            guard let eqIndex = part.firstIndex(of: "=") else {
+                return (cleaned, nil)
+            }
+            let key = part[..<eqIndex]
+            let value = part[part.index(after: eqIndex)...]
+            guard !key.isEmpty, !value.isEmpty else {
+                return (cleaned, nil)
+            }
+            switch key {
+            case "step":
+                guard stepIndex == nil, let parsed = parseNonNegativeASCIIInt(value) else {
+                    return (cleaned, nil)
+                }
+                stepIndex = parsed
+            case "turn":
+                guard turnIndex == nil, let parsed = parseNonNegativeASCIIInt(value) else {
+                    return (cleaned, nil)
+                }
+                turnIndex = parsed
+            case "role":
+                guard role == nil, let parsed = MessageRole(rawValue: String(value)) else {
+                    return (cleaned, nil)
+                }
+                role = parsed
+            default:
+                return (cleaned, nil)
+            }
+        }
+
+        let anchor = MessageAnchor(stepIndex: stepIndex, turnIndex: turnIndex, role: role)
+        return (cleaned, anchor.isEmpty ? nil : anchor)
+    }
+
     public static func formatSourceLine(
         sourceTitle: String,
         sourcePlatform: String,
         sourceURL: String?,
-        capturedAt: Date
+        capturedAt: Date,
+        messageAnchor: MessageAnchor? = nil
     ) -> String {
         let safePlatform = sourcePlatform.isEmpty ? "macos" : sourcePlatform
         let singleLineTitle = (sourceTitle.isEmpty ? safePlatform : sourceTitle)
@@ -229,16 +306,21 @@ public enum MemosWireFormat {
         let sanitizedURL = sourceURL.map(sanitizeMarkdownURL) ?? ""
         let targetLink = !sanitizedURL.isEmpty ? sanitizedURL : "macos://\(safePlatform)"
         let iso = formatISO8601UTC(capturedAt)
-        return "> **Source:** [\(escapedTitle)](\(targetLink)) · \(iso)"
+        let baseLine = "> **Source:** [\(escapedTitle)](\(targetLink)) · \(iso)"
+        if let marker = messageAnchor.flatMap(formatAnchorMarker) {
+            return "\(baseLine) \(marker)"
+        }
+        return baseLine
     }
 
-    public static func parseSourceLine(_ raw: String) -> (title: String, url: String?) {
+    public static func parseSourceLineMetadata(_ raw: String) -> (title: String, url: String?, anchor: MessageAnchor?) {
+        let (stripped, anchor) = parseAnchorMarker(from: raw)
         let mainPart: String
-        if let sepRange = raw.range(of: " · ", options: .backwards),
-           !raw[sepRange.upperBound...].contains("](") {
-            mainPart = String(raw[..<sepRange.lowerBound])
+        if let sepRange = stripped.range(of: " · ", options: .backwards),
+           !stripped[sepRange.upperBound...].contains("](") {
+            mainPart = String(stripped[..<sepRange.lowerBound])
         } else {
-            mainPart = raw
+            mainPart = stripped
         }
 
         if mainPart.hasPrefix("["),
@@ -251,10 +333,15 @@ public enum MemosWireFormat {
                 let label = unescapeMarkdownLinkLabel(String(mainPart[labelStart..<splitIndex]))
                 let link = String(mainPart[linkStart..<linkEnd])
                 let exposedURL = isAllowedParsedSourceLink(link) ? link : nil
-                return (label, exposedURL)
+                return (label, exposedURL, anchor)
             }
         }
-        return (unescapeMarkdownLinkLabel(mainPart.trimmingCharacters(in: .whitespaces)), nil)
+        return (unescapeMarkdownLinkLabel(mainPart.trimmingCharacters(in: .whitespaces)), nil, anchor)
+    }
+
+    public static func parseSourceLine(_ raw: String) -> (title: String, url: String?) {
+        let parsed = parseSourceLineMetadata(raw)
+        return (parsed.title, parsed.url)
     }
 
     public static func sanitizeMarkdownURL(_ raw: String) -> String {
@@ -379,7 +466,8 @@ public enum MemosWireFormat {
         capturedAt: Date,
         hasContext: Bool,
         hasOriginal: Bool = false,
-        preferences: CapturePreferences = CapturePreferences()
+        preferences: CapturePreferences = CapturePreferences(),
+        messageAnchor: MessageAnchor? = nil
     ) throws -> String {
         let cleanedBody = verbatimText.replacingOccurrences(of: "\0", with: "")
         guard !cleanedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -398,7 +486,8 @@ public enum MemosWireFormat {
             sourceTitle: sourceTitle,
             sourcePlatform: safePlatform,
             sourceURL: sourceURL,
-            capturedAt: capturedAt
+            capturedAt: capturedAt,
+            messageAnchor: messageAnchor
         )
         return "\(tags.joined(separator: " "))\n\n\(sourceLine)\n\n\(cleanedBody)"
     }
@@ -790,7 +879,8 @@ public enum MemosWireFormat {
             sourceURL: record.sourceURL,
             verbatimText: record.verbatimText,
             createdAt: record.createdAt,
-            isOfflinePending: isOfflinePending
+            isOfflinePending: isOfflinePending,
+            messageAnchor: record.messageAnchor
         )
     }
 
@@ -835,6 +925,7 @@ public enum MemosWireFormat {
         var keywords: [String] = []
         var sourceTitle = sourcePlatform
         var sourceURL: String?
+        var sourceAnchor: MessageAnchor?
 
         let metadataPrefixes = [
             "> **Title:**",
@@ -871,9 +962,10 @@ public enum MemosWireFormat {
                         .map { trimHorizontalWhitespace($0) }
                         .filter { !$0.isEmpty }
                 case "> **Source:**":
-                    let parsed = parseSourceLine(value)
+                    let parsed = parseSourceLineMetadata(value)
                     if !parsed.title.isEmpty { sourceTitle = parsed.title }
                     sourceURL = parsed.url
+                    sourceAnchor = parsed.anchor
                 default:
                     break
                 }
@@ -904,7 +996,8 @@ public enum MemosWireFormat {
             conversationContext: conversationContext,
             tags: customTags,
             notes: notes,
-            hasOriginal: tags.contains(Substring(originalTag))
+            hasOriginal: tags.contains(Substring(originalTag)),
+            messageAnchor: sourceAnchor ?? conversationContext?.messageAnchor
         )
     }
 
@@ -932,5 +1025,23 @@ public enum MemosWireFormat {
             return ""
         }
         return String(text[first...last])
+    }
+
+    static func trimTrailingHorizontalWhitespace(_ text: Substring) -> String {
+        let isHorizontalSpace: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\r" }
+        guard let last = text.lastIndex(where: { !isHorizontalSpace($0) }) else {
+            return ""
+        }
+        return String(text[...last])
+    }
+
+    static func parseNonNegativeASCIIInt(_ raw: Substring) -> Int? {
+        guard !raw.isEmpty,
+              raw.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let value = Int(raw),
+              value >= 0 else {
+            return nil
+        }
+        return value
     }
 }

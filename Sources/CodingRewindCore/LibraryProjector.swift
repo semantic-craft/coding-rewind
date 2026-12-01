@@ -36,6 +36,7 @@ public enum LibraryProjector {
         var isInHotCards: Bool
         var recordContext: CaptureContext?
         var recordNotes: [SnippetNote]
+        var messageAnchor: MessageAnchor?
     }
 
     public static func parseQuery(_ raw: String) -> ParsedLibraryQuery {
@@ -257,6 +258,7 @@ public enum LibraryProjector {
     }
 
     package static func synthesizeRewindCard(from record: SnippetRecord) -> RewindCard {
+        let resolvedAnchor = record.messageAnchor ?? record.conversationContext?.messageAnchor
         let rawContent = buildSynthesizedRawContent(
             status: record.status,
             sourcePlatform: record.sourcePlatform,
@@ -270,7 +272,8 @@ public enum LibraryProjector {
             sourceURL: record.sourceURL,
             verbatimText: record.verbatimText,
             createdAt: record.createdAt,
-            hasOriginal: record.hasOriginal
+            hasOriginal: record.hasOriginal,
+            messageAnchor: resolvedAnchor
         )
         return RewindCard(
             id: record.id,
@@ -285,7 +288,8 @@ public enum LibraryProjector {
             sourceURL: record.sourceURL,
             verbatimText: record.verbatimText,
             createdAt: record.createdAt,
-            isOfflinePending: record.dataOrigin == .offlinePending
+            isOfflinePending: record.dataOrigin == .offlinePending,
+            messageAnchor: resolvedAnchor
         )
     }
 
@@ -302,7 +306,8 @@ public enum LibraryProjector {
         sourceURL: String?,
         verbatimText: String,
         createdAt: Date,
-        hasOriginal: Bool
+        hasOriginal: Bool,
+        messageAnchor: MessageAnchor? = nil
     ) -> String {
         let safePlatform = MemosWireFormat.sanitizePlatformToken(sourcePlatform, fallback: "macos")
         var tagTokens = ["#rewind/\(status.rawValue)", "#source/\(safePlatform)"]
@@ -340,7 +345,8 @@ public enum LibraryProjector {
                 sourceTitle: sourceTitle,
                 sourcePlatform: safePlatform,
                 sourceURL: sourceURL,
-                capturedAt: createdAt
+                capturedAt: createdAt,
+                messageAnchor: messageAnchor
             )
         )
         return "\(tagTokens.joined(separator: " "))\n\n\(headerLines.joined(separator: "\n"))\n\n\(verbatimText)"
@@ -385,6 +391,7 @@ public enum LibraryProjector {
                 if card.isOfflinePending || !cardCustomTags.isEmpty || card.rawContent.hasPrefix("#rewind/") {
                     existing.customTags = cardCustomTags
                 }
+                existing.messageAnchor = card.messageAnchor ?? existing.messageAnchor
                 entriesByID[card.id] = existing
             } else {
                 entriesByID[card.id] = RawClipEntry(
@@ -405,7 +412,8 @@ public enum LibraryProjector {
                     isQueuedOffline: card.isOfflinePending,
                     isInHotCards: true,
                     recordContext: nil,
-                    recordNotes: []
+                    recordNotes: [],
+                    messageAnchor: card.messageAnchor
                 )
             }
         }
@@ -439,7 +447,8 @@ public enum LibraryProjector {
             isQueuedOffline: record.dataOrigin == .offlinePending,
             isInHotCards: false,
             recordContext: record.conversationContext,
-            recordNotes: record.notes
+            recordNotes: record.notes,
+            messageAnchor: record.messageAnchor ?? record.conversationContext?.messageAnchor
         )
     }
 
@@ -455,6 +464,7 @@ public enum LibraryProjector {
         if merged.places.isEmpty { merged.places = existing.places }
         if merged.customTags.isEmpty { merged.customTags = existing.customTags }
         if merged.recordContext == nil { merged.recordContext = existing.recordContext }
+        if merged.messageAnchor == nil { merged.messageAnchor = existing.messageAnchor }
         merged.recordNotes = LocalNotesStore.sortAndDeduplicate(existing.recordNotes + newer.recordNotes)
         return merged
     }
@@ -518,7 +528,8 @@ public enum LibraryProjector {
             status: entry.status,
             isQueuedOffline: entry.isQueuedOffline,
             createdAt: entry.createdAt,
-            hasOriginal: entry.hasOriginal
+            hasOriginal: entry.hasOriginal,
+            messageAnchor: entry.messageAnchor ?? context?.messageAnchor
         )
     }
 
@@ -735,7 +746,8 @@ public enum LibraryProjector {
             status: item.status,
             isQueuedOffline: item.isQueuedOffline,
             createdAt: item.createdAt,
-            hasOriginal: item.hasOriginal
+            hasOriginal: item.hasOriginal,
+            messageAnchor: item.messageAnchor
         )
     }
 

@@ -82,6 +82,15 @@ extension MemosWireFormat {
                 headerLines.append("Session ID: \(singleLineID)")
             }
         }
+        if let stepIndex = context.messageAnchor?.stepIndex {
+            headerLines.append("Step Index: \(stepIndex)")
+        }
+        if let turnIndex = context.messageAnchor?.turnIndex {
+            headerLines.append("Turn Index: \(turnIndex)")
+        }
+        if let role = context.messageAnchor?.role {
+            headerLines.append("Message Role: \(role.rawValue)")
+        }
         if !context.prompt.isEmpty {
             headerLines.append("Prompt: \(closeUnbalancedCodeFence(context.prompt))")
         }
@@ -160,11 +169,17 @@ extension MemosWireFormat {
 
         var sawSessionTitleHeader = false
         var sawSessionIDHeader = false
+        var sawStepIndexHeader = false
+        var sawTurnIndexHeader = false
+        var sawMessageRoleHeader = false
         var sawHeaderPrompt = false
         var inHeaderPrompt = false
 
         var sessionTitle = ""
         var sessionID: String?
+        var parsedStepIndex: Int?
+        var parsedTurnIndex: Int?
+        var parsedMessageRole: MessageRole?
         var headerPromptLines: [Substring] = []
         var sectionPromptLines: [Substring] = []
         var sessionOpeningLines: [Substring] = []
@@ -230,6 +245,27 @@ extension MemosWireFormat {
                         let parsedID = String(rawLine.dropFirst("Session ID:".count))
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         sessionID = parsedID.isEmpty ? nil : parsedID
+                        continue
+                    }
+                    if !inHeaderPrompt && !sawStepIndexHeader && rawLine.hasPrefix("Step Index:") {
+                        sawStepIndexHeader = true
+                        inHeaderPrompt = false
+                        let trimmed = trimHorizontalWhitespace(rawLine.dropFirst("Step Index:".count))
+                        parsedStepIndex = parseNonNegativeASCIIInt(trimmed[...])
+                        continue
+                    }
+                    if !inHeaderPrompt && !sawTurnIndexHeader && rawLine.hasPrefix("Turn Index:") {
+                        sawTurnIndexHeader = true
+                        inHeaderPrompt = false
+                        let trimmed = trimHorizontalWhitespace(rawLine.dropFirst("Turn Index:".count))
+                        parsedTurnIndex = parseNonNegativeASCIIInt(trimmed[...])
+                        continue
+                    }
+                    if !inHeaderPrompt && !sawMessageRoleHeader && rawLine.hasPrefix("Message Role:") {
+                        sawMessageRoleHeader = true
+                        inHeaderPrompt = false
+                        let trimmed = trimHorizontalWhitespace(rawLine.dropFirst("Message Role:".count))
+                        parsedMessageRole = MessageRole(rawValue: trimmed)
                         continue
                     }
                     if !sawHeaderPrompt && rawLine.hasPrefix("Prompt:") {
@@ -298,12 +334,18 @@ extension MemosWireFormat {
             resolvedLead = nil
         }
 
+        let candidateAnchor = MessageAnchor(
+            stepIndex: parsedStepIndex,
+            turnIndex: parsedTurnIndex,
+            role: parsedMessageRole
+        )
         let context = CaptureContext(
             sessionTitle: sessionTitle,
             sessionID: sessionID,
             lead: resolvedLead,
             prompt: resolvedPrompt,
-            recentTurns: recentTurns
+            recentTurns: recentTurns,
+            messageAnchor: candidateAnchor.isEmpty ? nil : candidateAnchor
         )
         return context.isEmpty ? nil : context
     }

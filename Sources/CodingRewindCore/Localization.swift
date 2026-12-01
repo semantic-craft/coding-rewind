@@ -96,9 +96,12 @@ public enum BannerNotice: Equatable, Sendable {
     case savedAIAccessMode(AIAccessMode)
     case aiAccessManagedByEnvironment
     case pluginInstalled
+    case pluginUninstalled
     case pluginNeedsRepair(PluginRepairReason?)
     case pluginInstallFailedRewind(RewindError)
     case pluginInstallFailedMessage(String)
+    case pluginUninstallFailedRewind(RewindError)
+    case pluginUninstallFailedMessage(String)
     case dshPluginInstalled
     case dshPluginNeedsRepair(DSHPluginRepairReason?)
     case dshPluginInstallFailedRewind(RewindError)
@@ -381,6 +384,20 @@ public enum L10n {
         switch language {
         case .zhHans: return "插件安装失败：\(detail)"
         case .en: return "Plugin installation failed: \(detail)"
+        }
+    }
+
+    public static func pluginUninstalledSummary(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "已卸载 Antigravity 插件，本地片段与配置已保留"
+        case .en: return "Antigravity plugin uninstalled. Local clips and settings were preserved."
+        }
+    }
+
+    public static func pluginUninstallFailedSummary(detail: String, in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "插件卸载失败：\(detail)"
+        case .en: return "Plugin uninstall failed: \(detail)"
         }
     }
 
@@ -691,12 +708,18 @@ public enum L10n {
             }
         case .pluginInstalled:
             return pluginInstalledSummary(in: language)
+        case .pluginUninstalled:
+            return pluginUninstalledSummary(in: language)
         case .pluginNeedsRepair(let reason):
             return pluginNeedsRepairSummary(firstReason: reason, in: language)
         case .pluginInstallFailedRewind(let err):
             return pluginInstallFailedSummary(detail: rewindError(err, in: language), in: language)
         case .pluginInstallFailedMessage(let detail):
             return pluginInstallFailedSummary(detail: detail, in: language)
+        case .pluginUninstallFailedRewind(let err):
+            return pluginUninstallFailedSummary(detail: rewindError(err, in: language), in: language)
+        case .pluginUninstallFailedMessage(let detail):
+            return pluginUninstallFailedSummary(detail: detail, in: language)
         case .dshPluginInstalled:
             return dshPluginInstallRestartHint(in: language)
         case .dshPluginNeedsRepair(let reason):

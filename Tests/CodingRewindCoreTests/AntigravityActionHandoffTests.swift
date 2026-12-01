@@ -292,7 +292,8 @@ struct AntigravityActionHandoffTests {
         let paneSidecar = try #require(
             JSONSerialization.jsonObject(with: Data(contentsOf: paneSidecarURL)) as? [String: Any]
         )
-        #expect(paneSidecar["command"] as? String == "node")
+        let expectedCommand = AntigravityIntegration.resolveNodeRuntime()?.executableURL.path ?? "node"
+        #expect(paneSidecar["command"] as? String == expectedCommand)
         #expect(paneSidecar["args"] as? [String] == [
             stagedPane.appendingPathComponent("main.mjs").path,
             "--data-dir",
@@ -349,5 +350,474 @@ struct AntigravityActionHandoffTests {
         )
         #expect(!FileManager.default.fileExists(atPath: stagedPane.appendingPathComponent("lib/helper.mjs").path))
         #expect(FileManager.default.fileExists(atPath: stagedPane.appendingPathComponent("lib/v2.mjs").path))
+    }
+
+    @Test("AntigravityCaptureContext extracts step_index, turnIndex, and role while rejecting booleans, floats, and negative values")
+    @MainActor
+    func antigravityCaptureExtractsAndPropagatesMessageAnchor() async throws {
+        let root = try makeTestDir("ag-capture-anchor")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let conversationUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let webAreaURL = try #require(URL(string: "http://127.0.0.1:49807/c/\(conversationUUID)"))
+        let conversationID = try #require(AntigravityConversationID(webAreaURL: webAreaURL))
+        let transcriptURL = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(conversationUUID)/.system_generated/logs/transcript.jsonl")
+        let jsonLines = [
+            #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Round zero user prompt"}"#,
+            #"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Round zero assistant reply"}"#,
+            #"{"type":"USER_INPUT","source":"USER","step_index":true,"content":"Boolean step index user turn"}"#,
+            #"{"type":"PLANNER_RESPONSE","step_index":-4,"content":"Negative step index reply"}"#,
+            #"{"type":"USER_INPUT","source":"USER","step_index":3.5,"content":"Float step index user turn"}"#,
+            #"{"type":"PLANNER_RESPONSE","step_index":12,"content":"Exact target excerpt with `code` and   spaces"}"#
+        ]
+        try AtomicFile.writeUTF8(jsonLines.joined(separator: "\n") + "\n", to: transcriptURL)
+
+        let parsedMessages = try AntigravityCaptureContext.readMessages(from: transcriptURL)
+        #expect(parsedMessages.count == 6)
+        #expect(parsedMessages[0].stepIndex == 0)
+        #expect(parsedMessages[1].stepIndex == 1)
+        #expect(parsedMessages[2].stepIndex == nil)
+        #expect(parsedMessages[3].stepIndex == nil)
+        #expect(parsedMessages[4].stepIndex == nil)
+        #expect(parsedMessages[5].stepIndex == 12)
+
+        let resolver = AntigravityCaptureContext(homeDirectory: root)
+        let assistantContext = try #require(
+            await resolver.resolve(
+                conversationID: conversationID,
+                selectedText: "Exact target excerpt with `code` and   spaces",
+                sessionTitle: "Anchor Chat"
+            )
+        )
+        #expect(assistantContext.messageAnchor == MessageAnchor(stepIndex: 12, turnIndex: 2, role: .assistant))
+
+        let userContext = try #require(
+            await resolver.resolve(
+                conversationID: conversationID,
+                selectedText: "Round zero user prompt",
+                sessionTitle: "Anchor Chat"
+            )
+        )
+        #expect(userContext.messageAnchor == MessageAnchor(stepIndex: 0, turnIndex: 0, role: .user))
+
+        let negativeStepContext = try #require(
+            await resolver.resolve(
+                conversationID: conversationID,
+                selectedText: "Negative step index reply",
+                sessionTitle: "Anchor Chat"
+            )
+        )
+        #expect(negativeStepContext.messageAnchor == MessageAnchor(stepIndex: nil, turnIndex: 1, role: .assistant))
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: root.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: root.appendingPathComponent("Config", isDirectory: true)
+        )
+        let exactBody = "Exact target excerpt with `code` and   spaces"
+        struct FixedSelectionCapturer: SelectionCapturing {
+            let selection: CapturedSelection
+            func captureFrontmostSelection() async throws -> CapturedSelection { selection }
+        }
+        let selection = CapturedSelection(
+            text: exactBody,
+            bundleIdentifier: CapturedSelection.antigravityBundleIdentifier,
+            appName: "Antigravity",
+            windowTitle: "Anchor Chat",
+            antigravityConversationID: conversationID
+        )
+        let recordedRequests = OSAllocatedUnfairLock<[AntigravityActionRequest]>(initialState: [])
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: [StoragePaths.qaEnvironmentKey: "1"],
+            capturer: FixedSelectionCapturer(selection: selection),
+            antigravityContext: resolver,
+            language: .en,
+            antigravityActionRunner: { req in
+                recordedRequests.withLock { $0.append(req) }
+                return .succeeded
+            }
+        )
+        _ = await coord.captureSelection()
+
+        let entry = try #require(coord.outbox.loadEntries().first)
+        #expect(entry.memoContent.contains("<!-- rewind-anchor:step=12;turn=2;role=assistant -->"))
+        #expect(entry.memoContent.hasSuffix("\n\n\(exactBody)"))
+        let card = try #require(coord.cards.first)
+        #expect(card.sourceURL == "conversation://\(conversationUUID)")
+        #expect(card.verbatimText == exactBody)
+        #expect(card.messageAnchor == MessageAnchor(stepIndex: 12, turnIndex: 2, role: .assistant))
+
+        #expect(await coord.openSource(for: card))
+        let jumpReq = try #require(recordedRequests.withLock { $0.last })
+        #expect(jumpReq.action == .jumpToSnippet)
+        #expect(jumpReq.sessionId == conversationUUID)
+        #expect(jumpReq.stepIndex == 12)
+        #expect(jumpReq.turnIndex == 2)
+        #expect(jumpReq.role == "assistant")
+        #expect(jumpReq.fingerprint == "Exact target excerpt with `code` and spaces")
+    }
+
+    @Test("MemosWireFormat and ContextCommentWireFormat round-trip messageAnchor, preserve verbatim bytes, and remain backward-compatible")
+    func wireFormatAnchorRoundTripAndBackwardCompatibility() throws {
+        let now = Date(timeIntervalSince1970: 1_763_300_000)
+        let fullAnchor = MessageAnchor(stepIndex: 12, turnIndex: 3, role: .assistant)
+        let marker = try #require(MemosWireFormat.formatAnchorMarker(fullAnchor))
+        #expect(marker == "<!-- rewind-anchor:step=12;turn=3;role=assistant -->")
+
+        #expect(MemosWireFormat.formatAnchorMarker(MessageAnchor()) == nil)
+        #expect(MemosWireFormat.formatAnchorMarker(MessageAnchor(stepIndex: 0, turnIndex: nil, role: .user)) == "<!-- rewind-anchor:step=0;role=user -->")
+        #expect(MessageAnchor(stepIndex: -5, turnIndex: -1, role: nil).isEmpty)
+
+        let parsedValid = MemosWireFormat.parseAnchorMarker(from: "[Title](conversation://abc) · 2026-11-16T00:00:00Z \(marker)")
+        #expect(parsedValid.cleaned == "[Title](conversation://abc) · 2026-11-16T00:00:00Z")
+        #expect(parsedValid.anchor == fullAnchor)
+
+        for malformed in [
+            "prefix <!-- rewind-anchor: -->",
+            "prefix <!-- rewind-anchor:step=-1;turn=2;role=assistant -->",
+            "prefix <!-- rewind-anchor:step=12;turn=abc -->",
+            "prefix <!-- rewind-anchor:step=+2 -->",
+            "prefix <!-- rewind-anchor:role=system -->",
+            "prefix <!-- rewind-anchor:step=1;step=2 -->",
+            "prefix <!-- rewind-anchor:step=1;extra=9 -->"
+        ] {
+            let parsedBad = MemosWireFormat.parseAnchorMarker(from: malformed)
+            #expect(parsedBad.cleaned == "prefix")
+            #expect(parsedBad.anchor == nil)
+        }
+
+        let verbatim = "\r\n  > quoted line with $x^2$ and `inline`\r\n\r\n```swift\nlet keep = 42  \n```\n"
+        let sessionURL = "conversation://6eb720d3-188b-4783-a0c6-9592c554f3fc"
+        let rawMemo = try MemosWireFormat.formatRawMemoContent(
+            verbatimText: verbatim,
+            sourcePlatform: "antigravity",
+            sourceTitle: "Anchor Session",
+            sourceURL: sessionURL,
+            capturedAt: now,
+            hasContext: true,
+            messageAnchor: fullAnchor
+        )
+        let sourceHeaderLine = try #require(rawMemo.split(separator: "\n").first { $0.hasPrefix("> **Source:**") })
+        let sourceValue = String(sourceHeaderLine.dropFirst("> **Source:** ".count))
+        let sourceMeta = MemosWireFormat.parseSourceLineMetadata(sourceValue)
+        #expect(sourceMeta.title == "Anchor Session")
+        #expect(sourceMeta.url == sessionURL)
+        #expect(sourceMeta.anchor == fullAnchor)
+        let compatSource = MemosWireFormat.parseSourceLine(sourceValue)
+        #expect(compatSource.title == "Anchor Session")
+        #expect(compatSource.url == sessionURL)
+
+        let card = try #require(MemosWireFormat.parseMemo(id: "rw-anchor-1", rawContent: rawMemo, createdAt: now, now: now))
+        #expect(card.sourceURL == sessionURL)
+        #expect(card.messageAnchor == fullAnchor)
+        #expect(Data(card.verbatimText.utf8) == Data(verbatim.utf8))
+
+        let updatedRaw = MemosWireFormat.updatingSnippetMetadata(
+            rawContent: rawMemo,
+            title: "Edited Title",
+            contextSummary: "Edited summary",
+            addTags: ["project/demo"]
+        )
+        let updatedRecord = try #require(
+            MemosWireFormat.parseSnippetRecord(
+                id: "rw-anchor-1",
+                rawContent: updatedRaw,
+                createdAt: now,
+                dataOrigin: .remote
+            )
+        )
+        #expect(updatedRecord.title == "Edited Title")
+        #expect(updatedRecord.sourceURL == sessionURL)
+        #expect(updatedRecord.messageAnchor == fullAnchor)
+        #expect(Data(updatedRecord.verbatimText.utf8) == Data(verbatim.utf8))
+
+        let archivedRaw = MemosWireFormat.replacingWithSynthesizedTag(updatedRaw)
+        let archivedRecord = try #require(
+            MemosWireFormat.parseSnippetRecord(
+                id: "rw-anchor-1",
+                rawContent: archivedRaw,
+                createdAt: now,
+                dataOrigin: .remote
+            )
+        )
+        #expect(archivedRecord.status == .synthesized)
+        #expect(archivedRecord.messageAnchor == fullAnchor)
+        #expect(Data(archivedRecord.verbatimText.utf8) == Data(verbatim.utf8))
+
+        let fallbackAnchor = MessageAnchor(stepIndex: 9, turnIndex: 4, role: .user)
+        let contextWithAnchor = CaptureContext(
+            sessionTitle: "Anchor Session",
+            sessionID: "6eb720d3-188b-4783-a0c6-9592c554f3fc",
+            prompt: "Line 1\nStep Index: 999\nTurn Index: 888\nMessage Role: assistant\nLine 2",
+            recentTurns: [ConversationTurn(role: "User", text: "Hello")],
+            messageAnchor: fallbackAnchor
+        )
+        let commentWire = MemosWireFormat.formatContextComment(contextWithAnchor)
+        #expect(commentWire.contains("Step Index: 9\nTurn Index: 4\nMessage Role: user\nPrompt: Line 1"))
+        let reparsedContext = try #require(MemosWireFormat.parseContextComment(commentWire))
+        #expect(reparsedContext == contextWithAnchor)
+        #expect(reparsedContext.messageAnchor == fallbackAnchor)
+
+        let rawWithoutSourceAnchor = try MemosWireFormat.formatRawMemoContent(
+            verbatimText: "Plain body",
+            sourcePlatform: "antigravity",
+            sourceTitle: "Legacy Clip",
+            sourceURL: sessionURL,
+            capturedAt: now,
+            hasContext: true
+        )
+        let baseNoAnchor = try #require(
+            MemosWireFormat.parseSnippetRecord(
+                id: "rw-legacy-1",
+                rawContent: rawWithoutSourceAnchor,
+                createdAt: now,
+                dataOrigin: .remote
+            )
+        )
+        #expect(baseNoAnchor.messageAnchor == nil)
+        let attached = baseNoAnchor.withAttachments(conversationContext: reparsedContext, notes: [])
+        #expect(attached.messageAnchor == fallbackAnchor)
+        let sourceWins = updatedRecord.withAttachments(conversationContext: reparsedContext, notes: [])
+        #expect(sourceWins.messageAnchor == fullAnchor)
+
+        let legacyContextJSON = #"{"sessionTitle":"Old","prompt":"Question","recentTurns":[]}"#
+        let decodedLegacyCtx = try JSONDecoder().decode(CaptureContext.self, from: Data(legacyContextJSON.utf8))
+        #expect(decodedLegacyCtx.messageAnchor == nil)
+        #expect(!CaptureContext(sessionTitle: "", prompt: "", messageAnchor: fullAnchor).isEmpty)
+
+        let legacyCardJSON = """
+        {"id":"rw-old","rawContent":"#rewind/ready #source/web\\n\\nBody","status":"ready","sourcePlatform":"web","keywords":[],"sourceTitle":"Web","verbatimText":"Body","createdAt":0,"isOfflinePending":false}
+        """
+        let decodedLegacyCard = try JSONDecoder().decode(RewindCard.self, from: Data(legacyCardJSON.utf8))
+        #expect(decodedLegacyCard.messageAnchor == nil)
+
+        let storeRoot = try makeTestDir("ag-role-validation")
+        defer { try? FileManager.default.removeItem(at: storeRoot) }
+        let store = try AntigravityActionStore(dataDirectoryURL: storeRoot.appendingPathComponent("Data", isDirectory: true))
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let badRoleReq = AntigravityActionRequest(
+            action: .jumpToSnippet,
+            sessionId: "sess-1",
+            role: "system",
+            createdAtMs: nowMs,
+            expiresAtMs: nowMs + 5_000
+        )
+        #expect(throws: RewindError.self) {
+            try store.submit(badRoleReq)
+        }
+        let validRoleReq = AntigravityActionRequest.jumpToSnippet(
+            sessionId: "sess-1",
+            stepIndex: 2,
+            turnIndex: 1,
+            role: "user",
+            now: now
+        )
+        try store.submit(validRoleReq)
+        let loadedRoleReq = try #require(try store.request(for: validRoleReq.requestId))
+        #expect(loadedRoleReq.role == "user")
+    }
+
+    @Test("AntigravityIntegration validates Node >= 22.13, falls back to agy-node, inspects CDP diagnostics, guards nested paths, rolls back corrupt swaps, and uninstalls cleanly")
+    func runtimeDiagnosticsNestedGuardRollbackAndUninstall() throws {
+        #expect(AntigravityIntegration.isSupportedNodeVersion("v22.13.0"))
+        #expect(AntigravityIntegration.isSupportedNodeVersion("22.13.0"))
+        #expect(AntigravityIntegration.isSupportedNodeVersion("v22.14.1\n"))
+        #expect(AntigravityIntegration.isSupportedNodeVersion("v23.0.0"))
+        #expect(AntigravityIntegration.isSupportedNodeVersion("v24.22.3"))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion("v22.12.9"))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion("v20.19.0"))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion("v18.20.4"))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion("v22"))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion(""))
+        #expect(!AntigravityIntegration.isSupportedNodeVersion("not-a-version"))
+
+        let root = try makeTestDir("ag-runtime-hardening")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let fakePathDir = root.appendingPathComponent("Bin", isDirectory: true)
+        let fakeSystemNode = fakePathDir.appendingPathComponent("node", isDirectory: false)
+        let fakeAgyNode = fakeHome.appendingPathComponent("Library/Application Support/Antigravity/bin/agy-node", isDirectory: false)
+        try AtomicFile.writeUTF8("#!/bin/sh\necho v20.11.0\n", to: fakeSystemNode, permissions: 0o755)
+        try AtomicFile.writeUTF8("#!/bin/sh\necho v22.14.0\n", to: fakeAgyNode, permissions: 0o755)
+
+        let fallbackRuntime = try #require(
+            AntigravityIntegration.resolveNodeRuntime(
+                environment: ["PATH": fakePathDir.path],
+                homeDirectoryURL: fakeHome,
+                versionRunner: { url in
+                    url.lastPathComponent == "agy-node" ? "v22.14.0" : "v20.11.0"
+                }
+            )
+        )
+        #expect(fallbackRuntime.source == .antigravityBundledAgyNode)
+        #expect(fallbackRuntime.executableURL == fakeAgyNode.standardizedFileURL)
+        #expect(fallbackRuntime.version == "v22.14.0")
+
+        let preferredSystem = try #require(
+            AntigravityIntegration.resolveNodeRuntime(
+                environment: ["PATH": fakePathDir.path],
+                homeDirectoryURL: fakeHome,
+                versionRunner: { url in
+                    url == fakeSystemNode.standardizedFileURL ? "v22.15.0" : "v22.14.0"
+                }
+            )
+        )
+        #expect(preferredSystem.source == .systemNode)
+        #expect(preferredSystem.executableURL == fakeSystemNode.standardizedFileURL)
+
+        let unsupportedDiag = AntigravityIntegration.inspectRuntimeDiagnostics(
+            environment: ["PATH": fakePathDir.path],
+            homeDirectoryURL: fakeHome,
+            versionRunner: { _ in "v20.11.0" }
+        )
+        #expect(!unsupportedDiag.nodeRequirementSatisfied)
+        #expect(unsupportedDiag.nodeRuntime?.version == "v20.11.0")
+        #expect(!unsupportedDiag.devToolsPortDetected)
+        #expect(unsupportedDiag.manualLaunchCommand == "open -a Antigravity --args --remote-debugging-port=0")
+
+        let defaultPortFile = fakeHome.appendingPathComponent("Library/Application Support/Antigravity/DevToolsActivePort")
+        try AtomicFile.writeUTF8("54321\n/devtools/browser/abc\n", to: defaultPortFile, permissions: 0o644)
+        let readyDiag = AntigravityIntegration.inspectRuntimeDiagnostics(
+            environment: ["PATH": fakePathDir.path],
+            homeDirectoryURL: fakeHome,
+            versionRunner: { url in
+                url.lastPathComponent == "agy-node" ? "v22.14.0" : nil
+            }
+        )
+        #expect(readyDiag.nodeRequirementSatisfied)
+        #expect(readyDiag.nodeRuntime?.source == .antigravityBundledAgyNode)
+        #expect(readyDiag.devToolsPortDetected)
+        #expect(readyDiag.devToolsPortFileURL == defaultPortFile.standardizedFileURL)
+
+        let customPortFile = root.appendingPathComponent("CustomPort")
+        try AtomicFile.writeUTF8("not-a-port\n", to: customPortFile, permissions: 0o644)
+        let invalidPortDiag = AntigravityIntegration.inspectRuntimeDiagnostics(
+            environment: ["ANTIGRAVITY_CDP_PORT_FILE": customPortFile.path, "PATH": fakePathDir.path],
+            homeDirectoryURL: fakeHome,
+            versionRunner: { _ in "v22.14.0" }
+        )
+        #expect(!invalidPortDiag.devToolsPortDetected)
+        #expect(invalidPortDiag.devToolsPortFileURL == customPortFile.standardizedFileURL)
+
+        let agyEnvPortFile = root.appendingPathComponent("AgyPort")
+        try AtomicFile.writeUTF8("9222\n/devtools/browser/xyz\n", to: agyEnvPortFile, permissions: 0o644)
+        let agyEnvDiag = AntigravityIntegration.inspectRuntimeDiagnostics(
+            environment: ["AGY_BROWSER_ACTIVE_PORT_FILE": agyEnvPortFile.path, "PATH": fakePathDir.path],
+            homeDirectoryURL: fakeHome,
+            versionRunner: { _ in "v22.14.0" }
+        )
+        #expect(agyEnvDiag.devToolsPortDetected)
+        #expect(agyEnvDiag.devToolsPortFileURL == agyEnvPortFile.standardizedFileURL)
+
+        let nestedData = root.appendingPathComponent("NestedData", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedData, withIntermediateDirectories: true)
+        try AtomicFile.writeUTF8("export default {};\n", to: nestedData.appendingPathComponent("main.mjs"), permissions: 0o644)
+        #expect(throws: RewindError.self) {
+            try AntigravityIntegration.stagePaneDirectory(sourcePaneDirectoryURL: nestedData, in: nestedData)
+        }
+        let childSource = AntigravityIntegration.stablePaneDirectoryURL(in: nestedData).appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: childSource, withIntermediateDirectories: true)
+        try AtomicFile.writeUTF8("export default {};\n", to: childSource.appendingPathComponent("main.mjs"), permissions: 0o644)
+        #expect(throws: RewindError.self) {
+            try AntigravityIntegration.stagePaneDirectory(sourcePaneDirectoryURL: childSource, in: nestedData)
+        }
+
+        let rollbackData = root.appendingPathComponent("RollbackData", isDirectory: true)
+        let v1Source = root.appendingPathComponent("PaneV1", isDirectory: true)
+        let v2Source = root.appendingPathComponent("PaneV2", isDirectory: true)
+        try AtomicFile.writeUTF8("export const version = 1;\n", to: v1Source.appendingPathComponent("main.mjs"), permissions: 0o644)
+        try AtomicFile.writeUTF8("export const version = 2;\n", to: v2Source.appendingPathComponent("main.mjs"), permissions: 0o644)
+        try AntigravityIntegration.stagePaneDirectory(sourcePaneDirectoryURL: v1Source, in: rollbackData)
+
+        let stagedPane = AntigravityIntegration.stablePaneDirectoryURL(in: rollbackData)
+        var swapAttempt = 0
+        #expect(throws: RewindError.self) {
+            try AntigravityIntegration.stagePaneDirectory(sourcePaneDirectoryURL: v2Source, in: rollbackData) { from, to in
+                swapAttempt += 1
+                if swapAttempt == 1 {
+                    return rename(from.path, to.path) == 0 ? 0 : errno
+                }
+                try? FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+                try? AtomicFile.writeUTF8("corrupt partial", to: to.appendingPathComponent("broken.tmp"), permissions: 0o644)
+                return EIO
+            }
+        }
+        #expect(swapAttempt == 2)
+        #expect(try String(contentsOf: stagedPane.appendingPathComponent("main.mjs"), encoding: .utf8) == "export const version = 1;\n")
+        #expect(!FileManager.default.fileExists(atPath: stagedPane.appendingPathComponent("broken.tmp").path))
+        let leftovers = try FileManager.default.contentsOfDirectory(at: rollbackData, includingPropertiesForKeys: nil)
+            .map(\.lastPathComponent)
+            .filter { $0.hasPrefix(".antigravity-pane-") }
+        #expect(leftovers.isEmpty)
+
+        let uninstallData = root.appendingPathComponent("UninstallData", isDirectory: true)
+        let uninstallConfig = root.appendingPathComponent("UninstallConfig", isDirectory: true)
+        let fakeCLI = root.appendingPathComponent("cli-bin")
+        let fakeSidecar = root.appendingPathComponent("sidecar-bin")
+        try AtomicFile.writeUTF8("#!/bin/sh\nexit 0\n", to: fakeCLI, permissions: 0o755)
+        try AtomicFile.writeUTF8("#!/bin/sh\nexit 0\n", to: fakeSidecar, permissions: 0o755)
+
+        let existingConfigObj: [String: Any] = [
+            "theme": "dark",
+            "sidecars": [
+                "agy-powertools/sidecar": ["enabled": true]
+            ]
+        ]
+        try AtomicFile.writeData(
+            JSONSerialization.data(withJSONObject: existingConfigObj, options: [.prettyPrinted, .sortedKeys]),
+            to: uninstallConfig.appendingPathComponent("config.json")
+        )
+
+        let installedDir = try AntigravityIntegration.installOrRepair(
+            dataDirectoryURL: uninstallData,
+            configDirectoryURL: uninstallConfig,
+            sourceCLIBinaryURL: fakeCLI,
+            sourceSidecarBinaryURL: fakeSidecar,
+            sourcePaneDirectoryURL: v1Source,
+            language: .en,
+            nodeCommandOverride: fakeAgyNode.path
+        )
+        #expect(AntigravityIntegration.repairReasons(dataDirectoryURL: uninstallData, configDirectoryURL: uninstallConfig).isEmpty)
+        #expect(AntigravityIntegration.hasInstalledArtifacts(dataDirectoryURL: uninstallData, configDirectoryURL: uninstallConfig))
+
+        let userConfigURL = uninstallData.appendingPathComponent("config.json")
+        let hotCacheURL = uninstallData.appendingPathComponent("hot_cache.json")
+        let outboxURL = uninstallData.appendingPathComponent("outbox.jsonl")
+        let localNotesURL = uninstallData.appendingPathComponent("local_notes.json")
+        try AtomicFile.writeUTF8("{\"memos_url\":\"https://memos.example.com\"}\n", to: userConfigURL)
+        try AtomicFile.writeUTF8("[]\n", to: hotCacheURL)
+        try AtomicFile.writeUTF8("{\"id\":\"1\"}\n", to: outboxURL)
+        try AtomicFile.writeUTF8("{}\n", to: localNotesURL)
+
+        try AntigravityIntegration.uninstall(dataDirectoryURL: uninstallData, configDirectoryURL: uninstallConfig)
+        #expect(!FileManager.default.fileExists(atPath: installedDir.path))
+        #expect(!FileManager.default.fileExists(atPath: AntigravityIntegration.stableSidecarBinaryURL(in: uninstallData).path))
+        #expect(!FileManager.default.fileExists(atPath: AntigravityIntegration.stablePaneDirectoryURL(in: uninstallData).path))
+        #expect(!FileManager.default.fileExists(atPath: uninstallData.appendingPathComponent("handoff").path))
+        #expect(!FileManager.default.fileExists(atPath: uninstallData.appendingPathComponent("antigravity-actions").path))
+        #expect(!AntigravityIntegration.hasInstalledArtifacts(dataDirectoryURL: uninstallData, configDirectoryURL: uninstallConfig))
+
+        #expect(FileManager.default.fileExists(atPath: AntigravityIntegration.stableCLIBinaryURL(in: uninstallData).path))
+        #expect(FileManager.default.fileExists(atPath: userConfigURL.path))
+        #expect(FileManager.default.fileExists(atPath: hotCacheURL.path))
+        #expect(FileManager.default.fileExists(atPath: outboxURL.path))
+        #expect(FileManager.default.fileExists(atPath: localNotesURL.path))
+
+        let postConfig = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: uninstallConfig.appendingPathComponent("config.json"))) as? [String: Any]
+        )
+        #expect(postConfig["theme"] as? String == "dark")
+        let postSidecars = try #require(postConfig["sidecars"] as? [String: Any])
+        #expect(postSidecars["coding-rewind/launcher"] == nil)
+        #expect(postSidecars["coding-rewind/pane"] == nil)
+        #expect((postSidecars["agy-powertools/sidecar"] as? [String: Bool]) == ["enabled": true])
+
+        try AntigravityIntegration.uninstall(dataDirectoryURL: uninstallData, configDirectoryURL: uninstallConfig, purgeData: true)
+        #expect(!FileManager.default.fileExists(atPath: userConfigURL.path))
+        #expect(!FileManager.default.fileExists(atPath: hotCacheURL.path))
+        #expect(!FileManager.default.fileExists(atPath: outboxURL.path))
+        #expect(!FileManager.default.fileExists(atPath: localNotesURL.path))
     }
 }

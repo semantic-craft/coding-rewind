@@ -5,7 +5,14 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { APPLE_EPOCH_OFFSET_SEC, createCliBridge } from '../lib/cli-bridge.mjs';
+import vm from 'node:vm';
+import {
+  APPLE_EPOCH_OFFSET_SEC,
+  buildSnippetJumpTarget,
+  compareSnippetsByPosition,
+  createCliBridge,
+  extractMessageAnchor,
+} from '../lib/cli-bridge.mjs';
 import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
 import { startAntigravityPane } from '../main.mjs';
 
@@ -320,4 +327,546 @@ test('startAntigravityPane boots cliBridge, cdpHost, actionQueue, and webUi usin
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('extractMessageAnchor, buildSnippetJumpTarget, and compareSnippetsByPosition handle anchors and deterministic ordering', () => {
+  assert.deepEqual(
+    extractMessageAnchor({
+      messageAnchor: { stepIndex: 0, turnIndex: 0, role: 'User' },
+    }),
+    { stepIndex: 0, turnIndex: 0, role: 'user' }
+  );
+
+  assert.deepEqual(
+    extractMessageAnchor({
+      conversationContext: {
+        messageAnchor: { stepIndex: 14, turnIndex: 3, role: 'assistant' },
+      },
+    }),
+    { stepIndex: 14, turnIndex: 3, role: 'assistant' }
+  );
+
+  assert.deepEqual(
+    extractMessageAnchor({
+      messageAnchor: { stepIndex: -2, turnIndex: 1.5, role: 'system' },
+      conversationContext: {
+        messageAnchor: { stepIndex: 8, turnIndex: 2, role: 'assistant' },
+      },
+    }),
+    { stepIndex: 8, turnIndex: 2, role: 'assistant' }
+  );
+
+  const anchoredTarget = buildSnippetJumpTarget({
+    id: 'rw-anchored',
+    sourceURL: 'conversation://conv-anchor',
+    verbatimText: 'Anchor text body',
+    messageAnchor: { stepIndex: 12, turnIndex: 4, role: 'assistant' },
+  });
+  assert.deepEqual(anchoredTarget, {
+    snippetId: 'rw-anchored',
+    sessionId: 'conv-anchor',
+    fingerprint: 'Anchor text body',
+    stepIndex: 12,
+    turnIndex: 4,
+    role: 'assistant',
+    text: 'Anchor text body',
+  });
+
+  const plainTarget = buildSnippetJumpTarget({
+    id: 'rw-plain',
+    sourceURL: 'conversation://conv-plain',
+    verbatimText: 'Plain text',
+  });
+  assert.deepEqual(plainTarget, {
+    snippetId: 'rw-plain',
+    sessionId: 'conv-plain',
+    fingerprint: 'Plain text',
+    text: 'Plain text',
+  });
+  assert.equal(Object.hasOwn(plainTarget, 'stepIndex'), false);
+  assert.equal(Object.hasOwn(plainTarget, 'turnIndex'), false);
+  assert.equal(Object.hasOwn(plainTarget, 'role'), false);
+
+  const items = [
+    { id: 'unanchored-late', createdAt: '2026-11-30T12:00:00Z' },
+    { id: 'step-10-t2', createdAt: '2026-11-30T09:00:00Z', messageAnchor: { stepIndex: 10, turnIndex: 2 } },
+    { id: 'turn-only-1', createdAt: '2026-11-30T11:00:00Z', messageAnchor: { turnIndex: 1 } },
+    { id: 'step-2', createdAt: '2026-11-30T10:30:00Z', conversationContext: { messageAnchor: { stepIndex: 2, turnIndex: 0 } } },
+    { id: 'unanchored-early', createdAt: '2026-11-30T08:00:00Z' },
+    { id: 'step-10-t1', createdAt: '2026-11-30T09:30:00Z', messageAnchor: { stepIndex: 10, turnIndex: 1 } },
+    { id: 'step-10-t2-earlier', createdAt: '2026-11-30T08:30:00Z', messageAnchor: { stepIndex: 10, turnIndex: 2 } },
+  ];
+
+  const expectedIds = [
+    'step-2',
+    'step-10-t1',
+    'step-10-t2-earlier',
+    'step-10-t2',
+    'turn-only-1',
+    'unanchored-early',
+    'unanchored-late',
+  ];
+  assert.deepEqual([...items].sort(compareSnippetsByPosition).map((s) => s.id), expectedIds);
+  assert.deepEqual([...items].reverse().sort(compareSnippetsByPosition).map((s) => s.id), expectedIds);
+});
+
+test('startWebUi maps malformed URI 400, non-object JSON 400, missing snippet 404, CLI failures 502, and forwards role in /api/jump', async () => {
+  let failList = false;
+  let getBehavior = 'ok';
+  const jumpCalls = [];
+  const quoteCalls = [];
+
+  const snippets = [
+    {
+      id: 'rw-late-step',
+      sourceURL: 'conversation://conv-1',
+      verbatimText: 'Later message in chat',
+      createdAt: '2026-11-30T10:00:00Z',
+      messageAnchor: { stepIndex: 18, turnIndex: 4, role: 'assistant' },
+    },
+    {
+      id: 'rw-early-step',
+      sourceURL: 'conversation://conv-1',
+      verbatimText: 'Earlier message in chat',
+      createdAt: '2026-11-30T12:00:00Z',
+      messageAnchor: { stepIndex: 3, turnIndex: 1, role: 'user' },
+    },
+  ];
+
+  const cliBridge = {
+    isAvailable: () => true,
+    async listSnippets() {
+      if (failList) throw new Error('CLI list crashed');
+      return { snippets, resolution: { online: {} }, pendingOutboxCount: 0 };
+    },
+    async searchSnippets() {
+      if (failList) throw new Error('CLI search crashed');
+      return { snippets, resolution: { online: {} }, pendingOutboxCount: 0 };
+    },
+    async getSnippet(id) {
+      if (getBehavior === 'null') return null;
+      if (getBehavior === 'notFoundErr') throw new Error(`Snippet not found: ${id}`);
+      if (getBehavior === 'crash') throw new Error('coding-rewind exited with status 2');
+      return snippets.find((s) => s.id === id) || null;
+    },
+    async launchNewConversation(prompt) {
+      return { ok: true, requestId: 'REQ-1', prompt };
+    },
+  };
+
+  const host = {
+    async health() {
+      return { connected: true, healthy: true, windowCount: 1, activeConversationId: 'conv-1' };
+    },
+    async getActiveConversation() {
+      return { conversationId: 'conv-1', conversationTitle: 'Conv 1' };
+    },
+    async jumpToSnippet(target) {
+      jumpCalls.push(target);
+      return { ok: true, jumped: true, strategy: 'stepIndex' };
+    },
+    async insertQuote(text) {
+      quoteCalls.push(text);
+      return { ok: true, inserted: true, strategy: 'paste' };
+    },
+  };
+
+  const token = 'err-map-token';
+  const ui = await startWebUi({ port: 0, token, cliBridge, host });
+  const headers = { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' };
+
+  try {
+    const badUriRes = await fetch(`${ui.url}/api/snippets/%E0%A4%A`, { headers });
+    assert.equal(badUriRes.status, 400);
+    assert.deepEqual(await badUriRes.json(), { ok: false, error: 'Invalid snippet id encoding' });
+
+    for (const endpoint of ['/api/jump', '/api/quote', '/api/insert-quote', '/api/new-conversation']) {
+      for (const rawBody of ['[]', 'null', '"primitive"', '42']) {
+        const res = await fetch(`${ui.url}${endpoint}`, {
+          method: 'POST',
+          headers,
+          body: rawBody,
+        });
+        assert.equal(res.status, 400, `${endpoint} with ${rawBody} should return 400`);
+        assert.deepEqual(await res.json(), { ok: false, error: 'Request body must be a JSON object' });
+      }
+    }
+
+    getBehavior = 'null';
+    const nullRes = await fetch(`${ui.url}/api/snippets/missing-null`, { headers });
+    assert.equal(nullRes.status, 404);
+    assert.equal((await nullRes.json()).ok, false);
+
+    getBehavior = 'notFoundErr';
+    const nfRes = await fetch(`${ui.url}/api/snippets/missing-err`, { headers });
+    assert.equal(nfRes.status, 404);
+    assert.equal((await nfRes.json()).ok, false);
+
+    getBehavior = 'crash';
+    const crashGetRes = await fetch(`${ui.url}/api/snippets/rw-early-step`, { headers });
+    assert.equal(crashGetRes.status, 502);
+    assert.equal((await crashGetRes.json()).ok, false);
+
+    failList = true;
+    const crashListRes = await fetch(`${ui.url}/api/snippets`, { headers });
+    assert.equal(crashListRes.status, 502);
+    assert.equal((await crashListRes.json()).ok, false);
+
+    failList = false;
+    getBehavior = 'ok';
+
+    const curRes = await fetch(`${ui.url}/api/snippets?scope=current`, { headers });
+    assert.equal(curRes.status, 200);
+    const curJson = await curRes.json();
+    assert.deepEqual(
+      curJson.snippets.map((s) => s.id),
+      ['rw-early-step', 'rw-late-step']
+    );
+
+    const directJump = await fetch(`${ui.url}/api/jump`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        sessionId: 'conv-1',
+        stepIndex: 18,
+        turnIndex: 4,
+        role: 'assistant',
+        fingerprint: 'Later message in chat',
+      }),
+    });
+    assert.equal(directJump.status, 200);
+    assert.deepEqual(jumpCalls[0], {
+      sessionId: 'conv-1',
+      fingerprint: 'Later message in chat',
+      stepIndex: 18,
+      turnIndex: 4,
+      role: 'assistant',
+    });
+
+    const idJump = await fetch(`${ui.url}/api/jump`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ id: 'rw-early-step' }),
+    });
+    assert.equal(idJump.status, 200);
+    assert.deepEqual(jumpCalls[1], {
+      snippetId: 'rw-early-step',
+      sessionId: 'conv-1',
+      fingerprint: 'Earlier message in chat',
+      stepIndex: 3,
+      turnIndex: 1,
+      role: 'user',
+      text: 'Earlier message in chat',
+    });
+
+    const badRoleJump = await fetch(`${ui.url}/api/jump`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sessionId: 'conv-1', stepIndex: 1, role: 'system' }),
+    });
+    assert.equal(badRoleJump.status, 400);
+
+    const quoteAliasRes = await fetch(`${ui.url}/api/quote`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: '> Quote via /api/quote' }),
+    });
+    assert.equal(quoteAliasRes.status, 200);
+    assert.equal((await quoteAliasRes.json()).ok, true);
+    assert.deepEqual(quoteCalls, ['> Quote via /api/quote']);
+  } finally {
+    await ui.close();
+  }
+});
+
+test('renderAuxPaneHtml UI supports collapsed setup disclosure, agy-powertools guidance, localStorage language, role pills, jump anchors, and scope sorting', async () => {
+  const html = renderAuxPaneHtml({ version: '0.8.0', language: 'zh-CN' });
+  assert.equal(html.includes('coding-rewind-pane-lang'), true);
+  assert.equal(html.includes('agy-powertools'), true);
+  assert.equal(html.includes('▸ 如何开启精准跳转与插入输入框？'), true);
+  assert.equal(html.includes('▸ Enable jump & quote via debug port?'), true);
+
+  const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  const inlineScript = scriptMatch[1];
+  assert.doesNotThrow(() => new vm.Script(inlineScript, { filename: 'web-ui-inline.js' }));
+
+  function makeMiniEl(tag, id = '') {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      value: '',
+      placeholder: '',
+      style: {},
+      children,
+      _text: '',
+      get textContent() {
+        return children.length ? children.map((c) => c.textContent).join('') : this._text;
+      },
+      set textContent(v) {
+        children.length = 0;
+        this._text = String(v ?? '');
+      },
+      get className() {
+        return [...classes].join(' ');
+      },
+      set className(v) {
+        classes.clear();
+        for (const cls of String(v || '').split(/\s+/).filter(Boolean)) classes.add(cls);
+      },
+      classList: {
+        add: (...cls) => cls.forEach((c) => classes.add(c)),
+        remove: (...cls) => cls.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      appendChild(child) {
+        children.push(child);
+        return child;
+      },
+      remove() {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      click() {
+        for (const fn of listeners.get('click') || []) fn();
+      },
+    };
+    return el;
+  }
+
+  function runPaneDom({ storageStore, throwOnStorage = false, healthPayload, snippetsPayload }) {
+    const byId = new Map();
+    for (const id of [
+      'statusBadge',
+      'statusText',
+      'langBtn',
+      'setupCard',
+      'setupToggle',
+      'setupBody',
+      'setupDesc',
+      'manualCmd',
+      'copyCmdBtn',
+      'tabCurrent',
+      'tabAll',
+      'windowBtn',
+      'searchInput',
+      'refreshBtn',
+      'snippetList',
+      'toast',
+    ]) {
+      byId.set(id, makeMiniEl('div', id));
+    }
+
+    const fetchCalls = [];
+    let currentHealth = healthPayload;
+    let currentSnippets = snippetsPayload;
+
+    const localStorage = {
+      getItem(key) {
+        if (throwOnStorage) throw new Error('Storage blocked');
+        return storageStore.has(key) ? storageStore.get(key) : null;
+      },
+      setItem(key, val) {
+        if (throwOnStorage) throw new Error('Storage blocked');
+        storageStore.set(key, String(val));
+      },
+    };
+
+    const doc = {
+      documentElement: { lang: 'zh-CN' },
+      body: makeMiniEl('body'),
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (tag) => makeMiniEl(tag),
+      execCommand: () => true,
+    };
+
+    const sandbox = {
+      document: doc,
+      localStorage,
+      location: { search: '' },
+      navigator: { clipboard: { writeText: async () => {} } },
+      URLSearchParams,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Date,
+      JSON,
+      Promise,
+      Error,
+      isNaN,
+      isFinite,
+      encodeURIComponent,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      fetch: async (url, opts) => {
+        fetchCalls.push({ url, opts });
+        if (url === '/api/health') {
+          return { ok: true, status: 200, json: async () => currentHealth };
+        }
+        if (url.startsWith('/api/snippets')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, snippets: currentSnippets }) };
+        }
+        if (url === '/api/jump') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, jumped: true }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(inlineScript, sandbox, { filename: 'web-ui-inline.js' });
+
+    return {
+      byId,
+      doc,
+      fetchCalls,
+      setHealth(next) {
+        currentHealth = next;
+      },
+      setSnippets(next) {
+        currentSnippets = next;
+      },
+    };
+  }
+
+  const flush = () => new Promise((r) => setTimeout(r, 20));
+  const sharedStorage = new Map();
+
+  const paneSnippets = [
+    {
+      id: 'card-step-12',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      sourceURL: 'conversation://conv-ui',
+      title: 'Step 12 AI',
+      verbatimText: 'AI answer at step 12',
+      createdAt: '2026-11-30T12:00:00Z',
+      messageAnchor: { stepIndex: 12, turnIndex: 3, role: 'assistant' },
+    },
+    {
+      id: 'card-step-2',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      sourceURL: 'conversation://conv-ui',
+      title: 'Step 2 User',
+      verbatimText: 'User prompt at step 2',
+      createdAt: '2026-11-30T09:00:00Z',
+      conversationContext: {
+        sessionID: 'conv-ui',
+        messageAnchor: { stepIndex: 2, turnIndex: 0, role: 'user' },
+      },
+    },
+  ];
+
+  const env1 = runPaneDom({
+    storageStore: sharedStorage,
+    healthPayload: {
+      ok: true,
+      cdp: { connected: false },
+      activeConversationId: '',
+      manualCommand: 'open -a Antigravity --args --remote-debugging-port=0',
+    },
+    snippetsPayload: paneSnippets,
+  });
+  await flush();
+
+  const setupCard = env1.byId.get('setupCard');
+  const setupToggle = env1.byId.get('setupToggle');
+  const setupDesc = env1.byId.get('setupDesc');
+  assert.equal(setupCard.classList.contains('hidden'), false);
+  assert.equal(setupCard.classList.contains('open'), false);
+  assert.equal(setupToggle.textContent, '▸ 如何开启精准跳转与插入输入框？');
+
+  setupToggle.click();
+  assert.equal(setupCard.classList.contains('open'), true);
+  assert.equal(setupToggle.getAttribute('aria-expanded'), 'true');
+  assert.match(setupDesc.textContent, /agy-powertools/);
+  assert.match(env1.byId.get('manualCmd').textContent, /--remote-debugging-port=0/);
+
+  const allCards = env1.byId.get('snippetList').children;
+  assert.deepEqual(
+    allCards.map((c) => c.getAttribute('data-snippet-id')),
+    ['card-step-12', 'card-step-2']
+  );
+
+  env1.setHealth({
+    ok: true,
+    cdp: { connected: true },
+    activeConversationId: 'conv-ui',
+    activeConversationTitle: 'UI Chat',
+  });
+  env1.byId.get('tabCurrent').click();
+  await flush();
+
+  assert.equal(setupCard.classList.contains('hidden'), true);
+  const currentCards = env1.byId.get('snippetList').children;
+  assert.deepEqual(
+    currentCards.map((c) => c.getAttribute('data-snippet-id')),
+    ['card-step-2', 'card-step-12']
+  );
+  const firstMetaPills = currentCards[0].children[0].children;
+  const secondMetaPills = currentCards[1].children[0].children;
+  assert.equal(firstMetaPills.some((p) => p.textContent === '我'), true);
+  assert.equal(secondMetaPills.some((p) => p.textContent === 'AI'), true);
+
+  const secondActions = currentCards[1].children[3].children;
+  const jumpButton = secondActions[0];
+  jumpButton.click();
+  await flush();
+  const jumpCall = env1.fetchCalls.find((c) => c.url === '/api/jump');
+  assert.ok(jumpCall);
+  assert.deepEqual(JSON.parse(jumpCall.opts.body), {
+    id: 'card-step-12',
+    stepIndex: 12,
+    turnIndex: 3,
+    role: 'assistant',
+  });
+
+  env1.byId.get('langBtn').click();
+  assert.equal(sharedStorage.get('coding-rewind-pane-lang'), 'en');
+  assert.equal(env1.doc.documentElement.lang, 'en');
+  const enCards = env1.byId.get('snippetList').children;
+  assert.equal(enCards[0].children[0].children.some((p) => p.textContent === 'You'), true);
+  assert.equal(enCards[1].children[0].children.some((p) => p.textContent === 'AI'), true);
+
+  const env2 = runPaneDom({
+    storageStore: sharedStorage,
+    healthPayload: { ok: true, cdp: { connected: false }, activeConversationId: '' },
+    snippetsPayload: [],
+  });
+  await flush();
+  assert.equal(env2.doc.documentElement.lang, 'en');
+  assert.equal(env2.byId.get('setupToggle').textContent, '▸ Enable jump & quote via debug port?');
+
+  const envBlocked = runPaneDom({
+    storageStore: new Map(),
+    throwOnStorage: true,
+    healthPayload: { ok: true, cdp: { connected: false }, activeConversationId: '' },
+    snippetsPayload: [],
+  });
+  await flush();
+  assert.doesNotThrow(() => envBlocked.byId.get('langBtn').click());
 });

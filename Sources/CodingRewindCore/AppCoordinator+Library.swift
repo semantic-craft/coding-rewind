@@ -127,7 +127,13 @@ extension AppCoordinator {
             await appendLibraryNote(clipID: clipID, text: text)
 
         case .triggerSourceAction(let item):
-            _ = await openSource(locator: item.sourceLocator)
+            _ = await openSource(
+                locator: item.sourceLocator,
+                fingerprint: AntigravityActionRequest.normalizedFingerprint(item.verbatimMarkdown),
+                stepIndex: item.messageAnchor?.stepIndex,
+                turnIndex: item.messageAnchor?.turnIndex,
+                role: item.messageAnchor?.role
+            )
 
         case .exportOriginal(let clipID):
             await exportOriginal(clipID: clipID)
@@ -308,7 +314,9 @@ extension AppCoordinator {
                     dataOrigin: record.dataOrigin,
                     conversationContext: record.conversationContext,
                     tags: record.tags,
-                    notes: record.notes
+                    notes: record.notes,
+                    hasOriginal: record.hasOriginal,
+                    messageAnchor: record.messageAnchor
                 )
             }
         }

@@ -419,6 +419,69 @@ extension AppStrings {
         }
     }
 
+    static func uninstallPluginShortButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "卸载插件"
+        case .en: return "Uninstall"
+        }
+    }
+
+    static func antigravityRuntimeDiagnosticsRowTitle(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "运行时与调试端口"
+        case .en: return "Runtime & Debug Port"
+        }
+    }
+
+    static func copyCDPLaunchCommandButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "复制启动命令"
+        case .en: return "Copy Launch Command"
+        }
+    }
+
+    static func recheckDiagnosticsButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "重新检测"
+        case .en: return "Recheck"
+        }
+    }
+
+    static func antigravityNodeRuntimeSummary(
+        _ diagnostics: AntigravityRuntimeDiagnostics,
+        in language: AppLanguage
+    ) -> String {
+        if let runtime = diagnostics.nodeRuntime {
+            let label = runtime.source == .antigravityBundledAgyNode ? "agy-node" : "Node"
+            let version = runtime.version.hasPrefix("v") || runtime.version.hasPrefix("V")
+                ? runtime.version
+                : "v\(runtime.version)"
+            if diagnostics.nodeRequirementSatisfied {
+                return "\(label) \(version)"
+            }
+            switch language {
+            case .zhHans: return "\(label) \(version)（需 >= 22.13）"
+            case .en: return "\(label) \(version) (requires >= 22.13)"
+            }
+        }
+        switch language {
+        case .zhHans: return "未检测到可用 Node 运行时（需 >= 22.13）"
+        case .en: return "Node runtime not found (requires >= 22.13)"
+        }
+    }
+
+    static func antigravityCDPPortSummary(
+        _ diagnostics: AntigravityRuntimeDiagnostics,
+        in language: AppLanguage
+    ) -> String {
+        switch (language, diagnostics.devToolsPortDetected) {
+        case (.zhHans, true): return "调试端口已就绪"
+        case (.zhHans, false): return "仅浏览模式（未检测到调试端口）"
+        case (.en, true): return "Debug port ready"
+        case (.en, false): return "Browse-only mode (debug port not detected)"
+        }
+    }
+
     static func accessibilitySectionTitle(in language: AppLanguage) -> String {
         switch language {
         case .zhHans: return "辅助功能"

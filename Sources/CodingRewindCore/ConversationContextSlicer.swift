@@ -18,18 +18,21 @@ package enum ConversationContextSlicer {
         package let matchText: String
         package let contextText: String
         package let truncatedByHost: Bool
+        package let stepIndex: Int?
 
         package init(
             role: Role,
             matchText: String,
             contextText: String? = nil,
-            truncatedByHost: Bool = false
+            truncatedByHost: Bool = false,
+            stepIndex: Int? = nil
         ) {
             let normalizedMatch = ConversationContextSlicer.normalizeLineEndings(matchText)
             self.role = role
             self.matchText = normalizedMatch
             self.contextText = contextText.map(ConversationContextSlicer.normalizeLineEndings) ?? normalizedMatch
             self.truncatedByHost = truncatedByHost
+            self.stepIndex = stepIndex.flatMap { $0 >= 0 ? $0 : nil }
         }
     }
 
@@ -357,12 +360,20 @@ package enum ConversationContextSlicer {
               recentTurns.map({ "\($0.role): \($0.text)" }).joined(separator: "\n").count > maxRecentTurnsCharacters {
             recentTurns.removeFirst()
         }
+        let anchorMessage = throughAnchor[anchor]
+        let anchorRole: MessageRole = anchorMessage.role == .user ? .user : .assistant
+        let candidateAnchor = MessageAnchor(
+            stepIndex: anchorMessage.stepIndex,
+            turnIndex: roundStarts.isEmpty ? nil : roundStarts.count - 1,
+            role: anchorRole
+        )
         return CaptureContext(
             sessionTitle: sessionTitle,
             sessionID: sessionID,
             lead: openingText.map(CaptureContextLead.sessionOpening),
             prompt: prompt,
-            recentTurns: recentTurns
+            recentTurns: recentTurns,
+            messageAnchor: candidateAnchor.isEmpty ? nil : candidateAnchor
         )
     }
 

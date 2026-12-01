@@ -88,11 +88,24 @@ public struct AntigravityCaptureContext: Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let truncatedByHost = (record["truncated_fields"] as? [String])?.contains("content") == true
+        let stepIndex = parseStepIndex(record["step_index"])
         return ConversationContextSlicer.Message(
             role: role,
             matchText: text,
-            truncatedByHost: truncatedByHost
+            truncatedByHost: truncatedByHost,
+            stepIndex: stepIndex
         )
+    }
+
+    private static func parseStepIndex(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number),
+              let value = Int(exactly: number),
+              value >= 0 else {
+            return nil
+        }
+        return value
     }
 
     package static func readMessages(from transcript: URL) throws -> [ConversationContextSlicer.Message] {

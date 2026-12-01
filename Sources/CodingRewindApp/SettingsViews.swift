@@ -171,6 +171,8 @@ public struct SettingsRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var didCopyMCPConfig = false
     @State private var copyFeedbackResetTask: Task<Void, Never>?
+    @State private var didCopyCDPLaunchCommand = false
+    @State private var cdpCopyFeedbackResetTask: Task<Void, Never>?
 
     public init(
         coordinator: AppCoordinator,
@@ -284,6 +286,8 @@ public struct SettingsRootView: View {
         .onDisappear {
             copyFeedbackResetTask?.cancel()
             copyFeedbackResetTask = nil
+            cdpCopyFeedbackResetTask?.cancel()
+            cdpCopyFeedbackResetTask = nil
         }
         .onExitCommand(perform: onClose)
     }
@@ -562,6 +566,25 @@ public struct SettingsRootView: View {
         }
     }
 
+    private func copyCDPLaunchCommand() {
+        let command = coordinator.antigravityDiagnostics?.manualLaunchCommand
+            ?? AntigravityIntegration.manualCDPStartupCommand
+        if let onCopyText {
+            onCopyText(command)
+        } else {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(command, forType: .string)
+        }
+        didCopyCDPLaunchCommand = true
+        cdpCopyFeedbackResetTask?.cancel()
+        cdpCopyFeedbackResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            didCopyCDPLaunchCommand = false
+        }
+    }
+
     private var integrations: some View {
         Group {
             SettingsSection(AppStrings.antigravityPluginSectionTitle(in: lang)) {
@@ -569,11 +592,52 @@ public struct SettingsRootView: View {
                     AppStrings.pluginStatusRowTitle(in: lang),
                     help: coordinator.pluginStatusText
                 ) {
-                    Button(AppStrings.installOrRepairShortButton(in: lang)) {
-                        onCommand(.installOrRepairPlugin)
+                    HStack(spacing: 8) {
+                        if coordinator.isAntigravityPluginInstalled {
+                            Button(AppStrings.uninstallPluginShortButton(in: lang)) {
+                                onCommand(.uninstallAntigravityPlugin)
+                            }
+                            .rewindButtonRole(.secondary)
+                            .accessibilityIdentifier("settings.antigravityUninstall")
+                        }
+                        Button(AppStrings.installOrRepairShortButton(in: lang)) {
+                            onCommand(.installOrRepairPlugin)
+                        }
+                        .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier("settings.antigravityInstallOrRepair")
                     }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("settings.antigravityInstallOrRepair")
+                }
+                Divider()
+                SettingsRow(AppStrings.antigravityRuntimeDiagnosticsRowTitle(in: lang)) {
+                    HStack(spacing: 8) {
+                        Button(
+                            didCopyCDPLaunchCommand
+                                ? AppStrings.copiedMCPConfigFeedback(in: lang)
+                                : AppStrings.copyCDPLaunchCommandButton(in: lang)
+                        ) {
+                            copyCDPLaunchCommand()
+                        }
+                        .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier("settings.antigravityCopyLaunchCommand")
+
+                        Button(AppStrings.recheckDiagnosticsButton(in: lang)) {
+                            onCommand(.refreshAntigravityDiagnostics)
+                        }
+                        .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier("settings.antigravityRecheckDiagnostics")
+                    }
+                }
+                if let diagnostics = coordinator.antigravityDiagnostics {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppStrings.antigravityNodeRuntimeSummary(diagnostics, in: lang))
+                            .font(.callout)
+                            .foregroundStyle(diagnostics.nodeRequirementSatisfied ? Color.secondary : Color.orange)
+                            .accessibilityIdentifier("settings.antigravityNodeStatus")
+                        Text(AppStrings.antigravityCDPPortSummary(diagnostics, in: lang))
+                            .font(.callout)
+                            .foregroundStyle(Color.secondary)
+                            .accessibilityIdentifier("settings.antigravityCDPStatus")
+                    }
                 }
             }
             SettingsSection(
@@ -621,6 +685,11 @@ public struct SettingsRootView: View {
                 Text(AppStrings.accessibilityDescription(isTrusted: permissionState.isTrusted, in: lang))
                     .font(.callout)
                     .foregroundStyle(permissionState.isTrusted ? Color.secondary : Color.orange)
+            }
+        }
+        .onAppear {
+            if coordinator.antigravityDiagnostics == nil {
+                coordinator.refreshAntigravityDiagnostics()
             }
         }
     }

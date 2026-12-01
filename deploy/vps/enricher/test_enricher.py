@@ -1294,6 +1294,77 @@ class PlaceVocabularyTests(unittest.TestCase):
             self.assertEqual(svc.places_vocabulary(), expected)
             self.assertEqual(len(list_calls), 2)
 
+    def test_source_anchor_marker_survives_enrichment_and_context_headers_do_not_bias_language(self) -> None:
+        source_line = (
+            "> **Source:** [Antigravity Chat](conversation://6eb720d3-188b-4783-a0c6-9592c554f3fc)"
+            " · 2026-11-15T04:00:00Z <!-- rewind-anchor:step=12;turn=3;role=assistant -->"
+        )
+        verbatim = "```swift\nlet x = 1\n```\n"
+        raw_memo = f"#rewind/pending #rewind/has-ctx #source/antigravity\n\n{source_line}\n\n{verbatim}"
+        parsed = enricher.parse_raw_memo(raw_memo)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["source_line"], source_line)
+        self.assertEqual(parsed["verbatim_body"], verbatim)
+
+        enriched = enricher.build_enriched_content(
+            parsed,
+            {
+                "title": "锚点保留校验",
+                "session_topic": "Antigravity 虚拟列表定位",
+                "context_summary": "保留来源行尾部 HTML 锚点注释并保持原文逐字节一致。",
+                "keywords": ["Anchor", "Memos"],
+            },
+        )
+        self.assertIn(f"\n{source_line}\n\n", enriched)
+        self.assertTrue(enriched.endswith("\n\n" + verbatim))
+
+        anchor_only_context = (
+            "<!-- rewind-context-v1 -->\n"
+            "Session Title: \n"
+            "Session ID: 6eb720d3-188b-4783-a0c6-9592c554f3fc\n"
+            "Step Index: 12\n"
+            "Turn Index: 3\n"
+            "Message Role: assistant\n"
+            "Prompt: \n"
+        )
+        self.assertEqual(
+            enricher.detect_clip_language("```\nx = 1\n```", anchor_only_context),
+            "zh-Hans",
+        )
+        zh_context_with_anchor = (
+            "<!-- rewind-context-v1 -->\n"
+            "Session Title: 并发重构\n"
+            "Session ID: 6eb720d3-188b-4783-a0c6-9592c554f3fc\n"
+            "Step Index: 12\n"
+            "Turn Index: 3\n"
+            "Message Role: assistant\n"
+            "Prompt: 请解释这个锁\n"
+        )
+        self.assertEqual(
+            enricher.detect_clip_language("```swift\nlet x = 1\n```", zh_context_with_anchor),
+            "zh-Hans",
+        )
+
+        state = MockBackendState()
+        state.memos["rw-anchor"] = {
+            "name": "memos/rw-anchor",
+            "createTime": "2026-11-15T04:00:00Z",
+            "content": raw_memo,
+        }
+        state.comments["rw-anchor"] = [
+            {
+                "name": "memos/rw-anchor-ctx",
+                "content": zh_context_with_anchor,
+            }
+        ]
+        svc = self._run_upstream(state)
+        self.assertEqual(svc.process_memo(state.memos["rw-anchor"]), "enriched")
+        self.assertEqual(state.ai_calls[0]["messages"][0]["content"], enricher.SYSTEM_PROMPT)
+        patched = state.memos["rw-anchor"]["content"]
+        self.assertIn(f"\n{source_line}\n\n", patched)
+        self.assertTrue(patched.endswith("\n\n" + verbatim))
+
 
 if __name__ == "__main__":
     unittest.main()

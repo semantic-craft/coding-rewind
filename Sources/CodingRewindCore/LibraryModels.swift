@@ -100,6 +100,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
     public let isQueuedOffline: Bool
     public let hasOriginal: Bool
     public let createdAt: Date
+    public let messageAnchor: MessageAnchor?
 
     public init(
         id: String,
@@ -124,7 +125,8 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         status: SnippetStatus,
         isQueuedOffline: Bool,
         createdAt: Date,
-        hasOriginal: Bool = false
+        hasOriginal: Bool = false,
+        messageAnchor: MessageAnchor? = nil
     ) {
         self.id = id
         self.source = source
@@ -149,6 +151,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         self.isQueuedOffline = isQueuedOffline
         self.hasOriginal = hasOriginal
         self.createdAt = createdAt
+        self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

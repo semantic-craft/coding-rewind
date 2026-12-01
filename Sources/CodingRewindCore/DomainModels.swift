@@ -63,12 +63,59 @@ public enum CaptureContextLead: Equatable, Hashable, Sendable {
     case pageLead(String)
 }
 
+public enum MessageRole: String, Codable, Equatable, Hashable, Sendable {
+    case user
+    case assistant
+}
+
+public struct MessageAnchor: Codable, Equatable, Hashable, Sendable {
+    public let stepIndex: Int?
+    public let turnIndex: Int?
+    public let role: MessageRole?
+
+    private enum CodingKeys: String, CodingKey {
+        case stepIndex
+        case turnIndex
+        case role
+    }
+
+    public init(
+        stepIndex: Int? = nil,
+        turnIndex: Int? = nil,
+        role: MessageRole? = nil
+    ) {
+        self.stepIndex = stepIndex.flatMap { $0 >= 0 ? $0 : nil }
+        self.turnIndex = turnIndex.flatMap { $0 >= 0 ? $0 : nil }
+        self.role = role
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let stepIndex = try container.decodeIfPresent(Int.self, forKey: .stepIndex)
+        let turnIndex = try container.decodeIfPresent(Int.self, forKey: .turnIndex)
+        let role = try container.decodeIfPresent(MessageRole.self, forKey: .role)
+        self.init(stepIndex: stepIndex, turnIndex: turnIndex, role: role)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(stepIndex, forKey: .stepIndex)
+        try container.encodeIfPresent(turnIndex, forKey: .turnIndex)
+        try container.encodeIfPresent(role, forKey: .role)
+    }
+
+    public var isEmpty: Bool {
+        stepIndex == nil && turnIndex == nil && role == nil
+    }
+}
+
 public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
     public let sessionTitle: String
     public let sessionID: String?
     public let lead: CaptureContextLead?
     public let prompt: String
     public let recentTurns: [ConversationTurn]
+    public let messageAnchor: MessageAnchor?
 
     private enum CodingKeys: String, CodingKey {
         case sessionTitle
@@ -77,6 +124,7 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
         case pageLead
         case prompt
         case recentTurns
+        case messageAnchor
     }
 
     public init(
@@ -84,7 +132,8 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
         sessionID: String? = nil,
         lead: CaptureContextLead? = nil,
         prompt: String,
-        recentTurns: [ConversationTurn] = []
+        recentTurns: [ConversationTurn] = [],
+        messageAnchor: MessageAnchor? = nil
     ) {
         self.sessionTitle = Self.normalizeText(sessionTitle)
         let cleanedSessionID = sessionID.map(Self.normalizeText) ?? ""
@@ -101,6 +150,7 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
         }
         self.prompt = Self.normalizeText(prompt)
         self.recentTurns = recentTurns.filter { !$0.text.isEmpty }
+        self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     public init(from decoder: Decoder) throws {
@@ -111,6 +161,7 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
         let rawPageLead = try container.decodeIfPresent(String.self, forKey: .pageLead)
         let prompt = try container.decodeIfPresent(String.self, forKey: .prompt) ?? ""
         let recentTurns = try container.decodeIfPresent([ConversationTurn].self, forKey: .recentTurns) ?? []
+        let messageAnchor = try container.decodeIfPresent(MessageAnchor.self, forKey: .messageAnchor)
 
         let decodedLead: CaptureContextLead?
         if let rawOpening, !Self.normalizeText(rawOpening).isEmpty {
@@ -126,7 +177,8 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
             sessionID: sessionID,
             lead: decodedLead,
             prompt: prompt,
-            recentTurns: recentTurns
+            recentTurns: recentTurns,
+            messageAnchor: messageAnchor
         )
     }
 
@@ -138,6 +190,7 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
         try container.encodeIfPresent(pageLead, forKey: .pageLead)
         try container.encode(prompt, forKey: .prompt)
         try container.encode(recentTurns, forKey: .recentTurns)
+        try container.encodeIfPresent(messageAnchor, forKey: .messageAnchor)
     }
 
     public var sessionOpening: String? {
@@ -155,7 +208,7 @@ public struct CaptureContext: Codable, Equatable, Hashable, Sendable {
     }
 
     public var isEmpty: Bool {
-        sessionTitle.isEmpty && sessionID == nil && lead == nil && prompt.isEmpty && recentTurns.isEmpty
+        sessionTitle.isEmpty && sessionID == nil && lead == nil && prompt.isEmpty && recentTurns.isEmpty && messageAnchor == nil
     }
 
     public func formattedCommentMarkdown() -> String {
@@ -318,6 +371,7 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let verbatimText: String
     public let createdAt: Date
     public var isOfflinePending: Bool
+    public let messageAnchor: MessageAnchor?
 
     public init(
         id: String,
@@ -332,7 +386,8 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         sourceURL: String? = nil,
         verbatimText: String,
         createdAt: Date,
-        isOfflinePending: Bool = false
+        isOfflinePending: Bool = false,
+        messageAnchor: MessageAnchor? = nil
     ) {
         self.id = id
         self.rawContent = rawContent
@@ -347,6 +402,7 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.verbatimText = verbatimText
         self.createdAt = createdAt
         self.isOfflinePending = isOfflinePending
+        self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     public var sourceLocator: SourceLocator? {

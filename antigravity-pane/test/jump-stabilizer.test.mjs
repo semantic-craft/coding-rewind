@@ -656,3 +656,293 @@ test('document_start defers boot until DOMContentLoaded and dispose cancels pend
   envB.doc.dispatchEvent({ type: 'DOMContentLoaded' });
   assert.equal(envB.doc.getElementById('coding-rewind-style'), null);
 });
+
+test('deep sibling React Fiber subtree BFS finds navigate from homepage /', async () => {
+  const { doc, sandbox, api } = createHarness({
+    pathname: '/',
+    withViewport: false,
+  });
+
+  try {
+    const navigated = [];
+    const deepRouterProvider = {
+      memoizedProps: {
+        value: {
+          navigate(to) {
+            navigated.push(to);
+            sandbox.location.pathname = to;
+          },
+        },
+      },
+      child: null,
+      sibling: null,
+    };
+    const routerBranchFiber = {
+      memoizedProps: {},
+      child: deepRouterProvider,
+      sibling: null,
+    };
+    const topFiber = {
+      memoizedProps: {},
+      return: null,
+      child: null,
+      sibling: null,
+    };
+    const mainFiber = {
+      memoizedProps: {},
+      return: topFiber,
+      child: null,
+      sibling: routerBranchFiber,
+    };
+    topFiber.child = mainFiber;
+
+    const main = doc.createElement('main');
+    main['__reactFiber$deep'] = mainFiber;
+    doc.body.appendChild(main);
+
+    const res = await api.jumpToSnippet({
+      sessionId: 'conv-deep-bfs',
+      stepIndex: 5,
+      fingerprint: 'Deep BFS target',
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.pending, true);
+    assert.equal(res.strategy, 'cross_conversation:router');
+    assert.deepEqual(navigated, ['/c/conv-deep-bfs']);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('pendingJump ignores unrelated inserted message stepIndex 1 and later hits target stepIndex 9', async () => {
+  const { doc, sandbox, api } = createHarness({
+    pathname: '/c/conv-origin',
+    withViewport: false,
+  });
+
+  try {
+    const main = doc.body.appendChild(doc.createElement('main'));
+    const navRes = await api.jumpToSnippet({
+      sessionId: 'conv-dest',
+      stepIndex: 9,
+      fingerprint: 'Final step nine architecture note',
+    });
+    assert.equal(navRes.ok, true);
+    assert.equal(navRes.pending, true);
+    assert.equal(sandbox.location.pathname, '/c/conv-dest');
+
+    const unrelated = doc.createElement('div');
+    unrelated.setAttribute('data-testid', 'agent-response');
+    unrelated.setAttribute('data-step-index', '1');
+    unrelated.textContent = 'Unrelated first message loaded before target';
+    main.appendChild(unrelated);
+
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(unrelated.scrolledIntoViewCount, 0);
+    assert.equal(unrelated.classList.contains('coding-rewind-highlight'), false);
+
+    const target = doc.createElement('div');
+    target.setAttribute('data-testid', 'agent-response');
+    target.setAttribute('data-step-index', '9');
+    target.textContent = 'Final step nine architecture note';
+    main.appendChild(target);
+
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(target.scrolledIntoViewCount, 1);
+    assert.equal(target.classList.contains('coding-rewind-highlight'), true);
+    assert.equal(unrelated.scrolledIntoViewCount, 0);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('multi-message shared-prefix disambiguation hits second assistant reply instead of first', async () => {
+  const { doc, viewport, api } = createHarness({ pathname: '/c/conv-prefix' });
+
+  try {
+    const sharedPrefix25 = 'Shared assistant prefix: ';
+    assert.equal(sharedPrefix25.length, 25);
+
+    const firstBody =
+      sharedPrefix25 +
+      'analysis of alpha storage engine locking semantics with write-ahead journal checkpoints and flush ordering.';
+    const secondBody =
+      sharedPrefix25 +
+      'migration guide for beta query planner indexes with deterministic pagination cursors and snapshot isolation.';
+
+    const firstEl = viewport.appendChild(doc.createElement('div'));
+    firstEl.setAttribute('data-testid', 'agent-response');
+    firstEl.textContent = firstBody;
+
+    const secondEl = viewport.appendChild(doc.createElement('div'));
+    secondEl.setAttribute('data-testid', 'agent-response');
+    secondEl.textContent = secondBody;
+
+    const match = api._helpers.locateMessageInDom({
+      role: 'assistant',
+      fingerprint: secondBody.slice(0, 120),
+      text: secondBody,
+    });
+    assert.ok(match);
+    assert.equal(match.el, secondEl);
+    assert.notEqual(match.el, firstEl);
+
+    const jumpRes = await api.jumpToSnippet({
+      sessionId: 'conv-prefix',
+      role: 'assistant',
+      fingerprint: secondBody.slice(0, 120),
+      text: secondBody,
+    });
+    assert.equal(jumpRes.ok, true);
+    assert.equal(jumpRes.jumped, true);
+    assert.equal(secondEl.classList.contains('coding-rewind-highlight'), true);
+    assert.equal(firstEl.classList.contains('coding-rewind-highlight'), false);
+
+    const longSharedPrefix = 'L'.repeat(140) + ' ';
+    const longFirst = viewport.appendChild(doc.createElement('div'));
+    longFirst.setAttribute('data-testid', 'agent-response');
+    longFirst.textContent = longSharedPrefix + 'ending alpha branch';
+
+    const longSecond = viewport.appendChild(doc.createElement('div'));
+    longSecond.setAttribute('data-testid', 'agent-response');
+    longSecond.textContent = longSharedPrefix + 'ending beta branch';
+
+    const longMatch = api._helpers.locateMessageInDom({
+      role: 'assistant',
+      fingerprint: (longSharedPrefix + 'ending beta branch').slice(0, 120),
+      text: longSharedPrefix + 'ending beta branch',
+    });
+    assert.ok(longMatch);
+    assert.equal(longMatch.el, longSecond);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('wheel and pointerdown user input events immediately release the 2.8s anti-drift scroll lock', async () => {
+  for (const eventType of ['wheel', 'pointerdown']) {
+    const { doc, viewport, api } = createHarness({ pathname: '/c/conv-lock' });
+    try {
+      const msgEl = viewport.appendChild(doc.createElement('div'));
+      msgEl.setAttribute('data-testid', 'agent-response');
+      msgEl.setAttribute('data-step-index', '33');
+      msgEl.textContent = 'Scroll lock target message';
+      msgEl._yInContent = 1100;
+      msgEl.getBoundingClientRect = () => ({
+        top: msgEl._yInContent - viewport.scrollTop,
+        left: 0,
+        width: 600,
+        height: 120,
+        bottom: msgEl._yInContent - viewport.scrollTop + 120,
+        right: 600,
+      });
+
+      const res = await api.jumpToSnippet({
+        sessionId: 'conv-lock',
+        stepIndex: 33,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.jumped, true);
+
+      msgEl._yInContent += 500;
+      await new Promise((r) => setTimeout(r, 110));
+      assert.ok(Math.abs(msgEl.getBoundingClientRect().top - 160) <= 16);
+
+      viewport.dispatchEvent({ type: eventType });
+      const lockedScrollTop = viewport.scrollTop;
+      msgEl._yInContent += 450;
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(viewport.scrollTop, lockedScrollTop, `${eventType} should release scroll lock immediately`);
+    } finally {
+      api.dispose();
+    }
+  }
+});
+
+test('DOM isolation ignores fake message nodes inside data-agy-powertools-root and data-agy-bm-root', async () => {
+  const { doc, viewport, api } = createHarness({ pathname: '/c/conv-iso' });
+
+  try {
+    const ptRoot = doc.body.appendChild(doc.createElement('div'));
+    ptRoot.setAttribute('data-agy-powertools-root', '1');
+    const ptFakeAgent = ptRoot.appendChild(doc.createElement('div'));
+    ptFakeAgent.setAttribute('data-testid', 'agent-response');
+    ptFakeAgent.setAttribute('data-step-index', '77');
+    ptFakeAgent.textContent = 'Fake powertools shadow response';
+
+    const bmRoot = doc.body.appendChild(doc.createElement('div'));
+    bmRoot.setAttribute('data-agy-bm-root', '1');
+    const bmFakeUser = bmRoot.appendChild(doc.createElement('div'));
+    bmFakeUser.setAttribute('data-testid', 'user-input-step');
+    bmFakeUser.setAttribute('data-step-index', '88');
+    bmFakeUser.textContent = 'Fake bookmark drawer user message';
+
+    assert.equal(
+      api._helpers.locateMessageInDom({ stepIndex: 77, fingerprint: 'Fake powertools shadow response' }),
+      null
+    );
+    assert.equal(
+      api._helpers.locateMessageInDom({ stepIndex: 88, fingerprint: 'Fake bookmark drawer user message' }),
+      null
+    );
+
+    const missRes = await api.jumpToSnippet({
+      sessionId: 'conv-iso',
+      stepIndex: 77,
+      fingerprint: 'Fake powertools shadow response',
+    });
+    assert.equal(missRes.ok, false);
+    assert.equal(missRes.reason, 'not_found');
+
+    const realAgent = viewport.appendChild(doc.createElement('div'));
+    realAgent.setAttribute('data-testid', 'agent-response');
+    realAgent.setAttribute('data-step-index', '77');
+    const realText = realAgent.appendChild(doc.createElement('p'));
+    realText.textContent = 'Real conversation response';
+    const nestedPt = realAgent.appendChild(doc.createElement('div'));
+    nestedPt.setAttribute('data-agy-powertools-root', '1');
+    nestedPt.textContent = 'Ignored overlay text';
+
+    const hit = api._helpers.locateMessageInDom({ stepIndex: 77 });
+    assert.ok(hit);
+    assert.equal(hit.el, realAgent);
+    assert.equal(api._helpers.extractMessageText(realAgent), 'Real conversation response');
+  } finally {
+    api.dispose();
+  }
+});
+
+test('getActiveConversation strips Antigravity title suffix and falls back to exact sidebar anchor text', () => {
+  const { doc, api } = createHarness({ pathname: '/c/conv-9', withViewport: false });
+
+  try {
+    doc.title = 'Memory Leak Investigation - Antigravity';
+    assert.deepEqual({ ...api.getActiveConversation() }, {
+      conversationId: 'conv-9',
+      conversationTitle: 'Memory Leak Investigation',
+    });
+
+    doc.title = 'Antigravity';
+    const wrongLink = doc.body.appendChild(doc.createElement('a'));
+    wrongLink.setAttribute('href', '/c/conv-99');
+    wrongLink.textContent = 'Wrong Prefix Conversation';
+
+    const exactLink = doc.body.appendChild(doc.createElement('a'));
+    exactLink.setAttribute('href', '/c/conv-9');
+    exactLink.textContent = '  Sidebar   Fallback   Title  ';
+
+    assert.deepEqual({ ...api.getActiveConversation() }, {
+      conversationId: 'conv-9',
+      conversationTitle: 'Sidebar Fallback Title',
+    });
+
+    exactLink.remove();
+    assert.deepEqual({ ...api.getActiveConversation() }, {
+      conversationId: 'conv-9',
+      conversationTitle: 'conv-9',
+    });
+  } finally {
+    api.dispose();
+  }
+});
