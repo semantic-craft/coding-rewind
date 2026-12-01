@@ -162,7 +162,7 @@ struct LibrarySplitRootView: View {
                         isLaunching: coordinator.isLaunchingConversation,
                         language: language,
                         onClear: { dispatchIntent(.clearChecked) },
-                        onBatchPlace: { if let firstID = checkedIDs.first { dispatchIntent(.openPlacePicker(clipID: firstID)) } },
+                        onBatchPlace: { dispatchIntent(.openPlacePicker(clipIDs: checkedIDs)) },
                         onLaunch: { onCommand(.launchConversation) }
                     )
                 }

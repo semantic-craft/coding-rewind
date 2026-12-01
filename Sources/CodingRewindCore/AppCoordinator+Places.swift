@@ -10,8 +10,22 @@ public enum HUDSection: Equatable, Hashable, Sendable {
 }
 
 public struct PlacePickerState: Equatable, Sendable {
-    public let targetID: String
+    public let targetIDs: [String]
     public var query: String
+
+    public var targetID: String {
+        targetIDs.first ?? ""
+    }
+
+    public init(targetIDs: [String], query: String) {
+        self.targetIDs = targetIDs
+        self.query = query
+    }
+
+    public init(targetID: String, query: String) {
+        self.targetIDs = [targetID]
+        self.query = query
+    }
 }
 
 extension AppCoordinator {
@@ -134,14 +148,28 @@ extension AppCoordinator {
     }
 
     @discardableResult
-    public func openPlacePicker(for targetID: String? = nil) -> Bool {
-        guard conversationDraft == nil, let resolvedTargetID = targetID ?? placeTargetID else { return false }
+    public func openPlacePicker(for targetIDs: [String]) -> Bool {
+        guard conversationDraft == nil else { return false }
+        var seen: Set<String> = []
+        var resolved: [String] = []
+        for id in targetIDs where !id.isEmpty {
+            if seen.insert(id).inserted {
+                resolved.append(id)
+            }
+        }
+        guard !resolved.isEmpty else { return false }
         let cached = PlacesCache(fileURL: paths.placesCacheFileURL).load()
         if !cached.isEmpty {
             places = cached
         }
-        placePicker = PlacePickerState(targetID: resolvedTargetID, query: "")
+        placePicker = PlacePickerState(targetIDs: resolved, query: "")
         return true
+    }
+
+    @discardableResult
+    public func openPlacePicker(for targetID: String? = nil) -> Bool {
+        guard let resolvedTargetID = targetID ?? placeTargetID else { return false }
+        return openPlacePicker(for: [resolvedTargetID])
     }
 
     public func updatePlacePickerQuery(_ query: String) {
@@ -153,15 +181,30 @@ extension AppCoordinator {
     }
 
     public var placePickerMatches: [PlaceRecord] {
-        guard let placePicker else { return [] }
-        let assigned = Set(currentPlaces(of: placePicker.targetID))
-        return PlaceRecord.fuzzyMatches(placePicker.query, in: activePlaces.filter { !assigned.contains($0.ref) })
+        guard let placePicker, let firstID = placePicker.targetIDs.first else { return [] }
+        var assignedToAll = Set(currentPlaces(of: firstID))
+        for targetID in placePicker.targetIDs.dropFirst() {
+            assignedToAll.formIntersection(currentPlaces(of: targetID))
+            if assignedToAll.isEmpty {
+                break
+            }
+        }
+        return PlaceRecord.fuzzyMatches(placePicker.query, in: activePlaces.filter { !assignedToAll.contains($0.ref) })
     }
 
     public func commitPlacePicker(_ choice: PlaceRecord? = nil) async {
         guard let picker = placePicker, let place = choice ?? placePickerMatches.first else { return }
         placePicker = nil
-        await addPlace(place.ref, to: picker.targetID)
+        if picker.targetIDs.contains(where: { isCardLocked($0) || isCardLocked(canonicalSnippetID(for: $0)) }) {
+            setBanner(.cardsLockedByActiveConversation, isError: true)
+            return
+        }
+        for id in picker.targetIDs {
+            if currentPlaces(of: id).contains(place.ref) {
+                continue
+            }
+            await addPlace(place.ref, to: id)
+        }
     }
 
     public func addPlace(_ ref: PlaceRef, to snippetID: String) async {
@@ -186,9 +229,10 @@ extension AppCoordinator {
     }
 
     func currentPlaces(of snippetID: String) -> [PlaceRef] {
-        cards.first { $0.id == snippetID }?.places
-            ?? (libraryRecords ?? []).first { $0.id == snippetID }?.places
-            ?? placeRecords.first { $0.id == snippetID }?.places
+        let canonicalID = canonicalSnippetID(for: snippetID)
+        return cards.first { $0.id == snippetID || $0.id == canonicalID }?.places
+            ?? (libraryRecords ?? []).first { $0.id == snippetID || $0.id == canonicalID }?.places
+            ?? placeRecords.first { $0.id == snippetID || $0.id == canonicalID }?.places
             ?? []
     }
 
