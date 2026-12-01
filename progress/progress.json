@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "0071456334127537cbfabc17479c61a92995a356",
+    "main": "80b314e4bd8f9cd12aa24c80cd840588e2881353",
     "open_pulls": [],
     "pulls": [
       {
@@ -515,6 +515,14 @@
         "merged": true,
         "number": 65,
         "state": "closed"
+      },
+      {
+        "base": "2c0c6acb54611c9661063d5248d1b75f2105efab",
+        "head": "946a602f2259149a2d5eb983ee34d391b1f6a060",
+        "merge_commit": "80b314e4bd8f9cd12aa24c80cd840588e2881353",
+        "merged": true,
+        "number": 66,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -594,7 +602,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-01T13:07:53.686340Z",
+  "observed_at": "2026-12-01T14:57:58.588596Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -662,7 +670,7 @@
             }
           ],
           "id": "antigravity-pane-p0-anchor-runtime-and-e2e",
-          "next": "安装新版应用完成桌面实机点检，并在独立会话推进 Wave 2（P1）与 Wave 3（P2）。",
+          "next": "无（实机点检统一归口 antigravity-pane-live-acceptance）。",
           "status": "done",
           "summary": "从 Antigravity 官方 transcript.jsonl 提取 step_index、turnIndex 与 role，以不可见 HTML 注释落入 > **Source:** 行尾并同步写入上下文评论头，完整透传至 AppCoordinator、AntigravityActionRequest 与 antigravity-pane（激活虚拟列表历史加载与本会话按对话位置排序）；补齐 Node >= 22.13 与 agy-node 回退、realpath 嵌套防护与回滚清理、安全卸载与设置页 CDP 诊断，以及 29 项 Node 测试（含真实 RFC 6455 E2E）与全仓 9 道门禁及 GitHub Actions 双端 CI 通过。",
           "title": "Wave 1（P0）：贯通步号锚点、agy-node 回退、卸载诊断与 8 项边界及全栈 E2E"
@@ -670,9 +678,9 @@
         {
           "evidence": [],
           "id": "antigravity-pane-live-acceptance",
-          "next": "用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。",
+          "next": "用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏读写、5 色视觉标签、默认关闭及手动开启后的画布消息旁收藏按钮、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。",
           "status": "unverified",
-          "summary": "Wave 1 P0（9047d2a）与 Wave 2 P1（0071456）代码、310 项 Swift 单测、35 项 antigravity-pane 测试（含真实 RFC 6455 E2E）与全仓打包门禁已通过并合入 main，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 读写工作台、无端口降级、--remote-debugging-port=0 下的虚拟列表滚屏高亮与插入输入框，以及 HUD / 资料库内联元数据编辑。",
+          "summary": "Wave 1 P0（9047d2a）、Wave 2 P1（0071456）与 Wave 3 P2（80b314e）代码、312 项 Swift 单测、22 项 Enricher 单测、41 项 antigravity-pane 测试（含真实 RFC 6455 E2E 与画布收藏/5 色标签闭环）与全仓打包门禁已全部通过并合入 main，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 读写工作台、可选画布收藏按钮与已收藏徽章、5 色标签渲染、无端口降级、--remote-debugging-port=0 下的虚拟列表滚屏高亮与插入输入框，以及 HUD / 资料库内联编辑。",
           "title": "Antigravity 桌面右侧栏与 CDP 真跳转实机点检"
         },
         {
@@ -689,17 +697,28 @@
             }
           ],
           "id": "antigravity-pane-p1-workspace-and-gui-edit",
-          "next": "安装新版应用完成桌面实机点检，并在新会话推进 Wave 3（P2）。",
+          "next": "无（实机点检统一归口 antigravity-pane-live-acceptance）。",
           "status": "done",
           "summary": "将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写工作台（查看与追加笔记、保护位置标签的内联元数据编辑、Places/来源/状态筛选与快速落位、归档与内联确认删除、懒加载完整上下文抽屉、Tab 实时计数角标、故障关闭只读模式 403 拦截、批量 Markdown/JSON 导出与去重合并导入），并在原生 macOS HUD 与三栏资料库接入共享 SnippetMetadataEditorView（复用序列化补丁队列与非激活面板强调按钮样式）。全仓 ./scripts/check（310 项 Swift 测试、35 项 antigravity-pane 测试全过）与 GitHub Actions 双端 CI 通过。",
           "title": "Wave 2（P1）：右侧栏可读写工作台与 macOS HUD/资料库内联编辑"
         },
         {
-          "evidence": [],
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Wave 3 P2 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux（45s）/ macOS（12m5s）双端 CI 后 squash 合入 main",
+              "ref": 66
+            },
+            {
+              "kind": "commit",
+              "note": "PR #66 合并提交（30 files changed，312 项 Swift 测试、22 项 Enricher 测试、41 项 antigravity-pane 测试全过）",
+              "ref": "80b314e"
+            }
+          ],
           "id": "antigravity-pane-p2-canvas-buttons-and-colors",
-          "next": "新开会话基于 main（0071456）推进 Wave 3（P2）。",
-          "status": "planned",
-          "summary": "在 Wave 2 合并后于独立会话实现默认关闭的 Antigravity 画布内消息旁一键收藏与已收藏徽章（经 CDP Runtime.bindingCalled 调用 coding-rewind create，坚守 Memos 单一事实源），以及兼容首行标签契约的 5 色视觉标签（#color/<amber|blue|green|purple|rose>）。",
+          "next": "用 ./scripts/build-app-bundle.sh /Applications 升级本机包后完成桌面实机点检（归口 antigravity-pane-live-acceptance）。",
+          "status": "done",
+          "summary": "在 Swift Core、CLI（新增 --color、--clear-color、--step-index、--turn-index、--role）、macOS HUD 与资料库、Enricher 回归及 antigravity-pane 全面贯通 5 色视觉标签（#color/<amber|blue|green|purple|rose>），并实现默认关闭（canvasButtonsEnabled=false，落盘私有 0600 antigravity-pane-settings.json）的 Antigravity 画布内消息旁一键收藏按钮、已收藏彩色徽章、轻量改色/移除弹层与 cdp-host.broadcast 全窗口实时同步（经 CDP Runtime.bindingCalled 调用 coding-rewind create/update/delete，不引入本地双轨库，严格尊重 read_only）。全仓 ./scripts/check（312 项 Swift 测试、22 项 Enricher 测试、41 项 antigravity-pane 测试全过）与 GitHub Actions 双端 CI 通过。",
           "title": "Wave 3（P2）：可选画布消息旁一键收藏按钮与 5 色视觉标签"
         }
       ],
@@ -3835,7 +3854,8 @@
       62,
       63,
       64,
-      65
+      65,
+      66
     ]
   }
 }
