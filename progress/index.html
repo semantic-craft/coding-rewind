@@ -3,8 +3,8 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-11-30T18:33:02.609034Z</p>
-<p>Main: <code>main: 4b47cd179ba775a3774f10bdbe893ab6e2270d27</code></p>
+<p>Observed: 2026-12-01T07:28:51.063677Z</p>
+<p>Main: <code>main: 52824ef80ce8f73f51d14319c6e93999937cc692</code></p>
 <section id="agy-bookmarks-benchmark"><h2>Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）</h2>
 <article id="agy-bookmarks-architecture-benchmark"><h3>完成 LNPANDY/agy-bookmarks 源码级比对与架构取舍</h3><span class="badge">done</span><p>逐项拆解 LNPANDY/agy-bookmarks（MIT v0.1.0）的 Aux Pane 入口、CDP 注入边界、步号与 2.8s 抗漂移锁及 Lexical 粘贴机制，确立保留 Memos 单一事实源与零凭据隔离、分层吸收 P0 Aux Pane 与 P1 可选 CDP 桥的架构方案。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/docs/sources.md">file docs/sources.md: 登记 LNPANDY/agy-bookmarks（MIT v0.1.0）许可与适配/排除边界</a></li>
@@ -26,14 +26,16 @@
 </ul><p>Next: 无</p></article>
 </section>
 <section id="menu-bar-text-tray"><h2>菜单栏文本托盘</h2>
-<article id="menu-bar-text-tray-implementation"><h3>浅色托盘与双向文本拖放</h3><span class="badge">done</span><p>点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。</p><ul>
-<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/StatusTextTray.swift">file Sources/CodingRewindApp/StatusTextTray.swift: 原生 AppKit 拖放与浅色托盘</a></li>
+<article id="menu-bar-text-tray-implementation"><h3>浅色托盘与双向文本拖放</h3><span class="badge">done</span><p>点击菜单栏图标在图标正下方居中展开带指针箭头的自适应高度托盘，按 4 pt 网格统一排版并同步图标展开态、Escape 关闭、保存/重试期防误关与键盘焦点；拖入文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/StatusTextTray.swift">file Sources/CodingRewindApp/StatusTextTray.swift: 原生 AppKit 拖放、气泡箭头与自适应高度浅色托盘</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindApp/StatusTrayBehavior.swift">file Sources/CodingRewindApp/StatusTrayBehavior.swift: 居中定位、屏幕边与刘海夹紧、多屏锚点解析与 dismissible 层策略</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/52824ef">commit 52824ef: 修复菜单栏托盘居中对齐与 ui-sdk 弹窗行为模型并通过 11 项行为测试与全仓门禁</a></li>
 </ul><p>Next: 无</p></article>
-<article id="menu-bar-text-tray-native-verification"><h3>隔离应用原生往返验收</h3><span class="badge">done</span><p>在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致。</p><ul>
-<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/StatusTextTrayTests.swift">file Tests/CodingRewindAppTests/StatusTextTrayTests.swift: 拖放载荷保真与非文本拖放回归</a></li>
+<article id="menu-bar-text-tray-native-verification"><h3>隔离应用原生往返验收</h3><span class="badge">done</span><p>在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致；已补齐居中定位、边缘箭头追踪、多屏菜单栏底边锚定、非指针触发稳态及 Escape 关闭行为回归。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindAppTests/StatusTextTrayTests.swift">file Tests/CodingRewindAppTests/StatusTextTrayTests.swift: 拖放保真、居中与边界夹紧、多屏/刘海定位、防误关策略与实窗缩放 11 项回归</a></li>
 </ul><p>Next: 无</p></article>
-<article id="menu-bar-text-tray-local-install"><h3>本机试用版安装</h3><span class="badge">done</span><p>Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。</p><ul>
-<li>note 2026-11-23 本机安装: /Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。</li>
+<article id="menu-bar-text-tray-local-install"><h3>本机试用版安装</h3><span class="badge">done</span><p>Developer ID 签名的最新本机应用已安装并重启。实机核对菜单栏托盘居中对齐、指针箭头、自适应高度、无障碍树与 Escape 关闭均通过。</p><ul>
+<li>note 2026-12-01 本机安装实测: /Applications/CodingRewind.app 签名校验通过，实测状态栏图标 midX=1763.0 pt 与托盘 midX=1763.0 pt（0.0 pt 误差，472 × 277 pt），箭头指向图标中心，AXExpanded=1，按 Escape 立即关闭并复位。</li>
 </ul><p>Next: 验收两个聊天输入框的纯文本接收。</p></article>
 <article id="menu-bar-text-tray-chat-receivers"><h3>微信与 ChatGPT 输入框实测</h3><span class="badge">unverified</span><p>原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。</p><ul>
 </ul><p>Next: 先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。</p></article>

@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "4b47cd179ba775a3774f10bdbe893ab6e2270d27",
+    "main": "52824ef80ce8f73f51d14319c6e93999937cc692",
     "open_pulls": [],
     "pulls": [
       {
@@ -578,7 +578,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-11-30T18:33:02.609034Z",
+  "observed_at": "2026-12-01T07:28:51.063677Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -689,42 +689,52 @@
           "evidence": [
             {
               "kind": "file",
-              "note": "原生 AppKit 拖放与浅色托盘",
+              "note": "原生 AppKit 拖放、气泡箭头与自适应高度浅色托盘",
               "ref": "Sources/CodingRewindApp/StatusTextTray.swift"
+            },
+            {
+              "kind": "file",
+              "note": "居中定位、屏幕边与刘海夹紧、多屏锚点解析与 dismissible 层策略",
+              "ref": "Sources/CodingRewindApp/StatusTrayBehavior.swift"
+            },
+            {
+              "kind": "commit",
+              "note": "修复菜单栏托盘居中对齐与 ui-sdk 弹窗行为模型并通过 11 项行为测试与全仓门禁",
+              "ref": "52824ef"
             }
           ],
           "id": "menu-bar-text-tray-implementation",
           "next": "无",
           "status": "done",
-          "summary": "点击菜单栏图标展开托盘。拖入选中文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。",
+          "summary": "点击菜单栏图标在图标正下方居中展开带指针箭头的自适应高度托盘，按 4 pt 网格统一排版并同步图标展开态、Escape 关闭、保存/重试期防误关与键盘焦点；拖入文本沿用快速暂存与离线队列，拖出最近卡片交付纯文本原文。",
           "title": "浅色托盘与双向文本拖放"
         },
         {
           "evidence": [
             {
               "kind": "file",
-              "note": "拖放载荷保真与非文本拖放回归",
+              "note": "拖放保真、居中与边界夹紧、多屏/刘海定位、防误关策略与实窗缩放 11 项回归",
               "ref": "Tests/CodingRewindAppTests/StatusTextTrayTests.swift"
             }
           ],
           "id": "menu-bar-text-tray-native-verification",
           "next": "无",
           "status": "done",
-          "summary": "在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致。",
+          "summary": "在 macOS 27.2.1 从 AppKit 选区拖入托盘，读回隔离 Memos 原文，再拖回独立进程输入框。中文、Tab、行尾空格和末尾换行一致；已补齐居中定位、边缘箭头追踪、多屏菜单栏底边锚定、非指针触发稳态及 Escape 关闭行为回归。",
           "title": "隔离应用原生往返验收"
         },
         {
           "evidence": [
             {
               "kind": "note",
-              "note": "/Applications/CodingRewind.app 签名校验通过，点击菜单栏图标出现 490 × 258 pt 原生面板。",
-              "ref": "2026-11-23 本机安装"
+              "note": "/Applications/CodingRewind.app 签名校验通过，实测状态栏图标 midX=1763.0 pt 与托盘 midX=1763.0 pt（0.0 pt 误差，472 × 277 pt），箭头指向图标中心，AXExpanded=1，按 Escape 立即关闭并复位。",
+              "ref": "2026-12-01 本机安装实测"
             }
           ],
           "id": "menu-bar-text-tray-local-install",
           "next": "验收两个聊天输入框的纯文本接收。",
           "status": "done",
-          "summary": "Developer ID 签名的本机试用版已安装并重启。通过菜单栏图标实测托盘展开。",
+          "summary": "Developer ID 签名的最新本机应用已安装并重启。实机核对菜单栏托盘居中对齐、指针箭头、自适应高度、无障碍树与 Escape 关闭均通过。",
           "title": "本机试用版安装"
         },
         {
