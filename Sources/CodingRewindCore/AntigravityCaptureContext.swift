@@ -5,6 +5,31 @@ import Foundation
 public struct AntigravityConversationID: Equatable, Sendable {
     fileprivate let uuid: UUID
 
+    package init?(conversationID rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("/"),
+              let uuid = UUID(uuidString: trimmed) else {
+            return nil
+        }
+        self.uuid = uuid
+    }
+
+    package init?(sourceURL: String) {
+        let trimmed = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "conversation://"
+        guard trimmed.count > prefix.count,
+              trimmed.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame else {
+            return nil
+        }
+        let remainder = String(trimmed.dropFirst(prefix.count))
+        guard remainder.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !remainder.contains("/") else {
+            return nil
+        }
+        self.init(conversationID: remainder)
+    }
+
     package init?(webAreaURL: URL) {
         guard let components = URLComponents(url: webAreaURL, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased(),
@@ -38,7 +63,9 @@ public struct AntigravityCaptureContext: Sendable {
     package func resolve(
         conversationID: AntigravityConversationID,
         selectedText: String,
-        sessionTitle: String
+        sessionTitle: String,
+        preferredStepIndex: Int? = nil,
+        preferredRole: ConversationContextSlicer.Role? = nil
     ) async -> CaptureContext? {
         let rawSessionID = conversationID.rawValue
         let transcript = brainDirectory
@@ -46,6 +73,20 @@ public struct AntigravityCaptureContext: Sendable {
             .appendingPathComponent(".system_generated/logs/transcript.jsonl", isDirectory: false)
         let task = Task.detached {
             guard let messages = try? Self.readMessages(from: transcript) else { return nil as CaptureContext? }
+            if let preferredStepIndex, preferredStepIndex >= 0,
+               let matchedIndex = messages.firstIndex(where: { message in
+                   message.stepIndex == preferredStepIndex
+                       && (preferredRole == nil || message.role == preferredRole)
+               }),
+               let anchored = ConversationContextSlicer.slice(
+                   selectedText: selectedText,
+                   messages: messages,
+                   anchor: .explicitIndex(matchedIndex),
+                   sessionTitle: sessionTitle,
+                   sessionID: rawSessionID
+               ) {
+                return anchored
+            }
             return ConversationContextSlicer.slice(
                 selectedText: selectedText,
                 messages: messages,
