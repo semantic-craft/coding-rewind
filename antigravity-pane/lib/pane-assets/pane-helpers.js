@@ -509,7 +509,8 @@
     var hasWorkspaceSync = false;
     if (win && typeof win === 'object') {
       try {
-        var sc = win.sidecar;
+        var isStandaloneTopWindow = Boolean(win.parent && win.parent === win);
+        var sc = isStandaloneTopWindow ? null : win.sidecar;
         if (sc && typeof sc === 'object') {
           var ui = sc.ui && typeof sc.ui === 'object' ? sc.ui : null;
           hasToggleConversation = Boolean(ui && typeof ui.toggleConversation === 'function');

@@ -1594,6 +1594,7 @@
   }
 
   function connectWorkspaceSync() {
+    if (!getSidecarCaps().hasWorkspaceSync) return;
     var sc = window.sidecar;
     if (!sc || typeof sc !== 'object') return;
     var applyUris = function (uris) {

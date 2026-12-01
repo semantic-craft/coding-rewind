@@ -483,6 +483,41 @@ test('pane-helpers detectSidecarCapabilities accurately reports official window.
       hasOfficialUi: true,
     }
   );
+
+  const standaloneTopWindow = {
+    sidecar: {
+      onWorkspaceChange() {},
+      getWorkspaceUris() {},
+      ui: {
+        toggleConversation() {},
+        addArtifactComment() {},
+      },
+    },
+  };
+  standaloneTopWindow.parent = standaloneTopWindow;
+  assert.deepEqual(helpers.detectSidecarCapabilities(standaloneTopWindow), {
+    hasToggleConversation: false,
+    hasAddArtifactComment: false,
+    hasWorkspaceSync: false,
+    hasOfficialUi: false,
+  });
+
+  const embeddedIframeWindow = {
+    parent: {},
+    sidecar: {
+      onWorkspaceChange() {},
+      ui: {
+        toggleConversation() {},
+        addArtifactComment() {},
+      },
+    },
+  };
+  assert.deepEqual(helpers.detectSidecarCapabilities(embeddedIframeWindow), {
+    hasToggleConversation: true,
+    hasAddArtifactComment: true,
+    hasWorkspaceSync: true,
+    hasOfficialUi: true,
+  });
 });
 
 test('pane-helpers extractSessionIdFromSnippet extracts conversation URL or context sessionID and ignores https URLs', () => {
