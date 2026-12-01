@@ -20,6 +20,7 @@ COPY_ITEMS = (
     "deploy",
     "extensions",
     "dsh-plugin",
+    "antigravity-pane",
     "scripts",
     "contracts",
     ".comment-ratchet.json",
@@ -262,6 +263,115 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("FAIL: Sources/CodingRewindCore/Places.swift:", proc.stderr)
             self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
+            self.assertIn("contracts/wire-contract.json", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_i_rejects_ordinary_comment_in_antigravity_pane(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "antigravity-pane/lib/paths.mjs"
+            target.write_text(
+                target.read_text(encoding="utf-8") + "\n// leaked antigravity pane comment\n",
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: antigravity-pane/lib/paths.mjs:", proc.stderr)
+            self.assertIn("ordinary comment is forbidden", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_j_rejects_dom_collection_array_methods_in_antigravity_pane(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "antigravity-pane/lib/inject/core.js"
+            target.write_text(
+                target.read_text(encoding="utf-8")
+                + "\nfunction badPaneDom(node) {\n  return node.childNodes.some(function (x) { return Boolean(x); });\n}\n",
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: antigravity-pane/lib/inject/core.js:", proc.stderr)
+            self.assertIn(".childNodes.some(", proc.stderr)
+            self.assertIn("Array.from(...)", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_k_rejects_unsafe_html_sink_in_antigravity_pane(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "antigravity-pane/lib/pane-assets/pane-client.js"
+            target.write_text(
+                target.read_text(encoding="utf-8")
+                + "\nfunction badSink(el) {\n"
+                + "  el.innerHTML = 'x';\n"
+                + "  el.outerHTML = 'y';\n"
+                + "  el.insertAdjacentHTML('beforeend', 'z');\n"
+                + "  document.write('w');\n"
+                + "}\n",
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: antigravity-pane/lib/pane-assets/pane-client.js:", proc.stderr)
+            self.assertIn(".innerHTML =", proc.stderr)
+            self.assertIn(".outerHTML =", proc.stderr)
+            self.assertIn(".insertAdjacentHTML(", proc.stderr)
+            self.assertIn("document.write(", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_l_rejects_credential_token_in_antigravity_pane(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "antigravity-pane/lib/cli-bridge.mjs"
+            target.write_text(
+                target.read_text(encoding="utf-8") + "\nexport const leakedToken = process.env.CODING_REWIND_MEMOS_TOKEN;\n",
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: antigravity-pane/lib/cli-bridge.mjs:", proc.stderr)
+            self.assertIn("CODING_REWIND_MEMOS_TOKEN", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_m_rejects_oversized_file_in_antigravity_pane_lib(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "antigravity-pane/lib/oversized.mjs"
+            target.write_text("export const x = 1;\n" * 2005, encoding="utf-8")
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: antigravity-pane/lib/oversized.mjs:", proc.stderr)
+            self.assertIn("2000", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_n_rejects_color_and_anchor_wire_contract_drift(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            contract_path = root / "contracts/wire-contract.json"
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+            contract["colors"] = ["amber", "blue", "green", "purple", "rose", "cyan"]
+            contract["anchorCommentPrefix"] = "<!-- rewind-anchor-v2:"
+            contract_path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+
+            enricher_path = root / "deploy/vps/enricher/enricher.py"
+            enricher_path.write_text(
+                enricher_path.read_text(encoding="utf-8").replace("Step Index:[^\\n]*|", "", 1),
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: Sources/CodingRewindCore/DomainModels.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindCore/MemosWireFormat.swift:", proc.stderr)
+            self.assertIn("FAIL: antigravity-pane/lib/cli-bridge.mjs:", proc.stderr)
+            self.assertIn("FAIL: antigravity-pane/lib/pane-assets/pane-helpers.js:", proc.stderr)
+            self.assertIn("FAIL: antigravity-pane/lib/inject/core.js:", proc.stderr)
+            self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
             self.assertIn("contracts/wire-contract.json", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 

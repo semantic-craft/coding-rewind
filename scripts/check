@@ -241,7 +241,10 @@ else
 fi
 
 if [[ -d "${REPO_ROOT}/antigravity-pane/test" ]] && compgen -G "${REPO_ROOT}/antigravity-pane/test/*.test.mjs" > /dev/null; then
-  echo "==> Antigravity pane unit tests"
+  echo "==> Antigravity pane syntax & unit tests"
+  while IFS= read -r -d '' js_file; do
+    node --check "${js_file}"
+  done < <(find "${REPO_ROOT}/antigravity-pane" -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
   node --test antigravity-pane/test/*.test.mjs
 else
   echo "==> Antigravity pane unit tests (skipped: not present in this checkout)"
@@ -249,7 +252,13 @@ fi
 
 if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
   echo "==> [7/9] Real SQLite Memos E2E suite"
-  python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
+  if [[ -f "${REPO_ROOT}/Package.swift" ]]; then
+    swift build --product coding-rewind
+    E2E_CLI_BIN="$(swift build --show-bin-path)/coding-rewind"
+    CODING_REWIND_E2E_CLI_BIN="${E2E_CLI_BIN}" python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
+  else
+    python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
+  fi
 else
   echo "==> [7/9] Real SQLite Memos E2E suite (skipped: not present in this checkout)"
 fi

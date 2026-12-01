@@ -15,7 +15,7 @@ import tokenize
 
 sys.dont_write_bytecode = True
 
-SCAN_ROOTS = ("Sources", "Tests", "deploy", "extensions", "dsh-plugin", "scripts", "verification")
+SCAN_ROOTS = ("Sources", "Tests", "deploy", "extensions", "dsh-plugin", "antigravity-pane", "scripts", "verification")
 SKIP_DIRS = frozenset({
     ".git",
     ".build",
@@ -120,6 +120,16 @@ DOM_COLLECTION_ARRAY_METHOD_RE = re.compile(
     r"(?:\.childNodes|\.children|\bgetClientRects\s*\(\s*\))\s*\??\.\s*(?:some|map|filter|forEach|reduce|find)\s*\("
 )
 MENU_BAR_EXTRA_RE = re.compile(r"\bMenuBarExtra\b")
+UNSAFE_HTML_SINK_RE = re.compile(
+    r"(?:\.\s*(?:innerHTML|outerHTML)\s*=(?!=)|\.\s*insertAdjacentHTML\s*\(|\bdocument\s*\.\s*write\s*\()"
+)
+FORBIDDEN_PANE_CREDENTIAL_TOKENS = (
+    "DeveloperCredentials",
+    "CODING_REWIND_MEMOS_TOKEN",
+    "find-generic-password",
+    "com.codingrewind.memos",
+)
+PANE_LIB_MAX_LINES = 2000
 
 
 @dataclass(frozen=True)
@@ -972,13 +982,22 @@ def check_no_direct_nsworkspace_open(root: Path) -> list[str]:
     return errors
 
 
+def _is_js_test_path(rel: Path) -> bool:
+    name = rel.name
+    return (
+        "test" in rel.parts
+        or "tests" in rel.parts
+        or name.startswith("test_")
+        or ".test." in name
+    )
+
+
 def check_no_dom_collection_array_methods(root: Path) -> list[str]:
     errors: list[str] = []
-    for rel in walk_tree_files(root, ("extensions",)):
+    for rel in walk_tree_files(root, ("extensions", "antigravity-pane")):
         if rel.suffix not in (".js", ".mjs"):
             continue
-        name = rel.name
-        if name.startswith("test_") or ".test." in name:
+        if _is_js_test_path(rel):
             continue
         text = read_utf8(root / rel)
         if text is None:
@@ -994,6 +1013,58 @@ def check_no_dom_collection_array_methods(root: Path) -> list[str]:
                     "wrap the collection with Array.from(...) before calling Array methods",
                 )
             )
+    return errors
+
+
+def check_antigravity_pane_boundaries(root: Path) -> list[str]:
+    errors: list[str] = []
+    for rel in walk_tree_files(root, ("antigravity-pane",)):
+        if rel.suffix not in (".js", ".mjs", ".css"):
+            continue
+        if _is_js_test_path(rel):
+            continue
+        text = read_utf8(root / rel)
+        if text is None:
+            continue
+        rel_posix = rel.as_posix()
+        lines = text.splitlines()
+
+        if rel.suffix in (".js", ".mjs"):
+            _, masked = scan_js(text)
+            idx = LineIndex(masked)
+            for m in UNSAFE_HTML_SINK_RE.finditer(masked):
+                errors.append(
+                    fmt_fail(
+                        rel_posix,
+                        idx.line_of(m.start()),
+                        f"unsafe HTML sink is forbidden in antigravity-pane ({m.group(0).strip()})",
+                        "build DOM elements with document.createElement and textContent instead of raw HTML sinks",
+                    )
+                )
+
+        for lineno, line in enumerate(lines, start=1):
+            for token in FORBIDDEN_PANE_CREDENTIAL_TOKENS:
+                if token in line:
+                    errors.append(
+                        fmt_fail(
+                            rel_posix,
+                            lineno,
+                            f"forbidden credential/keychain access token '{token}' in antigravity-pane",
+                            "route all Memos reads and writes through the coding-rewind CLI without touching credentials or Keychain",
+                        )
+                    )
+
+        if len(rel.parts) >= 2 and rel.parts[0] == "antigravity-pane" and rel.parts[1] == "lib":
+            if len(lines) > PANE_LIB_MAX_LINES:
+                errors.append(
+                    fmt_fail(
+                        rel_posix,
+                        PANE_LIB_MAX_LINES + 1,
+                        f"antigravity-pane/lib file has {len(lines)} lines (max {PANE_LIB_MAX_LINES})",
+                        "split this module by domain responsibility so each file under antigravity-pane/lib/ stays at or below 2000 lines",
+                    )
+                )
+
     return errors
 
 
@@ -1168,6 +1239,13 @@ def _line_of_substr(text: str, needle: str) -> int:
     return text.count("\n", 0, pos) + 1
 
 
+def _extract_js_string_array(text: str, ident: str) -> list[str] | None:
+    m = re.search(rf"\b{re.escape(ident)}\s*=\s*(?:Object\.freeze\s*\(\s*)?\[([^\]]*)\]", text)
+    if m is None:
+        return None
+    return re.findall(r"""['"]([^'"]+)['"]""", m.group(1))
+
+
 def check_wire_contract_parity(root: Path) -> list[str]:
     errors: list[str] = []
     contract_rel = "contracts/wire-contract.json"
@@ -1205,6 +1283,9 @@ def check_wire_contract_parity(root: Path) -> list[str]:
         "statusTags",
         "hasContextTag",
         "placeKinds",
+        "colorTagPrefix",
+        "colors",
+        "anchorCommentPrefix",
     )
     for key in required_keys:
         if key not in contract:
@@ -1230,14 +1311,21 @@ def check_wire_contract_parity(root: Path) -> list[str]:
     status_tags: list[str] = contract["statusTags"]
     has_ctx_tag: str = contract["hasContextTag"]
     place_kinds: list[str] = contract["placeKinds"]
+    color_tag_prefix: str = contract["colorTagPrefix"]
+    colors: list[str] = contract["colors"]
+    anchor_comment_prefix: str = contract["anchorCommentPrefix"]
 
     tier_files = {
         "swift_client": "Sources/CodingRewindCore/MemosClient.swift",
+        "swift_domain": "Sources/CodingRewindCore/DomainModels.swift",
         "swift_wire": "Sources/CodingRewindCore/MemosWireFormat.swift",
         "swift_places": "Sources/CodingRewindCore/Places.swift",
         "swift_ctx": "Sources/CodingRewindCore/ContextCommentWireFormat.swift",
         "python": "deploy/vps/enricher/enricher.py",
         "js": "extensions/web-clipper/memos_payload.mjs",
+        "pane_cli_bridge": "antigravity-pane/lib/cli-bridge.mjs",
+        "pane_helpers": "antigravity-pane/lib/pane-assets/pane-helpers.js",
+        "pane_core": "antigravity-pane/lib/inject/core.js",
     }
     texts: dict[str, str] = {}
     for key, rel in tier_files.items():
@@ -1504,6 +1592,79 @@ def check_wire_contract_parity(root: Path) -> list[str]:
             )
         )
 
+    swift_color_enum_m = re.search(r"public enum SnippetColor\b[^{]*\{", texts["swift_domain"])
+    swift_color_body = ""
+    if swift_color_enum_m is not None:
+        extracted_color_enum = _extract_balanced_braces(texts["swift_domain"], swift_color_enum_m.end() - 1)
+        if extracted_color_enum is not None:
+            swift_color_body = extracted_color_enum[0]
+    swift_colors = re.findall(r"^\s*case\s+([a-z]+)\s*$", swift_color_body, flags=re.MULTILINE)
+    if swift_colors != colors:
+        errors.append(
+            fmt_fail(
+                tier_files["swift_domain"],
+                _line_of_substr(texts["swift_domain"], "enum SnippetColor"),
+                f"wire contract drift for colors (expected {colors}, found {swift_colors})",
+                f"update SnippetColor cases in {tier_files['swift_domain']} to match contracts/wire-contract.json",
+            )
+        )
+    if f'"{color_tag_prefix}"' not in texts["swift_domain"] and f'"{color_tag_prefix}"' not in texts["swift_wire"]:
+        errors.append(
+            fmt_fail(
+                tier_files["swift_domain"],
+                _line_of_substr(texts["swift_domain"], "enum SnippetColor"),
+                f"wire contract drift for colorTagPrefix (missing '{color_tag_prefix}')",
+                f"use '{color_tag_prefix}' in {tier_files['swift_domain']} per contracts/wire-contract.json",
+            )
+        )
+
+    swift_anchor_m = re.search(r'public static let anchorMarkerPrefix\s*=\s*"([^"]+)"', texts["swift_wire"])
+    if swift_anchor_m is None or swift_anchor_m.group(1) != anchor_comment_prefix:
+        found = swift_anchor_m.group(1) if swift_anchor_m else "missing"
+        line = _line_of_substr(texts["swift_wire"], "anchorMarkerPrefix")
+        errors.append(
+            fmt_fail(
+                tier_files["swift_wire"],
+                line,
+                f"wire contract drift for anchorCommentPrefix (expected '{anchor_comment_prefix}', found '{found}')",
+                f"update anchorMarkerPrefix in {tier_files['swift_wire']} to '{anchor_comment_prefix}' per contracts/wire-contract.json",
+            )
+        )
+
+    ctx_label_m = re.search(r"_CONTEXT_LABEL_RE\s*=\s*re\.compile\s*\(", texts["python"])
+    ctx_label_expr = ""
+    if ctx_label_m is not None:
+        extracted_ctx_re = _extract_balanced_parens(texts["python"], ctx_label_m.end() - 1)
+        if extracted_ctx_re is not None:
+            ctx_label_expr = extracted_ctx_re[0]
+    for anchor_label in ("Step Index:", "Turn Index:", "Message Role:"):
+        if anchor_label not in ctx_label_expr:
+            errors.append(
+                fmt_fail(
+                    tier_files["python"],
+                    _line_of_substr(texts["python"], "_CONTEXT_LABEL_RE"),
+                    f"enricher _CONTEXT_LABEL_RE does not skip '{anchor_label}' anchor header",
+                    f"include '{anchor_label}[^\\n]*' in _CONTEXT_LABEL_RE in {tier_files['python']}",
+                )
+            )
+
+    pane_color_checks = (
+        ("pane_cli_bridge", "VALID_COLORS"),
+        ("pane_helpers", "COLOR_ORDER"),
+        ("pane_core", "COLOR_ORDER"),
+    )
+    for tier_key, ident in pane_color_checks:
+        found_colors = _extract_js_string_array(texts[tier_key], ident)
+        if found_colors != colors:
+            errors.append(
+                fmt_fail(
+                    tier_files[tier_key],
+                    _line_of_substr(texts[tier_key], ident),
+                    f"wire contract drift for colors in {ident} (expected {colors}, found {found_colors})",
+                    f"update {ident} in {tier_files[tier_key]} to match contracts/wire-contract.json",
+                )
+            )
+
     return errors
 
 
@@ -1514,6 +1675,7 @@ def run_all_checks(root: Path) -> list[str]:
     violations.extend(check_forbidden_app_surface_tokens(root))
     violations.extend(check_no_direct_nsworkspace_open(root))
     violations.extend(check_no_dom_collection_array_methods(root))
+    violations.extend(check_antigravity_pane_boundaries(root))
     violations.extend(check_unbounded_places_queries(root))
     violations.extend(check_offline_outbox_flock_sidecar(root))
     violations.extend(check_wire_contract_parity(root))

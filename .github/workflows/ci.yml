@@ -44,6 +44,15 @@ jobs:
       - name: Run DSH plugin unit tests
         run: node --test dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs
 
+      - name: Run Antigravity pane syntax and unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' js_file; do
+            node --check "${js_file}"
+          done < <(find antigravity-pane -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
+          node --test antigravity-pane/test/*.test.mjs
+
       - name: Run local SQLite Memos E2E suite
         run: python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
 

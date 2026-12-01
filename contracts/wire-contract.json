@@ -25,5 +25,6 @@
     "green",
     "purple",
     "rose"
-  ]
+  ],
+  "anchorCommentPrefix": "<!-- rewind-anchor:"
 }
