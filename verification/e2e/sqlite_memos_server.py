@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -57,6 +59,17 @@ def _comment_row_to_dict(row: sqlite3.Row) -> dict:
     }
 
 
+def _attachment_row_to_dict(row: sqlite3.Row) -> dict:
+    return {
+        "name": f"attachments/{row['id']}",
+        "memo": f"memos/{row['memo_id']}",
+        "filename": row["filename"],
+        "type": row["mime_type"],
+        "size": str(row["size"]),
+        "createTime": row["create_time"],
+    }
+
+
 class SQLiteMemosStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
@@ -88,6 +101,17 @@ class SQLiteMemosStore:
                     update_time TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_comments_memo_id ON comments(memo_id, seq);
+                CREATE TABLE IF NOT EXISTS attachments (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE,
+                    memo_id TEXT NOT NULL REFERENCES memos(id) ON DELETE CASCADE,
+                    filename TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    content BLOB NOT NULL,
+                    size INTEGER NOT NULL,
+                    create_time TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_attachments_memo_id ON attachments(memo_id, seq);
                 """
             )
             self._conn.commit()
@@ -204,6 +228,59 @@ class SQLiteMemosStore:
             "nextPageToken": str(safe_offset + clamped_size) if has_more else "",
         }
 
+    def create_attachment(
+        self,
+        attachment_id: str | None,
+        memo_name: str,
+        filename: str,
+        mime_type: str,
+        raw_bytes: bytes,
+    ) -> tuple[int, dict]:
+        resolved_id = (attachment_id or "").strip() or f"att-{secrets.token_hex(8)}"
+        if not MEMO_ID_RE.fullmatch(resolved_id):
+            return 400, {"code": 3, "message": f"invalid attachmentId: {resolved_id}"}
+        memo_id = memo_name.strip()
+        if memo_id.startswith("memos/"):
+            memo_id = memo_id[len("memos/") :]
+        if not memo_id or "/" in memo_id:
+            return 400, {"code": 3, "message": f"invalid memo reference: {memo_name}"}
+        if not filename.strip():
+            return 400, {"code": 3, "message": "filename is required"}
+        resolved_type = mime_type.strip() or "application/octet-stream"
+        now_iso = _utc_now_iso()
+        with self._lock:
+            parent = self._conn.execute("SELECT id FROM memos WHERE id = ?", (memo_id,)).fetchone()
+            if parent is None:
+                return 404, {"code": 5, "message": f"memo not found: {memo_id}"}
+            try:
+                self._conn.execute(
+                    "INSERT INTO attachments (id, memo_id, filename, mime_type, content, size, create_time) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (resolved_id, memo_id, filename, resolved_type, sqlite3.Binary(raw_bytes), len(raw_bytes), now_iso),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                return 409, {"code": 6, "message": f"attachment already exists: {resolved_id}"}
+            row = self._conn.execute("SELECT * FROM attachments WHERE id = ?", (resolved_id,)).fetchone()
+            return 200, _attachment_row_to_dict(row)
+
+    def get_attachment_metadata(self, attachment_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, memo_id, filename, mime_type, size, create_time FROM attachments WHERE id = ?",
+                (attachment_id,),
+            ).fetchone()
+        return _attachment_row_to_dict(row) if row is not None else None
+
+    def get_attachment_file(self, attachment_id: str) -> tuple[str, bytes] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT mime_type, content FROM attachments WHERE id = ?",
+                (attachment_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return str(row["mime_type"]), bytes(row["content"])
+
 
 def _parse_pagination(query: dict[str, list[str]]) -> tuple[int, int] | None:
     raw_size = (query.get("pageSize") or ["50"])[0].strip()
@@ -233,6 +310,14 @@ def _make_handler(store: SQLiteMemosStore, token: str):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_bytes(self, status: int, content_type: str, raw: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+
         def _read_json_body(self) -> dict | None:
             raw_len = self.headers.get("Content-Length", "0").strip()
             try:
@@ -255,7 +340,7 @@ def _make_handler(store: SQLiteMemosStore, token: str):
             return normalized == LEGACY_API_PATH or normalized.startswith(f"{LEGACY_API_PATH}/")
 
         def _check_auth(self, path: str) -> bool:
-            if not path.startswith("/api/"):
+            if not (path.startswith("/api/") or path.startswith("/file/attachments/")):
                 return True
             if self.headers.get("Authorization") != expected_auth:
                 self._send_json(401, {"code": 16, "message": "unauthorized"})
@@ -300,6 +385,20 @@ def _make_handler(store: SQLiteMemosStore, token: str):
                 status, payload = store.list_comments(unquote(parts[2]), page_size=pag[0], offset=pag[1])
                 self._send_json(status, payload)
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "attachments"]:
+                meta = store.get_attachment_metadata(unquote(parts[2]))
+                if meta is None:
+                    self._send_json(404, {"code": 5, "message": "attachment not found"})
+                else:
+                    self._send_json(200, meta)
+                return
+            if len(parts) == 3 and parts[:2] == ["file", "attachments"]:
+                found = store.get_attachment_file(unquote(parts[2]))
+                if found is None:
+                    self._send_json(404, {"code": 5, "message": "attachment not found"})
+                else:
+                    self._send_bytes(200, found[0], found[1])
+                return
             self._send_json(404, {"code": 5, "message": "route not found"})
 
         def do_POST(self) -> None:
@@ -322,6 +421,29 @@ def _make_handler(store: SQLiteMemosStore, token: str):
                     content=content,
                     visibility=visibility,
                     create_time=str(create_time) if create_time else None,
+                )
+                self._send_json(status, payload)
+                return
+            if path == "/api/attachments":
+                attachment_id = (query.get("attachmentId") or [None])[0]
+                filename = str(body.get("filename", ""))
+                mime_type = str(body.get("type", "application/octet-stream"))
+                memo_name = str(body.get("memo", ""))
+                raw_b64 = body.get("content")
+                if not isinstance(raw_b64, str):
+                    self._send_json(400, {"code": 3, "message": "content must be base64 string"})
+                    return
+                try:
+                    raw_bytes = base64.b64decode(raw_b64.encode("ascii"), validate=True)
+                except (UnicodeEncodeError, binascii.Error, ValueError):
+                    self._send_json(400, {"code": 3, "message": "invalid base64 content"})
+                    return
+                status, payload = store.create_attachment(
+                    attachment_id=attachment_id,
+                    memo_name=memo_name,
+                    filename=filename,
+                    mime_type=mime_type,
+                    raw_bytes=raw_bytes,
                 )
                 self._send_json(status, payload)
                 return

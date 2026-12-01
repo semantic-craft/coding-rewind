@@ -150,6 +150,7 @@ All repo helpers are directly executable with pure stdlib Python 3, Node, and Sw
 
 - **SQLite Memos 26.11.0 server:** `python3 -B verification/e2e/sqlite_memos_server.py --db <path> --port 0 --token <tok> --ready-file <path>`
 - **Real Memos E2E suite (auto-spawns SQLite server, or targets `MEMOS_E2E_URL` + `MEMOS_E2E_TOKEN`):** `python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v`
+- **Unified Live Automated E2E orchestrator (Chrome MV3 extension, Antigravity Pane real Chromium CDP, isolated QA macOS GUI via `cua-driver`, DSH bridge):** `python3 -B verification/e2e/run_live_e2e.py --json` (supports `--suite chrome-extension|antigravity-pane|macos-gui|dsh-bridge` and `--output <json_path>`)
 - **Container bootstrapper for CI `neosmemo/memos:26.11.0`:** `python3 -B verification/e2e/bootstrap_memos_container.py --url http://127.0.0.1:5230 --output-file <path>`
 - **Formal state-machine model checker:** `python3 -B verification/formal/run_all.py --verify-bug-replays`
 - **Full repository verification gate:** `./scripts/check`
