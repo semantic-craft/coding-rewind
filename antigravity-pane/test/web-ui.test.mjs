@@ -1405,6 +1405,246 @@ test('pane-client discards stale out-of-order /api/snippets responses and keeps 
   }
 });
 
+test('pane-client keeps tabCurrent and rendered snippets in sync when windowBtn is clicked before initial /api/health resolves', async () => {
+  let resolveInitialHealth = null;
+  let healthCalls = 0;
+
+  const snInConv1 = {
+    id: 'sn-in-conv-1',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    sourceURL: 'conversation://conv-1',
+    title: 'Conv 1 Snippet',
+    verbatimText: 'Belongs to active conversation conv-1',
+    createdAt: '2026-12-01T12:00:00Z',
+  };
+  const snFromOtherConv = {
+    id: 'sn-from-other-conv',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    sourceURL: 'conversation://conv-other',
+    title: 'Other Conv Snippet',
+    verbatimText: 'Belongs to unrelated conversation',
+    createdAt: '2026-12-01T13:00:00Z',
+  };
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          return new Promise((resolve) => {
+            resolveInitialHealth = resolve;
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-1',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        const parsed = new URL(url, 'http://127.0.0.1');
+        const scope = parsed.searchParams.get('scope') || 'all';
+        const snippets = scope === 'current' ? [snInConv1] : [snInConv1, snFromOtherConv];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets,
+            counts: { current: 1, all: 2 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const getRenderedIds = () => {
+    const out = [];
+    const cards = env.byId.get('snippetList').children;
+    for (let i = 0; i < cards.length; i += 1) {
+      const id = cards[i].getAttribute('data-snippet-id');
+      if (id) out.push(id);
+    }
+    return out;
+  };
+
+  try {
+    assert.equal(await waitUntil(() => typeof resolveInitialHealth === 'function', 500), true);
+
+    env.byId.get('windowBtn').click();
+    assert.equal(await waitUntil(() => getRenderedIds().includes('sn-from-other-conv'), 500), true);
+
+    resolveInitialHealth({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        readOnly: false,
+        cdp: { connected: true },
+        activeConversationId: 'conv-1',
+      }),
+    });
+
+    assert.equal(
+      await waitUntil(() => {
+        const ids = getRenderedIds();
+        return ids.length === 1 && ids[0] === 'sn-in-conv-1';
+      }, 700),
+      true
+    );
+    await waitMs(40);
+
+    assert.equal(env.byId.get('tabCurrent').classList.contains('active'), true);
+    assert.equal(env.byId.get('tabAll').classList.contains('active'), false);
+    assert.deepEqual(getRenderedIds(), ['sn-in-conv-1']);
+    const snippetFetches = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets'));
+    const lastUrl = new URL(snippetFetches[snippetFetches.length - 1].url, 'http://127.0.0.1');
+    assert.equal(lastUrl.searchParams.get('scope'), 'current');
+    assert.equal(lastUrl.searchParams.get('window'), 'all');
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client still updates #placeFilter when windowBtn supersedes refreshBtn while /api/places is in flight', async () => {
+  let placesCalls = 0;
+  let resolveSecondPlaces = null;
+
+  const alphaPlace = { ref: { kind: 'project', slug: 'alpha' }, title: 'Alpha', archived: false };
+  const betaPlace = { ref: { kind: 'project', slug: 'beta' }, title: 'Beta', archived: false };
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-places',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        placesCalls += 1;
+        if (placesCalls === 1) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, places: [alphaPlace] }) };
+        }
+        if (placesCalls === 2) {
+          return new Promise((resolve) => {
+            resolveSecondPlaces = resolve;
+          });
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [alphaPlace, betaPlace] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets: [
+              {
+                id: 'sn-place-1',
+                status: 'ready',
+                sourcePlatform: 'antigravity',
+                sourceURL: 'conversation://conv-places',
+                title: 'Place Card',
+                verbatimText: 'Place card body',
+                createdAt: '2026-12-01T12:00:00Z',
+              },
+            ],
+            counts: { current: 1, all: 1 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const getPlaceOptionValues = () => {
+    const out = [];
+    const opts = env.byId.get('placeFilter').children;
+    for (let i = 0; i < opts.length; i += 1) {
+      out.push(opts[i].value);
+    }
+    return out;
+  };
+
+  try {
+    assert.equal(await waitUntil(() => getPlaceOptionValues().includes('project/alpha'), 500), true);
+    assert.deepEqual(getPlaceOptionValues(), ['', '__unplaced__', 'project/alpha']);
+
+    env.byId.get('refreshBtn').click();
+    assert.equal(await waitUntil(() => typeof resolveSecondPlaces === 'function', 500), true);
+
+    const snippetCountBeforeToggle = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets')).length;
+    env.byId.get('windowBtn').click();
+    assert.equal(
+      await waitUntil(
+        () => env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets')).length > snippetCountBeforeToggle,
+        500
+      ),
+      true
+    );
+    await waitMs(30);
+
+    resolveSecondPlaces({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, places: [alphaPlace, betaPlace] }),
+    });
+
+    assert.equal(await waitUntil(() => getPlaceOptionValues().includes('project/beta'), 500), true);
+    assert.deepEqual(getPlaceOptionValues(), ['', '__unplaced__', 'project/alpha', 'project/beta']);
+  } finally {
+    env.dispose();
+  }
+});
+
 function createStatefulSseCli(dir) {
   const scriptPath = join(dir, 'fake-coding-rewind-sse');
   const statePath = join(dir, 'sse-state.json');

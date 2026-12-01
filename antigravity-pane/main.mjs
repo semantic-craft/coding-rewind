@@ -87,7 +87,7 @@ export async function startAntigravityPane({
     env,
   });
 
-  const listConversationSnippets = async (conversationId) => {
+  const listConversationSnippets = async (conversationId, { throwOnError = false } = {}) => {
     const convId = typeof conversationId === 'string' ? conversationId.trim() : '';
     try {
       const queryOpts = {
@@ -104,7 +104,10 @@ export async function startAntigravityPane({
         ? list.filter((s) => snippetMatchesConversation(s, convId))
         : list;
       return filtered.map(projectCanvasSnippet);
-    } catch {
+    } catch (err) {
+      if (throwOnError) {
+        throw err;
+      }
       return [];
     }
   };
@@ -199,7 +202,7 @@ export async function startAntigravityPane({
           throw new Error('Invalid color');
         }
 
-        const existingList = await listConversationSnippets(conversationId);
+        const existingList = await listConversationSnippets(conversationId, { throwOnError: true });
         const normText = collapseWhitespace(text);
         const existing = existingList.find((item) => {
           const itemStep = item.messageAnchor?.stepIndex;

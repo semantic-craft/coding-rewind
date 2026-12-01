@@ -98,6 +98,7 @@
   var toastTimer = null;
   var SEARCH_DEBOUNCE_MS = 180;
   var snippetRequestSeq = 0;
+  var metaRequestSeq = 0;
   var searchDebounceTimer = null;
   var sseRefreshTimer = null;
   var eventSource = null;
@@ -1397,11 +1398,16 @@
   function loadAll(opts) {
     var isBackground = Boolean(opts && opts.background);
     var seq = ++snippetRequestSeq;
+    var mSeq = ++metaRequestSeq;
+    var scopeChanged = false;
     return apiFetch('/api/health')
       .then(function (healthData) {
+        if (mSeq !== metaRequestSeq) return;
         state.health = healthData || { cdp: { connected: false }, readOnly: false };
         if (!state.scopeInitialized) {
-          state.scope = getActiveConversationId() ? 'current' : 'all';
+          var nextScope = getActiveConversationId() ? 'current' : 'all';
+          scopeChanged = nextScope !== state.scope;
+          state.scope = nextScope;
           state.scopeInitialized = true;
         }
         if (isReadOnlyMode()) {
@@ -1414,17 +1420,22 @@
       })
       .catch(function () {})
       .then(function () {
+        if (mSeq !== metaRequestSeq) return;
         return apiFetch('/api/places')
           .then(function (placesData) {
+            if (mSeq !== metaRequestSeq) return;
             if (placesData && Array.isArray(placesData.places)) {
               state.places = placesData.places;
+              renderFilterOptions();
             }
           })
           .catch(function () {});
       })
       .then(function () {
+        if (mSeq !== metaRequestSeq) return;
         return apiFetch('/api/settings')
           .then(function (settingsData) {
+            if (mSeq !== metaRequestSeq) return;
             if (settingsData && settingsData.settings && typeof settingsData.settings === 'object') {
               state.settings = {
                 canvasButtonsEnabled: Boolean(settingsData.settings.canvasButtonsEnabled),
@@ -1438,6 +1449,9 @@
           .catch(function () {});
       })
       .then(function () {
+        if (scopeChanged && seq !== snippetRequestSeq && mSeq === metaRequestSeq) {
+          seq = ++snippetRequestSeq;
+        }
         if (seq !== snippetRequestSeq) return null;
         return apiFetch('/api/snippets' + buildFilterQueryString());
       })

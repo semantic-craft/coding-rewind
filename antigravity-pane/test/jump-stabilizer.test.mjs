@@ -1142,3 +1142,200 @@ test('anti-drift scroll lock still corrects a 500px layout shift occurring at 75
     api.dispose();
   }
 });
+
+test('rapid cross-conversation jumpToSnippet cancels in-flight virtual wait, does not block conv-2 for 5.5s, and does not hijack unrelated step 500', async () => {
+  const clock = createFakeClock();
+  const { doc, viewport, sandbox, api } = createHarness({
+    pathname: '/c/conv-0',
+    clock,
+  });
+
+  try {
+    const turns = [{ startStepIndex: 0 }, { startStepIndex: 500 }];
+    const jumpToCalls = [];
+    const navFiber = {
+      memoizedProps: {
+        value: {
+          turns,
+          jumpTo(idx) {
+            jumpToCalls.push(idx);
+            return true;
+          },
+        },
+      },
+      return: null,
+      child: null,
+      sibling: null,
+    };
+    const routerFiber = {
+      memoizedProps: {
+        value: {
+          navigate(to) {
+            sandbox.location.pathname = to;
+            sandbox.location.href = 'https://127.0.0.1:59839' + to;
+          },
+        },
+      },
+      return: navFiber,
+      child: null,
+      sibling: null,
+    };
+    viewport.__reactFiber$test = { memoizedProps: {}, return: routerFiber, child: null, sibling: null };
+
+    const nav1 = await api.jumpToSnippet({
+      sessionId: 'conv-1',
+      stepIndex: 500,
+      turnIndex: 1,
+      fingerprint: 'Conv 1 deep history step 500',
+    });
+    assert.equal(nav1.ok, true);
+    assert.equal(nav1.pending, true);
+    assert.equal(sandbox.location.pathname, '/c/conv-1');
+
+    const conv1Stub = viewport.appendChild(doc.createElement('div'));
+    conv1Stub.setAttribute('data-testid', 'agent-response');
+    conv1Stub.setAttribute('data-step-index', '10');
+    conv1Stub.textContent = 'Conv 1 recent message';
+    conv1Stub.__reactFiber$test = { memoizedProps: {}, return: routerFiber, child: null, sibling: null };
+
+    await clock.advance(260);
+    assert.deepEqual(jumpToCalls, [1]);
+
+    const nav2 = await api.jumpToSnippet({
+      sessionId: 'conv-2',
+      stepIndex: 2,
+      fingerprint: 'Conv 2 target step 2',
+    });
+    assert.equal(nav2.ok, true);
+    assert.equal(nav2.pending, true);
+    assert.equal(sandbox.location.pathname, '/c/conv-2');
+
+    conv1Stub.remove();
+
+    const unrelatedStep500 = viewport.appendChild(doc.createElement('div'));
+    unrelatedStep500.setAttribute('data-testid', 'agent-response');
+    unrelatedStep500.setAttribute('data-step-index', '500');
+    unrelatedStep500.textContent = 'Unrelated step 500 in conv-2';
+    unrelatedStep500.__reactFiber$test = { memoizedProps: {}, return: routerFiber, child: null, sibling: null };
+    unrelatedStep500._yInContent = 3200;
+    unrelatedStep500.getBoundingClientRect = () => ({
+      top: unrelatedStep500._yInContent - viewport.scrollTop,
+      left: 0,
+      width: 600,
+      height: 120,
+      bottom: unrelatedStep500._yInContent - viewport.scrollTop + 120,
+      right: 600,
+    });
+
+    const targetStep2 = viewport.appendChild(doc.createElement('div'));
+    targetStep2.setAttribute('data-testid', 'agent-response');
+    targetStep2.setAttribute('data-step-index', '2');
+    targetStep2.textContent = 'Conv 2 target step 2';
+    targetStep2.__reactFiber$test = { memoizedProps: {}, return: routerFiber, child: null, sibling: null };
+    targetStep2._yInContent = 500;
+    targetStep2.getBoundingClientRect = () => ({
+      top: targetStep2._yInContent - viewport.scrollTop,
+      left: 0,
+      width: 600,
+      height: 120,
+      bottom: targetStep2._yInContent - viewport.scrollTop + 120,
+      right: 600,
+    });
+
+    await clock.advance(300);
+
+    assert.equal(targetStep2.classList.contains('coding-rewind-highlight'), true);
+    assert.ok(Math.abs(targetStep2.getBoundingClientRect().top - 160) <= 16);
+    assert.equal(unrelatedStep500.classList.contains('coding-rewind-highlight'), false);
+    assert.equal(unrelatedStep500.scrolledIntoViewCount, 0);
+
+    await clock.advance(6000);
+    assert.equal(unrelatedStep500.classList.contains('coding-rewind-highlight'), false);
+    assert.equal(unrelatedStep500.scrolledIntoViewCount, 0);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('same-conversation jumpToSnippet cancels pending cross-conversation jump so old target does not hijack scroll', async () => {
+  const clock = createFakeClock();
+  const { doc, viewport, sandbox, api, triggerDomMutation } = createHarness({
+    pathname: '/c/conv-0',
+    clock,
+  });
+
+  try {
+    const routerFiber = {
+      memoizedProps: {
+        value: {
+          navigate(to) {
+            sandbox.location.pathname = to;
+            sandbox.location.href = 'https://127.0.0.1:59839' + to;
+          },
+        },
+      },
+      return: null,
+      child: null,
+      sibling: null,
+    };
+    viewport.__reactFiber$test = { memoizedProps: {}, return: routerFiber, child: null, sibling: null };
+
+    const crossRes = await api.jumpToSnippet({
+      sessionId: 'conv-1',
+      stepIndex: 10,
+      fingerprint: 'Earlier step 10 in conv-1',
+    });
+    assert.equal(crossRes.ok, true);
+    assert.equal(crossRes.pending, true);
+    assert.equal(sandbox.location.pathname, '/c/conv-1');
+
+    const step20El = viewport.appendChild(doc.createElement('div'));
+    step20El.setAttribute('data-testid', 'agent-response');
+    step20El.setAttribute('data-step-index', '20');
+    step20El.textContent = 'Newer step 20 in conv-1';
+    step20El._yInContent = 2200;
+    step20El.getBoundingClientRect = () => ({
+      top: step20El._yInContent - viewport.scrollTop,
+      left: 0,
+      width: 600,
+      height: 120,
+      bottom: step20El._yInContent - viewport.scrollTop + 120,
+      right: 600,
+    });
+
+    const sameRes = await api.jumpToSnippet({
+      sessionId: 'conv-1',
+      stepIndex: 20,
+      fingerprint: 'Newer step 20 in conv-1',
+    });
+    assert.equal(sameRes.ok, true);
+    assert.equal(sameRes.jumped, true);
+    assert.equal(sameRes.strategy, 'stepIndex');
+    assert.equal(step20El.classList.contains('coding-rewind-highlight'), true);
+    const scrollAtStep20 = viewport.scrollTop;
+    assert.ok(Math.abs(step20El.getBoundingClientRect().top - 160) <= 16);
+
+    const step10El = viewport.appendChild(doc.createElement('div'));
+    step10El.setAttribute('data-testid', 'agent-response');
+    step10El.setAttribute('data-step-index', '10');
+    step10El.textContent = 'Earlier step 10 in conv-1';
+    step10El._yInContent = 300;
+    step10El.getBoundingClientRect = () => ({
+      top: step10El._yInContent - viewport.scrollTop,
+      left: 0,
+      width: 600,
+      height: 120,
+      bottom: step10El._yInContent - viewport.scrollTop + 120,
+      right: 600,
+    });
+    triggerDomMutation(viewport);
+
+    await clock.advance(600);
+
+    assert.equal(step10El.classList.contains('coding-rewind-highlight'), false);
+    assert.equal(step10El.scrolledIntoViewCount, 0);
+    assert.equal(viewport.scrollTop, scrollAtStep20);
+  } finally {
+    api.dispose();
+  }
+});

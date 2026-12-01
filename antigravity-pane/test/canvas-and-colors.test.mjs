@@ -2104,3 +2104,90 @@ test('inject-client openColorPopover localizes color dot aria-label and title un
     api.dispose();
   }
 });
+
+test('startAntigravityPane snippets.stash surfaces lookup errors instead of creating duplicates while init and snippets.list degrade gracefully', async () => {
+  const dir = makeTempDir('coding-rewind-stash-err-');
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  const logPath = join(dir, 'calls.jsonl');
+  const cliBin = join(dir, 'failing-lookup-cli');
+
+  const script = `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
+const cmd = args[0];
+if (cmd === 'search' || cmd === 'list') {
+  console.error('Transient lookup failure');
+  process.exit(1);
+}
+if (cmd === 'create') {
+  console.log(JSON.stringify({
+    id: 'rw-dup-should-not-exist',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    verbatimText: 'duplicate',
+    createdAt: '2026-12-01T15:00:00Z',
+    notes: [],
+  }));
+  process.exit(0);
+}
+process.exit(2);
+`;
+  fs.writeFileSync(cliBin, script, { mode: 0o755 });
+  fs.chmodSync(cliBin, 0o755);
+
+  const mockCdp = await startRpcMockCdpServer({
+    conversationId: 'conv-lookup-fail',
+    conversationTitle: 'Lookup Fail Session',
+  });
+  fs.writeFileSync(portFile, `${mockCdp.port}\n/devtools/browser/lookup-fail\n`, 'utf8');
+
+  const app = await startAntigravityPane({
+    dataDir,
+    cliBin,
+    portFile,
+    webPort: 0,
+    webToken: 'lookup-fail-token',
+    version: '0.8.0',
+    pollIntervalMs: 0,
+    actionPollIntervalMs: 0,
+  });
+
+  try {
+    await app.cdpHost.ready;
+
+    const initReply = await mockCdp.invokeBinding('init', { conversationId: 'conv-lookup-fail' });
+    assert.equal(initReply.ok, true);
+    assert.deepEqual(initReply.payload.snippets, []);
+
+    const listReply = await mockCdp.invokeBinding('snippets.list', {
+      conversationId: 'conv-lookup-fail',
+    });
+    assert.equal(listReply.ok, true);
+    assert.deepEqual(listReply.payload.snippets, []);
+
+    const stashReply = await mockCdp.invokeBinding('snippets.stash', {
+      conversationId: 'conv-lookup-fail',
+      conversationTitle: 'Lookup Fail Session',
+      text: 'Must not create duplicate when lookup fails',
+      stepIndex: 3,
+      role: 'assistant',
+    });
+    assert.equal(stashReply.ok, false);
+    assert.match(String(stashReply.payload?.message || ''), /Transient lookup failure/);
+
+    const calls = fs
+      .readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.equal(calls.filter((args) => args[0] === 'create').length, 0);
+  } finally {
+    await app.shutdown();
+    await mockCdp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

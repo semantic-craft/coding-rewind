@@ -28,6 +28,13 @@ public struct PlacePickerState: Equatable, Sendable {
     }
 }
 
+enum PlacePatchOutcome: Sendable {
+    case applied
+    case skipped
+    case blockedByLock
+    case failed(any Error)
+}
+
 extension AppCoordinator {
     public var activePlaces: [PlaceRecord] {
         places.filter { !$0.archived }
@@ -199,11 +206,37 @@ extension AppCoordinator {
             setBanner(.cardsLockedByActiveConversation, isError: true)
             return
         }
+        var firstError: (any Error)?
+        var sawLocked = false
+        var anyApplied = false
         for id in picker.targetIDs {
-            if currentPlaces(of: id).contains(place.ref) {
-                continue
+            let outcome = await applyPlacePatchOutcome(
+                SnippetMetadataPatch(addTags: [place.ref.tag]),
+                to: id,
+                skipIfAlreadyAssigned: place.ref,
+                requireUnlocked: true,
+                clearErrorBannerOnSuccess: false
+            )
+            switch outcome {
+            case .applied:
+                anyApplied = true
+            case .skipped:
+                break
+            case .blockedByLock:
+                sawLocked = true
+            case .failed(let error):
+                if firstError == nil {
+                    firstError = error
+                }
             }
-            await addPlace(place.ref, to: id)
+        }
+        if let firstError {
+            setErrorBanner(firstError)
+        } else if sawLocked {
+            setBanner(.cardsLockedByActiveConversation, isError: true)
+        } else if anyApplied && isErrorBanner {
+            bannerMessage = nil
+            isErrorBanner = false
         }
     }
 
@@ -225,7 +258,15 @@ extension AppCoordinator {
         guard !patch.isEmpty else {
             return false
         }
-        return await applyPlacePatch(patch, to: id)
+        switch await applyPlacePatchOutcome(patch, to: id, requireUnlocked: true) {
+        case .applied:
+            return true
+        case .blockedByLock:
+            setBanner(.cardsLockedByActiveConversation, isError: true)
+            return false
+        case .skipped, .failed:
+            return false
+        }
     }
 
     func currentPlaces(of snippetID: String) -> [PlaceRef] {
@@ -238,31 +279,62 @@ extension AppCoordinator {
 
     @discardableResult
     func applyPlacePatch(_ patch: SnippetMetadataPatch, to snippetID: String) async -> Bool {
+        if case .applied = await applyPlacePatchOutcome(patch, to: snippetID) {
+            return true
+        }
+        return false
+    }
+
+    func applyPlacePatchOutcome(
+        _ patch: SnippetMetadataPatch,
+        to snippetID: String,
+        skipIfAlreadyAssigned: PlaceRef? = nil,
+        requireUnlocked: Bool = false,
+        clearErrorBannerOnSuccess: Bool = true
+    ) async -> PlacePatchOutcome {
         let initialKey = canonicalSnippetID(for: snippetID)
         let priorTask = pendingPlacePatchTasks[initialKey]
-        let task = Task<Bool, Never> { @MainActor [weak self] in
+        let task = Task<PlacePatchOutcome, Never> { @MainActor [weak self] in
             if let priorTask {
                 _ = await priorTask.value
             }
-            guard let self else { return false }
+            guard let self else { return .skipped }
             let targetID = self.canonicalSnippetID(for: snippetID)
-            return await self.executePlacePatch(patch, targetID: targetID, originalID: snippetID)
+            if requireUnlocked && (self.isCardLocked(snippetID) || self.isCardLocked(targetID)) {
+                return .blockedByLock
+            }
+            if let requiredAbsent = skipIfAlreadyAssigned,
+               self.currentPlaces(of: snippetID).contains(requiredAbsent)
+                || self.currentPlaces(of: targetID).contains(requiredAbsent) {
+                return .skipped
+            }
+            return await self.executePlacePatch(
+                patch,
+                targetID: targetID,
+                originalID: snippetID,
+                clearErrorBannerOnSuccess: clearErrorBannerOnSuccess
+            )
         }
         pendingPlacePatchTasks[initialKey] = task
-        let succeeded = await task.value
+        let outcome = await task.value
         for (key, pending) in pendingPlacePatchTasks where pending == task {
             pendingPlacePatchTasks.removeValue(forKey: key)
         }
-        return succeeded
+        return outcome
     }
 
-    private func executePlacePatch(_ patch: SnippetMetadataPatch, targetID: String, originalID: String) async -> Bool {
+    private func executePlacePatch(
+        _ patch: SnippetMetadataPatch,
+        targetID: String,
+        originalID: String,
+        clearErrorBannerOnSuccess: Bool
+    ) async -> PlacePatchOutcome {
         let updated: SnippetRecord
         do {
             updated = try await placeRepository().updateSnippetMetadata(id: targetID, patch: patch, now: Date())
         } catch {
             setErrorBanner(error)
-            return false
+            return .failed(error)
         }
         if updated.id != targetID {
             recordSnippetIDRemap(from: targetID, to: updated.id)
@@ -300,11 +372,11 @@ extension AppCoordinator {
                 }
             }
         }
-        if isErrorBanner {
+        if clearErrorBannerOnSuccess && isErrorBanner {
             bannerMessage = nil
             isErrorBanner = false
         }
-        return true
+        return .applied
     }
 
     func placeRepository() -> SnippetRepository {
