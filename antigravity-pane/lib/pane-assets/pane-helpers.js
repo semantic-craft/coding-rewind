@@ -16,6 +16,7 @@
   var I18N = {
     'zh-CN': {
       connected: '已连接主窗口',
+      sidecarUi: '官方侧栏',
       browseOnly: '仅浏览',
       readOnly: '只读',
       settings: '设置',
@@ -37,6 +38,10 @@
       setupToggleClosed: '▸ 如何开启精准跳转与插入输入框？',
       setupToggleOpen: '▾ 如何开启精准跳转与插入输入框？',
       setupDesc: '未检测到 Antigravity 调试端口时可正常浏览、复制或发起新对话。该调试端口可与 agy-powertools 自动共享，无需额外配置。如需“跳到原消息”与直接写入输入框，请以此命令启动：',
+      sidecarSetupToggleClosed: '▸ 可选：开启调试端口以解锁精准定位与画布收藏',
+      sidecarSetupToggleOpen: '▾ 可选：开启调试端口以解锁精准定位与画布收藏',
+      sidecarSetupDesc: '当前已通过 Antigravity 官方侧栏接入，无需调试端口即可切换对话、引用片段与同步工作区。如需消息级滚动定位、直接写入输入框或画布收藏按钮，可以此命令启动：',
+      workspaceFilterLabel: '当前工作区：{name}',
       copyCmd: '复制命令',
       copied: '已复制到剪贴板',
       copyFailed: '复制失败',
@@ -110,16 +115,20 @@
       roleUser: '我',
       roleAssistant: 'AI',
       jumpedOk: '已定位到原消息',
+      jumpedConversationOk: '已切换到原会话',
       jumpedPending: '正在切换到目标会话…',
       jumpFailed: '未连接主窗口或消息暂未定位',
       quotedOk: '已插入引用到输入框',
+      quotedCommentOk: '已将片段作为引用发送至 Antigravity',
       quotedCopied: '已复制引用，请按 Cmd+V 粘贴',
       newChatOk: '已提交新对话请求',
+      newChatSwitchedOk: '已创建并切换到新对话',
       newChatFailed: '新开对话失败',
       langSwitch: 'En'
     },
     en: {
       connected: 'CDP Connected',
+      sidecarUi: 'Sidecar UI',
       browseOnly: 'Browse Only',
       readOnly: 'Read-only',
       settings: 'Settings',
@@ -141,6 +150,10 @@
       setupToggleClosed: '▸ Enable jump & quote via debug port?',
       setupToggleOpen: '▾ Enable jump & quote via debug port?',
       setupDesc: 'Browse, copy, and start new chats anytime. This debug port is automatically shared with agy-powertools. To enable Jump to Message and direct input insertion, launch Antigravity with:',
+      sidecarSetupToggleClosed: '▸ Optional: enable debug port for message scroll & canvas buttons',
+      sidecarSetupToggleOpen: '▾ Optional: enable debug port for message scroll & canvas buttons',
+      sidecarSetupDesc: 'Connected via Antigravity official Sidecar UI: switch conversations, quote snippets, and sync workspaces without a debug port. To unlock message-level scroll, direct input insertion, or canvas buttons, launch Antigravity with:',
+      workspaceFilterLabel: 'Workspace: {name}',
       copyCmd: 'Copy',
       copied: 'Copied to clipboard',
       copyFailed: 'Copy failed',
@@ -214,11 +227,14 @@
       roleUser: 'You',
       roleAssistant: 'AI',
       jumpedOk: 'Jumped to message',
+      jumpedConversationOk: 'Switched to conversation',
       jumpedPending: 'Switching conversation…',
       jumpFailed: 'Window unavailable or message not found',
       quotedOk: 'Quote inserted',
+      quotedCommentOk: 'Sent snippet quote to Antigravity',
       quotedCopied: 'Quote copied — press Cmd+V to paste',
       newChatOk: 'New conversation queued',
+      newChatSwitchedOk: 'Started and switched to new conversation',
       newChatFailed: 'Failed to start conversation',
       langSwitch: '中文'
     }
@@ -479,6 +495,391 @@
     return '?' + parts.join('&');
   }
 
+  function makePlainResult(entries) {
+    var out = new Object();
+    for (var i = 0; i < entries.length; i += 1) {
+      out[entries[i][0]] = entries[i][1];
+    }
+    return out;
+  }
+
+  function detectSidecarCapabilities(win) {
+    var hasToggleConversation = false;
+    var hasAddArtifactComment = false;
+    var hasWorkspaceSync = false;
+    if (win && typeof win === 'object') {
+      try {
+        var sc = win.sidecar;
+        if (sc && typeof sc === 'object') {
+          var ui = sc.ui && typeof sc.ui === 'object' ? sc.ui : null;
+          hasToggleConversation = Boolean(ui && typeof ui.toggleConversation === 'function');
+          hasAddArtifactComment = Boolean(ui && typeof ui.addArtifactComment === 'function');
+          hasWorkspaceSync = Boolean(
+            typeof sc.onWorkspaceChange === 'function' || typeof sc.getWorkspaceUris === 'function'
+          );
+        }
+      } catch (_) {
+        hasToggleConversation = false;
+        hasAddArtifactComment = false;
+        hasWorkspaceSync = false;
+      }
+    }
+    return makePlainResult([
+      ['hasToggleConversation', hasToggleConversation],
+      ['hasAddArtifactComment', hasAddArtifactComment],
+      ['hasWorkspaceSync', hasWorkspaceSync],
+      ['hasOfficialUi', hasToggleConversation || hasAddArtifactComment]
+    ]);
+  }
+
+  function extractSessionIdFromSnippet(snippet) {
+    if (!snippet || typeof snippet !== 'object') return '';
+    if (typeof snippet.sourceURL === 'string') {
+      var cleaned = snippet.sourceURL.replace(/\0/g, '').trim();
+      if (cleaned) {
+        if (cleaned.toLowerCase().indexOf('conversation://') === 0) {
+          return cleaned.slice('conversation://'.length).replace(/^\/+|\/+$/g, '').trim();
+        }
+        return '';
+      }
+    }
+    var ctx = snippet.conversationContext;
+    if (ctx && typeof ctx === 'object' && typeof ctx.sessionID === 'string') {
+      return ctx.sessionID.replace(/\0/g, '').trim();
+    }
+    return '';
+  }
+
+  function safeDecodeUriSegment(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  function normalizeSlugToken(raw) {
+    return String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function normalizeWorkspacePath(raw) {
+    var str = '';
+    if (typeof raw === 'string') {
+      str = raw.trim();
+    } else if (raw && typeof raw === 'object') {
+      str = String(raw.uri || raw.path || '').trim();
+    }
+    if (!str) return null;
+    if (/^file:\/\//i.test(str)) {
+      str = str.replace(/^file:\/\/localhost(?=\/)/i, '').replace(/^file:\/\//i, '');
+      str = safeDecodeUriSegment(str);
+    }
+    str = str.replace(/\\/g, '/');
+    if (str.length > 1) {
+      str = str.replace(/\/+$/, '');
+    }
+    if (!str) return null;
+    var segments = str.split('/').filter(Boolean);
+    var basename = segments.length > 0 ? segments[segments.length - 1] : '';
+    return {
+      path: str,
+      lowerPath: str.toLowerCase(),
+      basename: basename,
+      lowerBase: basename.toLowerCase(),
+      slugBase: normalizeSlugToken(basename)
+    };
+  }
+
+  function externalRefMatchesWorkspace(externalRef, ws) {
+    if (typeof externalRef !== 'string') return false;
+    var raw = externalRef.trim();
+    if (!raw) return false;
+    if (/^file:\/\//i.test(raw)) {
+      var fromFile = normalizeWorkspacePath(raw);
+      return Boolean(fromFile && fromFile.lowerPath === ws.lowerPath);
+    }
+    var norm = raw.replace(/\\/g, '/');
+    if (norm.length > 1) {
+      norm = norm.replace(/\/+$/, '');
+    }
+    if (norm.indexOf('~/') === 0) {
+      var homeSuffix = norm.slice(1).toLowerCase();
+      return Boolean(homeSuffix.length > 1 && ws.lowerPath.slice(-homeSuffix.length) === homeSuffix);
+    }
+    if (norm.charAt(0) === '/') {
+      return norm.toLowerCase() === ws.lowerPath;
+    }
+    var repoTail = norm;
+    if (/^(?:https?|ssh):\/\//i.test(repoTail)) {
+      repoTail = repoTail.replace(/^(?:https?|ssh):\/\/[^/]+\/?/i, '');
+    } else if (/^[^/\s]+@[^:\s]+:/.test(repoTail)) {
+      repoTail = repoTail.replace(/^[^/\s]+@[^:\s]+:/, '');
+    }
+    repoTail = repoTail.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (repoTail.indexOf('/') > 0) {
+      var suffix = '/' + repoTail;
+      return ws.lowerPath === suffix || ws.lowerPath.slice(-suffix.length) === suffix;
+    }
+    return false;
+  }
+
+  function candidateMatchesBasename(candidate, ws) {
+    if (typeof candidate !== 'string') return false;
+    var trimmed = candidate.trim();
+    if (!trimmed) return false;
+    if (trimmed.toLowerCase() === ws.lowerBase) return true;
+    var candSlug = normalizeSlugToken(trimmed);
+    return Boolean(candSlug && ws.slugBase && candSlug === ws.slugBase);
+  }
+
+  function matchWorkspaceToPlace(workspaceUris, places) {
+    if (!Array.isArray(workspaceUris) || workspaceUris.length === 0) return null;
+    if (!Array.isArray(places) || places.length === 0) return null;
+
+    var normalizedWorkspaces = [];
+    for (var i = 0; i < workspaceUris.length; i += 1) {
+      var ws = normalizeWorkspacePath(workspaceUris[i]);
+      if (ws) normalizedWorkspaces.push(ws);
+    }
+    if (normalizedWorkspaces.length === 0) return null;
+
+    var activePlaces = [];
+    for (var pIdx = 0; pIdx < places.length; pIdx += 1) {
+      var place = places[pIdx];
+      if (!place || typeof place !== 'object' || place.archived) continue;
+      var tag = placeTagOfRecord(place);
+      if (!tag) continue;
+      activePlaces.push({ place: place, tag: tag });
+    }
+    if (activePlaces.length === 0) return null;
+
+    var makeMatch = function (item, wsItem) {
+      return makePlainResult([
+        ['place', item.place],
+        ['tag', item.tag],
+        ['workspaceName', wsItem.basename || item.place.title || '']
+      ]);
+    };
+
+    for (var w = 0; w < normalizedWorkspaces.length; w += 1) {
+      var curWs = normalizedWorkspaces[w];
+      for (var a = 0; a < activePlaces.length; a += 1) {
+        if (externalRefMatchesWorkspace(activePlaces[a].place.externalRef, curWs)) {
+          return makeMatch(activePlaces[a], curWs);
+        }
+      }
+    }
+
+    for (var w2 = 0; w2 < normalizedWorkspaces.length; w2 += 1) {
+      var curWs2 = normalizedWorkspaces[w2];
+      if (!curWs2.lowerBase) continue;
+      for (var b = 0; b < activePlaces.length; b += 1) {
+        var entry = activePlaces[b];
+        var slug =
+          entry.place.ref && typeof entry.place.ref.slug === 'string'
+            ? entry.place.ref.slug
+            : entry.tag.split('/')[1] || '';
+        if (candidateMatchesBasename(slug, curWs2)) {
+          return makeMatch(entry, curWs2);
+        }
+      }
+      for (var c = 0; c < activePlaces.length; c += 1) {
+        var entry2 = activePlaces[c];
+        if (Array.isArray(entry2.place.aliases)) {
+          for (var al = 0; al < entry2.place.aliases.length; al += 1) {
+            if (candidateMatchesBasename(entry2.place.aliases[al], curWs2)) {
+              return makeMatch(entry2, curWs2);
+            }
+          }
+        }
+        if (candidateMatchesBasename(entry2.place.title, curWs2)) {
+          return makeMatch(entry2, curWs2);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function buildArtifactCommentPayload(snippet, fallbackText) {
+    var s = snippet && typeof snippet === 'object' ? snippet : null;
+    var selection = '';
+    if (s && typeof s.verbatimText === 'string' && s.verbatimText.length > 0) {
+      selection = s.verbatimText;
+    } else if (typeof fallbackText === 'string') {
+      selection = fallbackText;
+    }
+    var uri = '';
+    if (s && typeof s.sourceURL === 'string' && s.sourceURL.trim()) {
+      uri = s.sourceURL.trim();
+    } else if (s && s.id) {
+      uri = 'rewind:snippet/' + encodeURIComponent(String(s.id));
+    } else {
+      uri = 'rewind:quote/snippet';
+    }
+    var pageTitle =
+      (s && typeof s.title === 'string' && s.title.trim()) ||
+      (s && typeof s.sourceTitle === 'string' && s.sourceTitle.trim()) ||
+      'Coding Rewind';
+    var comment =
+      s && typeof s.contextSummary === 'string' && s.contextSummary.trim()
+        ? s.contextSummary.trim()
+        : '';
+    return makePlainResult([
+      ['uri', uri],
+      ['comment', comment],
+      ['selection', selection],
+      ['pageTitle', pageTitle]
+    ]);
+  }
+
+  function invokeSidecarToggleConversation(win, sessionId) {
+    if (!sessionId) return Promise.resolve(false);
+    try {
+      var ui = win && win.sidecar && win.sidecar.ui;
+      if (!ui || typeof ui.toggleConversation !== 'function') return Promise.resolve(false);
+      return Promise.resolve(ui.toggleConversation(sessionId)).then(
+        function (res) { return res !== false; },
+        function () { return false; }
+      );
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function invokeSidecarAddArtifactComment(win, payload) {
+    try {
+      var ui = win && win.sidecar && win.sidecar.ui;
+      if (!ui || typeof ui.addArtifactComment !== 'function') return Promise.resolve(false);
+      return Promise.resolve(ui.addArtifactComment(payload)).then(
+        function (res) { return res !== false; },
+        function () { return false; }
+      );
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function buildEventStreamUrl(token, caps) {
+    var qs = [];
+    if (token) qs.push('token=' + encodeURIComponent(token));
+    if (caps && caps.hasToggleConversation) qs.push('toggleConversation=1');
+    if (caps && caps.hasAddArtifactComment) qs.push('addArtifactComment=1');
+    return qs.length > 0 ? ('/api/events?' + qs.join('&')) : '/api/events';
+  }
+
+  function createBoundedIdSet(maxSize) {
+    var limit = typeof maxSize === 'number' && maxSize > 0 ? maxSize : 64;
+    var order = [];
+    var seen = {};
+    return {
+      claim: function (id) {
+        if (!id || seen[id]) return false;
+        seen[id] = true;
+        order.push(id);
+        if (order.length > limit) {
+          var oldest = order.shift();
+          delete seen[oldest];
+        }
+        return true;
+      }
+    };
+  }
+
+  function executePaneAction(win, payload) {
+    var requestId = payload && typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+    var caps = detectSidecarCapabilities(win);
+    if (payload && payload.action === 'jumpToSnippet') {
+      var sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+      if (!sid || !caps.hasToggleConversation) {
+        return Promise.resolve({
+          requestId: requestId,
+          ok: false,
+          unavailable: true,
+          error: 'toggleConversation unavailable'
+        });
+      }
+      return invokeSidecarToggleConversation(win, sid).then(function (ok) {
+        return ok
+          ? { requestId: requestId, ok: true, strategy: 'sidecar:toggleConversation' }
+          : { requestId: requestId, ok: false, error: 'toggleConversation failed' };
+      });
+    }
+    if (payload && payload.action === 'insertQuote') {
+      var text = typeof payload.text === 'string' ? payload.text : '';
+      if (!text.trim() || !caps.hasAddArtifactComment) {
+        return Promise.resolve({
+          requestId: requestId,
+          ok: false,
+          unavailable: true,
+          error: 'addArtifactComment unavailable'
+        });
+      }
+      return invokeSidecarAddArtifactComment(win, {
+        uri: 'rewind:quote/' + encodeURIComponent(requestId),
+        comment: '',
+        selection: text,
+        pageTitle: 'Coding Rewind'
+      }).then(function (ok) {
+        return ok
+          ? { requestId: requestId, ok: true, strategy: 'sidecar:addArtifactComment' }
+          : { requestId: requestId, ok: false, error: 'addArtifactComment failed' };
+      });
+    }
+    return Promise.resolve({ requestId: requestId, ok: false, error: 'Unsupported action' });
+  }
+
+  function createHandoffReceiptPoller(opts) {
+    var timer = null;
+    var seq = 0;
+    var intervalMs = (opts && opts.intervalMs) || 200;
+    var maxAttempts = (opts && opts.maxAttempts) || 20;
+    var stop = function () {
+      seq += 1;
+      if (timer !== null) {
+        opts.clearTimer(timer);
+        timer = null;
+      }
+    };
+    var start = function (requestId) {
+      if (!requestId) return;
+      stop();
+      var activeSeq = seq;
+      var attempts = 0;
+      var scheduleNext = function () {
+        if (activeSeq !== seq || attempts >= maxAttempts) {
+          timer = null;
+          return;
+        }
+        timer = opts.setTimer(function () {
+          timer = null;
+          if (activeSeq !== seq) return;
+          attempts += 1;
+          opts.fetchReceipt(requestId).then(function (data) {
+            if (activeSeq !== seq) return;
+            var receipt = data && data.receipt && typeof data.receipt === 'object' ? data.receipt : null;
+            if (receipt) {
+              if (receipt.state === 'succeeded') {
+                var convId =
+                  typeof receipt.conversationId === 'string' ? receipt.conversationId.trim() : '';
+                if (convId) opts.onSucceeded(convId);
+                return;
+              }
+              if (receipt.state !== 'dispatching' && receipt.state !== 'pending') return;
+            }
+            scheduleNext();
+          }).catch(function () {});
+        }, intervalMs);
+      };
+      scheduleNext();
+    };
+    return { start: start, stop: stop };
+  }
+
   global.__codingRewindPaneHelpers = {
     LANG_STORAGE_KEY: LANG_STORAGE_KEY,
     STANDARD_SOURCES: STANDARD_SOURCES,
@@ -504,6 +905,16 @@
     compareByPosition: compareByPosition,
     compareByCreatedAtDesc: compareByCreatedAtDesc,
     formatTime: formatTime,
-    buildFilterQueryString: buildFilterQueryString
+    buildFilterQueryString: buildFilterQueryString,
+    detectSidecarCapabilities: detectSidecarCapabilities,
+    extractSessionIdFromSnippet: extractSessionIdFromSnippet,
+    matchWorkspaceToPlace: matchWorkspaceToPlace,
+    buildArtifactCommentPayload: buildArtifactCommentPayload,
+    invokeSidecarToggleConversation: invokeSidecarToggleConversation,
+    invokeSidecarAddArtifactComment: invokeSidecarAddArtifactComment,
+    buildEventStreamUrl: buildEventStreamUrl,
+    createBoundedIdSet: createBoundedIdSet,
+    executePaneAction: executePaneAction,
+    createHandoffReceiptPoller: createHandoffReceiptPoller
   };
 })(typeof window !== 'undefined' ? window : globalThis);
