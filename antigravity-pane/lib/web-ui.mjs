@@ -7,14 +7,23 @@ import {
   buildPromptForSnippet,
   buildQuoteForSnippet,
   buildSnippetJumpTarget,
+  buildUpdateArgs,
   compareSnippetsByPosition,
+  exportSnippetsJson,
+  exportSnippetsMarkdown,
+  importSnippets,
+  isReadOnlyError,
   normalizeMessageRole,
+  normalizePlaceTag,
   parseAntigravitySessionId,
+  parseImportPayload,
 } from './cli-bridge.mjs';
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 256 * 1024;
+const MAX_IMPORT_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT_BYTES = 262144;
+const ALLOWED_STATUS_FILTERS = new Set(['active', 'ready', 'pending', 'synthesized', 'all']);
 const HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors *";
 
@@ -62,23 +71,38 @@ function isSameOriginWriteAllowed(req, actualPort) {
   return true;
 }
 
+function makeHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
 function safeDecodeParam(raw) {
   try {
     return decodeURIComponent(raw);
   } catch {
-    const err = new Error('Invalid snippet id encoding');
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError(400, 'Invalid snippet id encoding');
   }
+}
+
+function assertValidSnippetIdParam(raw) {
+  const id = safeDecodeParam(raw).trim();
+  if (!id || id.includes('\0') || id.startsWith('-') || /\s/.test(id)) {
+    throw makeHttpError(400, 'Invalid snippet id');
+  }
+  return id;
 }
 
 function assertObjectBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    const err = new Error('Request body must be a JSON object');
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError(400, 'Request body must be a JSON object');
   }
   return body;
+}
+
+function isTruthyParam(value) {
+  const norm = String(value || '').trim().toLowerCase();
+  return norm === '1' || norm === 'true' || norm === 'yes';
 }
 
 function isSnippetNotFoundError(err) {
@@ -94,9 +118,7 @@ function parseOptionalNonNegInt(value, fieldName) {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
     return value;
   }
-  const err = new Error(`Invalid ${fieldName}`);
-  err.statusCode = 400;
-  throw err;
+  throw makeHttpError(400, `Invalid ${fieldName}`);
 }
 
 function parseOptionalRole(value) {
@@ -104,11 +126,54 @@ function parseOptionalRole(value) {
   if (typeof value === 'string' && !value.trim()) return undefined;
   const role = normalizeMessageRole(value);
   if (!role) {
-    const err = new Error('Invalid role');
-    err.statusCode = 400;
-    throw err;
+    throw makeHttpError(400, 'Invalid role');
   }
   return role;
+}
+
+function parseSnippetQueryParams(url) {
+  const q = (url.searchParams.get('q') ?? url.searchParams.get('query') ?? '').trim();
+  const rawScope = (url.searchParams.get('scope') || 'all').trim().toLowerCase();
+  const scope = rawScope === 'current' ? 'current' : 'all';
+  const win = (url.searchParams.get('window') || '72h').trim() || '72h';
+  const rawStatus = (url.searchParams.get('status') || '').trim().toLowerCase();
+  if (rawStatus && !ALLOWED_STATUS_FILTERS.has(rawStatus)) {
+    throw makeHttpError(400, `Invalid status '${rawStatus}'`);
+  }
+  const source = (url.searchParams.get('source') || '').trim();
+  const rawPlace = (url.searchParams.get('place') || '').trim();
+  const unplaced = isTruthyParam(url.searchParams.get('unplaced'));
+  if (rawPlace && unplaced) {
+    throw makeHttpError(400, 'Specify either place or unplaced, not both');
+  }
+  let place = '';
+  if (rawPlace) {
+    place = normalizePlaceTag(rawPlace);
+    if (!place) {
+      throw makeHttpError(400, `Invalid place '${rawPlace}'`);
+    }
+  }
+  const rawLimit = (url.searchParams.get('limit') || '').trim();
+  let limit;
+  if (rawLimit) {
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 500) {
+      throw makeHttpError(400, `Invalid limit '${rawLimit}'`);
+    }
+    limit = parsedLimit;
+  }
+  const conversationId = (url.searchParams.get('conversationId') || '').trim();
+  return {
+    q,
+    scope,
+    window: win,
+    status: rawStatus,
+    source,
+    place,
+    unplaced,
+    limit,
+    conversationId,
+  };
 }
 
 function sendJson(res, statusCode, payload) {
@@ -122,7 +187,7 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -131,11 +196,9 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         settled = true;
-        const err = new Error('Payload Too Large');
-        err.statusCode = 413;
-        reject(err);
+        reject(makeHttpError(413, 'Payload Too Large'));
         req.resume();
         return;
       }
@@ -157,9 +220,7 @@ function readJsonBody(req) {
       try {
         resolve(JSON.parse(raw));
       } catch {
-        const err = new Error('Invalid JSON body');
-        err.statusCode = 400;
-        reject(err);
+        reject(makeHttpError(400, 'Invalid JSON body'));
       }
     });
 
@@ -215,6 +276,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       --accent-soft: rgba(59, 130, 246, 0.16);
       --success: #10b981;
       --warn: #f59e0b;
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.14);
       --shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
     }
     @media (prefers-color-scheme: light) {
@@ -228,6 +291,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         --muted: var(--muted-foreground, #64748b);
         --accent: var(--primary, #2563eb);
         --accent-soft: rgba(37, 99, 235, 0.11);
+        --danger: #dc2626;
+        --danger-soft: rgba(220, 38, 38, 0.1);
         --shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
       }
     }
@@ -241,28 +306,34 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     }
     .app { display: flex; flex-direction: column; height: 100vh; }
     .header {
-      padding: 12px 14px 10px;
+      padding: 10px 14px 9px;
       border-bottom: 1px solid var(--border-line);
       background: var(--surface);
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
-    .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; }
+    .brand { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 700; min-width: 0; }
     .brand-icon {
       width: 22px; height: 22px; border-radius: 6px;
       background: linear-gradient(135deg, #2563eb, #06b6d4);
       color: #fff; display: inline-flex; align-items: center; justify-content: center;
-      font-size: 11px; font-weight: 800;
+      font-size: 11px; font-weight: 800; flex-shrink: 0;
     }
     .version-tag {
       font-size: 10.5px; font-weight: 600; color: var(--muted);
       padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-line);
     }
     .header-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .readonly-badge {
+      padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+      color: var(--warn); border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.12); white-space: nowrap;
+    }
+    .readonly-badge.hidden { display: none; }
     .status-badge {
       display: inline-flex; align-items: center; gap: 5px;
       padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
       border: 1px solid var(--border-line); background: var(--surface-elevated);
-      color: var(--muted); cursor: pointer; max-width: 170px;
+      color: var(--muted); cursor: pointer; max-width: 155px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .status-badge.connected { border-color: rgba(16, 185, 129, 0.35); color: var(--success); cursor: default; }
@@ -289,7 +360,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--fg);
     }
     .cmd-text { flex: 1; word-break: break-all; }
-    .controls { padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 8px; }
+    .controls { padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 7px; }
     .tabs-row { display: flex; align-items: center; gap: 6px; }
     .tabs {
       flex: 1; display: flex; gap: 4px; background: var(--surface);
@@ -298,18 +369,25 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     .tab {
       flex: 1; padding: 5px 8px; border-radius: 6px; border: none;
       background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
-      cursor: pointer;
+      cursor: pointer; white-space: nowrap;
     }
     .tab.active { background: var(--accent-soft); color: var(--accent); }
     .search-row { display: flex; gap: 6px; }
     .search-input {
-      flex: 1; padding: 7px 10px; border-radius: 8px;
+      flex: 1; padding: 6px 10px; border-radius: 8px;
       border: 1px solid var(--border-line); background: var(--surface);
-      color: var(--fg); font-size: 12.5px; outline: none;
+      color: var(--fg); font-size: 12.5px; outline: none; min-width: 0;
     }
     .search-input:focus { border-color: var(--accent); }
+    .filters-row { display: grid; grid-template-columns: 1.2fr 1fr 0.9fr; gap: 6px; }
+    .filter-select {
+      width: 100%; padding: 5px 7px; border-radius: 7px;
+      border: 1px solid var(--border-line); background: var(--surface);
+      color: var(--fg); font-size: 11.5px; outline: none; min-width: 0;
+    }
+    .filter-select:focus { border-color: var(--accent); }
     .list {
-      flex: 1; overflow-y: auto; padding: 4px 14px 16px;
+      flex: 1; overflow-y: auto; padding: 4px 14px 14px;
       display: flex; flex-direction: column; gap: 9px;
     }
     .card {
@@ -324,6 +402,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     }
     .pill-ready { color: var(--success); border-color: rgba(16, 185, 129, 0.35); }
     .pill-pending { color: var(--warn); border-color: rgba(245, 158, 11, 0.35); }
+    .pill-synth { color: var(--muted); border-color: var(--border-strong); }
     .pill-role-user { color: var(--accent); border-color: rgba(59, 130, 246, 0.35); background: var(--accent-soft); }
     .pill-role-assistant { color: #a855f7; border-color: rgba(168, 85, 247, 0.35); background: rgba(168, 85, 247, 0.12); }
     .time-pill { margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -335,9 +414,60 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       padding: 7px 9px; max-height: 110px; overflow: hidden;
     }
     .card-verbatim.expanded { max-height: none; }
-    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    .card-places { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 2px; }
+    .place-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: var(--accent-soft); color: var(--accent);
+      border: 1px solid rgba(59, 130, 246, 0.28);
+    }
+    .chip-remove {
+      border: none; background: transparent; color: inherit; cursor: pointer;
+      padding: 0 2px; font-size: 12px; line-height: 1; font-weight: 700; opacity: 0.8;
+    }
+    .chip-remove:hover { opacity: 1; }
+    .place-add-select {
+      padding: 2px 6px; border-radius: 999px; font-size: 11px;
+      border: 1px dashed var(--border-strong); background: var(--surface-elevated);
+      color: var(--muted); cursor: pointer; max-width: 150px;
+    }
+    .card-panel {
+      margin-top: 4px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border-line); background: var(--bg);
+      display: flex; flex-direction: column; gap: 7px; font-size: 12px;
+    }
+    .card-confirm-bar {
+      margin-top: 4px; padding: 7px 9px; border-radius: 8px;
+      border: 1px solid rgba(239, 68, 68, 0.35); background: var(--danger-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .confirm-actions { display: flex; gap: 6px; }
+    .panel-section-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+    .ctx-block { display: flex; flex-direction: column; gap: 4px; }
+    .ctx-item { font-size: 11.5px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+    .ctx-item-label { font-weight: 600; color: var(--muted); margin-right: 4px; }
+    .turn-list { display: flex; flex-direction: column; gap: 4px; padding-left: 6px; border-left: 2px solid var(--border-line); }
+    .note-list { display: flex; flex-direction: column; gap: 5px; }
+    .note-item {
+      padding: 6px 8px; border-radius: 6px; background: var(--surface);
+      border: 1px solid var(--border-line); display: flex; flex-direction: column; gap: 2px;
+    }
+    .note-meta { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+    .note-body { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+    .field-group { display: flex; flex-direction: column; gap: 3px; }
+    .field-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+    .field-input, .field-textarea {
+      width: 100%; padding: 6px 8px; border-radius: 6px;
+      border: 1px solid var(--border-line); background: var(--surface);
+      color: var(--fg); font-size: 12px; font-family: inherit; outline: none;
+    }
+    .field-input:focus, .field-textarea:focus { border-color: var(--accent); }
+    .field-textarea { resize: vertical; min-height: 52px; }
+    .form-actions { display: flex; gap: 6px; justify-content: flex-end; }
     .btn {
-      padding: 4px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+      padding: 4px 8px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
       border: 1px solid var(--border-line); background: var(--surface-elevated);
       color: var(--fg); cursor: pointer;
     }
@@ -345,13 +475,19 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn-primary:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+    .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .btn-danger:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+    .footer {
+      padding: 8px 14px; border-top: 1px solid var(--border-line);
+      background: var(--surface); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
     .empty {
-      text-align: center; padding: 44px 18px; color: var(--muted);
+      text-align: center; padding: 40px 18px; color: var(--muted);
       display: flex; flex-direction: column; align-items: center; gap: 6px;
     }
     .empty-title { font-size: 13.5px; font-weight: 600; color: var(--fg); }
     .toast {
-      position: fixed; left: 50%; bottom: 20px; transform: translate(-50%, 8px);
+      position: fixed; left: 50%; bottom: 52px; transform: translate(-50%, 8px);
       padding: 7px 13px; border-radius: 999px; font-size: 12px; font-weight: 600;
       background: var(--surface-elevated); color: var(--fg);
       border: 1px solid var(--border-strong); box-shadow: var(--shadow);
@@ -369,6 +505,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         <span class="version-tag">v${safeVersion}</span>
       </div>
       <div class="header-right">
+        <span class="readonly-badge hidden" id="readOnlyBadge"></span>
         <button type="button" class="status-badge" id="statusBadge">
           <span class="dot"></span>
           <span id="statusText"></span>
@@ -400,9 +537,21 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         <input type="search" class="search-input" id="searchInput" />
         <button type="button" class="btn" id="refreshBtn"></button>
       </div>
+      <div class="filters-row">
+        <select class="filter-select" id="placeFilter"></select>
+        <select class="filter-select" id="sourceFilter"></select>
+        <select class="filter-select" id="statusFilter"></select>
+      </div>
     </section>
 
     <main class="list" id="snippetList"></main>
+
+    <footer class="footer" id="footerBar">
+      <button type="button" class="btn" id="exportMdBtn"></button>
+      <button type="button" class="btn" id="exportJsonBtn"></button>
+      <button type="button" class="btn" id="importJsonBtn"></button>
+      <input type="file" id="importFileInput" accept=".json,application/json" style="display:none" />
+    </footer>
   </div>
 
   <div class="toast" id="toast" role="status"></div>
@@ -412,11 +561,13 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       'use strict';
 
       var LANG_STORAGE_KEY = 'coding-rewind-pane-lang';
+      var STANDARD_SOURCES = ['antigravity', 'web', 'agent', 'claude', 'chatgpt', 'cursor', 'dsh'];
 
       var I18N = {
         'zh-CN': {
           connected: '已连接主窗口',
           browseOnly: '仅浏览',
+          readOnly: '只读',
           setupToggleClosed: '▸ 如何开启精准跳转与插入输入框？',
           setupToggleOpen: '▾ 如何开启精准跳转与插入输入框？',
           setupDesc: '未检测到 Antigravity 调试端口时可正常浏览、复制或发起新对话。该调试端口可与 agy-powertools 自动共享，无需额外配置。如需“跳到原消息”与直接写入输入框，请以此命令启动：',
@@ -424,21 +575,69 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           copied: '已复制到剪贴板',
           copyFailed: '复制失败',
           tabCurrent: '本会话',
-          tabAll: '全部片段',
+          tabAll: '全部',
           win72h: '近 72h',
           winAll: '全部时间',
           searchPlaceholder: '搜索标题、关键词、上下文或原文…',
           refresh: '刷新',
+          filterAllPlaces: '全部位置',
+          filterUnplaced: '未落位',
+          filterAllSources: '全部来源',
+          filterStatusActive: '活跃',
+          filterStatusPending: '待整理',
+          filterStatusReady: '已就绪',
+          filterStatusSynth: '已归档',
+          filterStatusAll: '全部',
+          addPlacePlaceholder: '+ 位置',
           jump: '跳到原消息',
           quote: '引用到输入框',
           newChat: '新开对话',
           copyVerbatim: '复制原文',
+          details: '详情/笔记',
+          edit: '编辑',
+          archive: '归档',
+          unarchive: '取消归档',
+          deleteAction: '删除',
+          confirmDeletePrompt: '确认永久删除此片段？',
+          confirmDelete: '确认删除',
+          cancel: '取消',
+          save: '保存',
           expand: '展开全文',
           collapse: '收起',
+          contextHeading: '完整上下文',
+          sessionOpeningLabel: '会话开场：',
+          pageLeadLabel: '页面导语：',
+          promptLabel: '触发提问：',
+          recentTurnsLabel: '最近轮次：',
+          noContext: '暂无捕获上下文',
+          notesHeading: '笔记',
+          noNotes: '暂无笔记',
+          notePlaceholder: '追加一条笔记…',
+          noteReadOnlyPlaceholder: '当前为只读模式，无法添加笔记',
+          addNote: '添加笔记',
+          loadingDetails: '正在加载详情…',
+          fieldTitle: '标题',
+          fieldSession: '会话主题',
+          fieldContext: '上下文摘要',
+          fieldKeywords: '关键词（逗号分隔）',
+          fieldCustomTags: '普通标签（空格或逗号分隔，不影响位置标签）',
+          savedOk: '已保存修改',
+          noteAddedOk: '已添加笔记',
+          placeUpdatedOk: '已更新位置',
+          archivedOk: '已归档',
+          unarchivedOk: '已取消归档',
+          deletedOk: '已删除片段',
+          exportMd: '导出 MD',
+          exportJson: '导出 JSON',
+          importJson: '导入 JSON',
+          exportedMdOk: '已导出 Markdown',
+          exportedJsonOk: '已导出 JSON',
+          importInvalidJson: '所选文件不是有效的 JSON',
+          importSummary: '导入完成：新增 {imported} 条，跳过 {skipped} 条重复',
           emptyTitle: '暂无片段',
           emptyDesc: '在浏览器或桌面端划词暂存片段后将在此处显示。',
           noMatchTitle: '未找到匹配片段',
-          noMatchDesc: '尝试切换时间窗或调整搜索关键词。',
+          noMatchDesc: '尝试切换时间窗、筛选条件或调整搜索关键词。',
           statusReady: '已就绪',
           statusPending: '待整理',
           statusSynth: '已归档',
@@ -456,6 +655,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         en: {
           connected: 'CDP Connected',
           browseOnly: 'Browse Only',
+          readOnly: 'Read-only',
           setupToggleClosed: '▸ Enable jump & quote via debug port?',
           setupToggleOpen: '▾ Enable jump & quote via debug port?',
           setupDesc: 'Browse, copy, and start new chats anytime. This debug port is automatically shared with agy-powertools. To enable Jump to Message and direct input insertion, launch Antigravity with:',
@@ -463,24 +663,72 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           copied: 'Copied to clipboard',
           copyFailed: 'Copy failed',
           tabCurrent: 'This Chat',
-          tabAll: 'All Snippets',
+          tabAll: 'All',
           win72h: 'Last 72h',
           winAll: 'All Time',
           searchPlaceholder: 'Search title, keywords, context, or text…',
           refresh: 'Refresh',
+          filterAllPlaces: 'All Places',
+          filterUnplaced: 'Unplaced',
+          filterAllSources: 'All Sources',
+          filterStatusActive: 'Active',
+          filterStatusPending: 'Pending',
+          filterStatusReady: 'Ready',
+          filterStatusSynth: 'Archived',
+          filterStatusAll: 'All',
+          addPlacePlaceholder: '+ Place',
           jump: 'Jump',
           quote: 'Insert Quote',
           newChat: 'New Chat',
           copyVerbatim: 'Copy Verbatim',
+          details: 'Details',
+          edit: 'Edit',
+          archive: 'Archive',
+          unarchive: 'Unarchive',
+          deleteAction: 'Delete',
+          confirmDeletePrompt: 'Delete this snippet permanently?',
+          confirmDelete: 'Confirm Delete',
+          cancel: 'Cancel',
+          save: 'Save',
           expand: 'Expand',
           collapse: 'Collapse',
+          contextHeading: 'Full Context',
+          sessionOpeningLabel: 'Session Opening: ',
+          pageLeadLabel: 'Page Lead: ',
+          promptLabel: 'Prompt: ',
+          recentTurnsLabel: 'Recent Turns:',
+          noContext: 'No captured context',
+          notesHeading: 'Notes',
+          noNotes: 'No notes yet',
+          notePlaceholder: 'Add a note…',
+          noteReadOnlyPlaceholder: 'Read-only mode: adding notes is disabled',
+          addNote: 'Add Note',
+          loadingDetails: 'Loading details…',
+          fieldTitle: 'Title',
+          fieldSession: 'Session Topic',
+          fieldContext: 'Context Summary',
+          fieldKeywords: 'Keywords (comma-separated)',
+          fieldCustomTags: 'Custom Tags (space/comma-separated; places stay untouched)',
+          savedOk: 'Saved changes',
+          noteAddedOk: 'Note added',
+          placeUpdatedOk: 'Place updated',
+          archivedOk: 'Archived',
+          unarchivedOk: 'Unarchived',
+          deletedOk: 'Snippet deleted',
+          exportMd: 'Export MD',
+          exportJson: 'Export JSON',
+          importJson: 'Import JSON',
+          exportedMdOk: 'Exported Markdown',
+          exportedJsonOk: 'Exported JSON',
+          importInvalidJson: 'Selected file is not valid JSON',
+          importSummary: 'Imported {imported}, skipped {skipped} duplicates',
           emptyTitle: 'No snippets yet',
           emptyDesc: 'Clip highlights from your browser or desktop chats to see them here.',
           noMatchTitle: 'No matching snippets',
-          noMatchDesc: 'Try expanding the time window or changing your search.',
+          noMatchDesc: 'Try expanding the time window, filters, or changing your search.',
           statusReady: 'Ready',
           statusPending: 'Pending',
-          statusSynth: 'Synthesized',
+          statusSynth: 'Archived',
           roleUser: 'You',
           roleAssistant: 'AI',
           jumpedOk: 'Jumped to message',
@@ -520,6 +768,91 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
 
       function normalizeNonNegInt(value) {
         return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+      }
+
+      function isPlaceTag(raw) {
+        var cleaned = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
+        return (
+          cleaned.indexOf('project/') === 0 ||
+          cleaned.indexOf('topic/') === 0 ||
+          cleaned.indexOf('person/') === 0
+        );
+      }
+
+      function isReservedTag(raw) {
+        var cleaned = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
+        return (
+          cleaned === 'rewind' ||
+          cleaned.indexOf('rewind/') === 0 ||
+          cleaned === 'source' ||
+          cleaned.indexOf('source/') === 0
+        );
+      }
+
+      function extractPlaceTags(snippet) {
+        var seen = {};
+        var out = [];
+        function add(raw) {
+          var cleaned = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
+          if (!isPlaceTag(cleaned) || seen[cleaned]) return;
+          seen[cleaned] = true;
+          out.push(cleaned);
+        }
+        if (snippet && Array.isArray(snippet.places)) {
+          snippet.places.forEach(function (p) {
+            if (typeof p === 'string') add(p);
+            else if (p && typeof p === 'object' && p.kind && p.slug) add(p.kind + '/' + p.slug);
+          });
+        }
+        if (snippet && Array.isArray(snippet.tags)) {
+          snippet.tags.forEach(function (t) {
+            if (typeof t === 'string') add(t);
+          });
+        }
+        return out;
+      }
+
+      function extractEditableCustomTags(snippet) {
+        var seen = {};
+        var out = [];
+        if (!snippet || !Array.isArray(snippet.tags)) return out;
+        snippet.tags.forEach(function (t) {
+          if (typeof t !== 'string') return;
+          var cleaned = t.trim().replace(/^#+/, '');
+          if (!cleaned || isReservedTag(cleaned) || isPlaceTag(cleaned)) return;
+          var key = cleaned.toLowerCase();
+          if (!seen[key]) {
+            seen[key] = true;
+            out.push(cleaned);
+          }
+        });
+        return out;
+      }
+
+      function parseCustomTagsText(raw) {
+        var seen = {};
+        var out = [];
+        String(raw || '').split(/[\\s,]+/).forEach(function (tok) {
+          var cleaned = tok.trim().replace(/^#+/, '');
+          if (!cleaned || isReservedTag(cleaned) || isPlaceTag(cleaned)) return;
+          var key = cleaned.toLowerCase();
+          if (!seen[key]) {
+            seen[key] = true;
+            out.push(cleaned);
+          }
+        });
+        return out;
+      }
+
+      function placeTagOfRecord(place) {
+        if (!place || typeof place !== 'object') return '';
+        if (place.ref && place.ref.kind && place.ref.slug) {
+          return String(place.ref.kind).toLowerCase() + '/' + String(place.ref.slug).toLowerCase();
+        }
+        if (typeof place.tag === 'string') {
+          return place.tag.trim().replace(/^#+/, '').toLowerCase();
+        }
+        return '';
       }
 
       function extractAnchor(snippet) {
@@ -589,14 +922,27 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         lang: initialLang,
         scope: 'all',
         windowMode: '72h',
+        statusFilter: 'active',
+        sourceFilter: '',
+        placeFilter: '',
         query: '',
         snippets: [],
-        health: { cdp: { connected: false } },
+        places: [],
+        counts: { current: 0, all: 0 },
+        health: { cdp: { connected: false }, readOnly: false },
         setupOpen: false,
         expandedIds: {},
+        detailOpenIds: {},
+        detailLoadingIds: {},
+        detailsById: {},
+        noteDrafts: {},
+        editingId: null,
+        editDraft: null,
+        deletingId: null,
         scopeInitialized: false
       };
 
+      var elReadOnlyBadge = document.getElementById('readOnlyBadge');
       var elStatusBadge = document.getElementById('statusBadge');
       var elStatusText = document.getElementById('statusText');
       var elLangBtn = document.getElementById('langBtn');
@@ -610,12 +956,23 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       var elWindowBtn = document.getElementById('windowBtn');
       var elSearchInput = document.getElementById('searchInput');
       var elRefreshBtn = document.getElementById('refreshBtn');
+      var elPlaceFilter = document.getElementById('placeFilter');
+      var elSourceFilter = document.getElementById('sourceFilter');
+      var elStatusFilter = document.getElementById('statusFilter');
       var elList = document.getElementById('snippetList');
+      var elExportMdBtn = document.getElementById('exportMdBtn');
+      var elExportJsonBtn = document.getElementById('exportJsonBtn');
+      var elImportJsonBtn = document.getElementById('importJsonBtn');
+      var elImportFileInput = document.getElementById('importFileInput');
       var elToast = document.getElementById('toast');
       var toastTimer = null;
 
       function dict() {
         return I18N[state.lang] || I18N['zh-CN'];
+      }
+
+      function isReadOnlyMode() {
+        return Boolean(state.health && state.health.readOnly);
       }
 
       function getToken() {
@@ -666,7 +1023,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(function () {
           elToast.classList.remove('show');
-        }, 2300);
+        }, 2400);
       }
 
       function copyTextSafe(text) {
@@ -707,6 +1064,119 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         return mm + '-' + dd + ' ' + hh + ':' + mi;
       }
 
+      function isUserEditing() {
+        if (state.editingId !== null || state.deletingId !== null) return true;
+        var active = document.activeElement;
+        if (!active) return false;
+        var tag = String(active.tagName || '').toUpperCase();
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+        var cur = active;
+        while (cur) {
+          if (cur === elList) return true;
+          cur = cur.parentNode || null;
+        }
+        return false;
+      }
+
+      function buildFilterQueryString(extraParams) {
+        var parts = [];
+        parts.push('q=' + encodeURIComponent(state.query.trim()));
+        parts.push('scope=' + encodeURIComponent(state.scope));
+        parts.push('window=' + encodeURIComponent(state.windowMode));
+        if (state.statusFilter && state.statusFilter !== 'active') {
+          parts.push('status=' + encodeURIComponent(state.statusFilter));
+        }
+        if (state.sourceFilter) {
+          parts.push('source=' + encodeURIComponent(state.sourceFilter));
+        }
+        if (state.placeFilter === '__unplaced__') {
+          parts.push('unplaced=1');
+        } else if (state.placeFilter) {
+          parts.push('place=' + encodeURIComponent(state.placeFilter));
+        }
+        var convId = getActiveConversationId();
+        if (convId) {
+          parts.push('conversationId=' + encodeURIComponent(convId));
+        }
+        if (extraParams) {
+          Object.keys(extraParams).forEach(function (k) {
+            if (extraParams[k] !== undefined && extraParams[k] !== '') {
+              parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(extraParams[k])));
+            }
+          });
+        }
+        return '?' + parts.join('&');
+      }
+
+      function renderSelectOptions(selectEl, options, selectedValue) {
+        if (!selectEl) return;
+        selectEl.textContent = '';
+        options.forEach(function (opt) {
+          var o = document.createElement('option');
+          o.value = opt.value;
+          o.textContent = opt.label;
+          if (opt.value === selectedValue) {
+            o.selected = true;
+          }
+          selectEl.appendChild(o);
+        });
+        selectEl.value = selectedValue;
+      }
+
+      function renderFilterOptions() {
+        var d = dict();
+        if (elPlaceFilter) {
+          var placeOpts = [
+            { value: '', label: d.filterAllPlaces },
+            { value: '__unplaced__', label: d.filterUnplaced }
+          ];
+          var seenPlace = {};
+          state.places.forEach(function (p) {
+            if (p && p.archived) return;
+            var tag = placeTagOfRecord(p);
+            if (!tag || seenPlace[tag]) return;
+            seenPlace[tag] = true;
+            var label = p.title ? (p.title + ' (#' + tag + ')') : ('#' + tag);
+            placeOpts.push({ value: tag, label: label });
+          });
+          if (state.placeFilter && state.placeFilter !== '__unplaced__' && !seenPlace[state.placeFilter]) {
+            placeOpts.push({ value: state.placeFilter, label: '#' + state.placeFilter });
+          }
+          renderSelectOptions(elPlaceFilter, placeOpts, state.placeFilter);
+        }
+
+        if (elSourceFilter) {
+          var sourceOpts = [{ value: '', label: d.filterAllSources }];
+          var seenSrc = {};
+          STANDARD_SOURCES.forEach(function (s) {
+            seenSrc[s] = true;
+            sourceOpts.push({ value: s, label: s });
+          });
+          state.snippets.forEach(function (item) {
+            var sp = item && typeof item.sourcePlatform === 'string' ? item.sourcePlatform.trim() : '';
+            if (sp && !seenSrc[sp]) {
+              seenSrc[sp] = true;
+              sourceOpts.push({ value: sp, label: sp });
+            }
+          });
+          if (state.sourceFilter && !seenSrc[state.sourceFilter]) {
+            sourceOpts.push({ value: state.sourceFilter, label: state.sourceFilter });
+          }
+          renderSelectOptions(elSourceFilter, sourceOpts, state.sourceFilter);
+        }
+
+        if (elStatusFilter) {
+          var statusOpts = [
+            { value: 'active', label: d.filterStatusActive },
+            { value: 'pending', label: d.filterStatusPending },
+            { value: 'ready', label: d.filterStatusReady },
+            { value: 'synthesized', label: d.filterStatusSynth },
+            { value: 'all', label: d.filterStatusAll }
+          ];
+          renderSelectOptions(elStatusFilter, statusOpts, state.statusFilter);
+        }
+      }
+
       function renderLabels() {
         var d = dict();
         elLangBtn.textContent = d.langSwitch;
@@ -714,18 +1184,35 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
         elSetupDesc.textContent = d.setupDesc;
         elCopyCmdBtn.textContent = d.copyCmd;
-        elTabCurrent.textContent = d.tabCurrent;
-        elTabAll.textContent = d.tabAll;
+        var currentCount = Number(state.counts && state.counts.current) || 0;
+        var allCount = Number(state.counts && state.counts.all) || 0;
+        elTabCurrent.textContent = d.tabCurrent + ' (' + currentCount + ')';
+        elTabAll.textContent = d.tabAll + ' (' + allCount + ')';
         elWindowBtn.textContent = state.windowMode === 'all' ? d.winAll : d.win72h;
         elSearchInput.placeholder = d.searchPlaceholder;
         elRefreshBtn.textContent = d.refresh;
         elTabCurrent.classList.toggle('active', state.scope === 'current');
         elTabAll.classList.toggle('active', state.scope === 'all');
+        if (elExportMdBtn) elExportMdBtn.textContent = d.exportMd;
+        if (elExportJsonBtn) elExportJsonBtn.textContent = d.exportJson;
+        if (elImportJsonBtn) {
+          elImportJsonBtn.textContent = d.importJson;
+          elImportJsonBtn.disabled = isReadOnlyMode();
+        }
+        renderFilterOptions();
       }
 
       function renderHealth() {
         var d = dict();
         var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
+        var ro = isReadOnlyMode();
+        if (elReadOnlyBadge) {
+          elReadOnlyBadge.textContent = d.readOnly;
+          elReadOnlyBadge.classList.toggle('hidden', !ro);
+        }
+        if (elImportJsonBtn) {
+          elImportJsonBtn.disabled = ro;
+        }
         elStatusBadge.className = 'status-badge ' + (cdpConnected ? 'connected' : '');
         elSetupToggle.textContent = state.setupOpen ? d.setupToggleOpen : d.setupToggleClosed;
         elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
@@ -744,17 +1231,52 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         }
       }
 
+      function mergeUpdatedSnippet(updated) {
+        if (!updated || !updated.id) return;
+        var prev = state.detailsById[updated.id];
+        var merged = Object.assign({}, updated);
+        if (prev && !merged.conversationContext && prev.conversationContext) {
+          merged.conversationContext = prev.conversationContext;
+        }
+        if (
+          prev &&
+          (!Array.isArray(merged.notes) || merged.notes.length === 0) &&
+          Array.isArray(prev.notes) &&
+          prev.notes.length > 0
+        ) {
+          merged.notes = prev.notes;
+        }
+        state.detailsById[updated.id] = merged;
+        state.snippets = state.snippets.map(function (item) {
+          return item && item.id === updated.id ? merged : item;
+        });
+      }
+
+      function findPlaceRecordByTag(tag) {
+        for (var i = 0; i < state.places.length; i += 1) {
+          if (placeTagOfRecord(state.places[i]) === tag) return state.places[i];
+        }
+        return null;
+      }
+
       function renderSnippets() {
         var d = dict();
+        var ro = isReadOnlyMode();
         elList.textContent = '';
+        var hasFilters = Boolean(
+          state.query.trim() ||
+          state.placeFilter ||
+          state.sourceFilter ||
+          state.statusFilter !== 'active'
+        );
         if (!state.snippets || state.snippets.length === 0) {
           var empty = document.createElement('div');
           empty.className = 'empty';
           var et = document.createElement('div');
           et.className = 'empty-title';
-          et.textContent = state.query.trim() ? d.noMatchTitle : d.emptyTitle;
+          et.textContent = hasFilters ? d.noMatchTitle : d.emptyTitle;
           var ed = document.createElement('div');
-          ed.textContent = state.query.trim() ? d.noMatchDesc : d.emptyDesc;
+          ed.textContent = hasFilters ? d.noMatchDesc : d.emptyDesc;
           empty.appendChild(et);
           empty.appendChild(ed);
           elList.appendChild(empty);
@@ -762,6 +1284,9 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         }
 
         var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
+        var activePlaces = state.places.filter(function (p) {
+          return p && !p.archived && Boolean(placeTagOfRecord(p));
+        });
         var items = state.snippets.slice();
         if (state.scope === 'current') {
           items.sort(compareByPosition);
@@ -779,7 +1304,10 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           meta.className = 'card-meta';
 
           var statusPill = document.createElement('span');
-          var statusClass = s.status === 'pending' ? 'pill-pending' : 'pill-ready';
+          var statusClass =
+            s.status === 'pending'
+              ? 'pill-pending'
+              : (s.status === 'synthesized' ? 'pill-synth' : 'pill-ready');
           statusPill.className = 'pill ' + statusClass;
           statusPill.textContent =
             s.status === 'pending'
@@ -837,6 +1365,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
             var jumpBtn = document.createElement('button');
             jumpBtn.type = 'button';
             jumpBtn.className = 'btn btn-primary';
+            jumpBtn.setAttribute('data-action', 'jump');
             jumpBtn.textContent = d.jump;
             jumpBtn.addEventListener('click', function () {
               var jumpPayload = { id: s.id };
@@ -858,6 +1387,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           var quoteBtn = document.createElement('button');
           quoteBtn.type = 'button';
           quoteBtn.className = 'btn';
+          quoteBtn.setAttribute('data-action', 'quote');
           quoteBtn.textContent = d.quote;
           quoteBtn.addEventListener('click', function () {
             apiFetch('/api/insert-quote', {
@@ -882,6 +1412,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           var newChatBtn = document.createElement('button');
           newChatBtn.type = 'button';
           newChatBtn.className = 'btn';
+          newChatBtn.setAttribute('data-action', 'new-chat');
           newChatBtn.textContent = d.newChat;
           newChatBtn.addEventListener('click', function () {
             apiFetch('/api/new-conversation', {
@@ -898,6 +1429,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           var copyBtn = document.createElement('button');
           copyBtn.type = 'button';
           copyBtn.className = 'btn';
+          copyBtn.setAttribute('data-action', 'copy');
           copyBtn.textContent = d.copyVerbatim;
           copyBtn.addEventListener('click', function () {
             copyTextSafe(s.verbatimText || '').then(function (ok) {
@@ -906,10 +1438,108 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           });
           actions.appendChild(copyBtn);
 
+          var detailObj = state.detailsById[s.id] || s;
+          var noteCount = Array.isArray(detailObj.notes) ? detailObj.notes.length : 0;
+          var detailsBtn = document.createElement('button');
+          detailsBtn.type = 'button';
+          detailsBtn.className = 'btn';
+          detailsBtn.setAttribute('data-action', 'details');
+          detailsBtn.textContent = noteCount > 0 ? (d.details + ' (' + noteCount + ')') : d.details;
+          detailsBtn.addEventListener('click', function () {
+            var nextOpen = !state.detailOpenIds[s.id];
+            state.detailOpenIds[s.id] = nextOpen;
+            if (nextOpen && !state.detailsById[s.id]) {
+              state.detailLoadingIds[s.id] = true;
+              renderSnippets();
+              apiFetch('/api/snippets/' + encodeURIComponent(s.id))
+                .then(function (res) {
+                  if (res && res.snippet) {
+                    mergeUpdatedSnippet(res.snippet);
+                  }
+                })
+                .catch(function (err) {
+                  showToast(err && err.message ? err.message : 'Error');
+                })
+                .then(function () {
+                  delete state.detailLoadingIds[s.id];
+                  renderSnippets();
+                });
+            } else {
+              renderSnippets();
+            }
+          });
+          actions.appendChild(detailsBtn);
+
+          var editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn';
+          editBtn.setAttribute('data-action', 'edit');
+          editBtn.textContent = d.edit;
+          editBtn.disabled = ro;
+          editBtn.addEventListener('click', function () {
+            if (isReadOnlyMode()) return;
+            if (state.editingId === s.id) {
+              state.editingId = null;
+              state.editDraft = null;
+            } else {
+              var initialCustomTags = extractEditableCustomTags(s);
+              state.deletingId = null;
+              state.editingId = s.id;
+              state.editDraft = {
+                title: s.title || '',
+                sessionTopic: s.sessionTopic || '',
+                contextSummary: s.contextSummary || '',
+                keywords: Array.isArray(s.keywords) ? s.keywords.join(', ') : '',
+                customTagsText: initialCustomTags.join(' '),
+                initialCustomTags: initialCustomTags
+              };
+            }
+            renderSnippets();
+          });
+          actions.appendChild(editBtn);
+
+          var archiveBtn = document.createElement('button');
+          archiveBtn.type = 'button';
+          archiveBtn.className = 'btn';
+          archiveBtn.setAttribute('data-action', 'toggle-archive');
+          var isArchived = s.status === 'synthesized';
+          archiveBtn.textContent = isArchived ? d.unarchive : d.archive;
+          archiveBtn.disabled = ro;
+          archiveBtn.addEventListener('click', function () {
+            if (isReadOnlyMode()) return;
+            apiFetch('/api/snippets/' + encodeURIComponent(s.id), {
+              method: 'PATCH',
+              body: JSON.stringify({ archived: !isArchived })
+            }).then(function (res) {
+              if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
+              showToast(isArchived ? d.unarchivedOk : d.archivedOk);
+              loadAll();
+            }).catch(function (err) {
+              showToast(err && err.message ? err.message : 'Error');
+            });
+          });
+          actions.appendChild(archiveBtn);
+
+          var deleteBtn = document.createElement('button');
+          deleteBtn.type = 'button';
+          deleteBtn.className = 'btn';
+          deleteBtn.setAttribute('data-action', 'delete');
+          deleteBtn.textContent = d.deleteAction;
+          deleteBtn.disabled = ro;
+          deleteBtn.addEventListener('click', function () {
+            if (isReadOnlyMode()) return;
+            state.editingId = null;
+            state.editDraft = null;
+            state.deletingId = state.deletingId === s.id ? null : s.id;
+            renderSnippets();
+          });
+          actions.appendChild(deleteBtn);
+
           if ((s.verbatimText || '').length > 180) {
             var expandBtn = document.createElement('button');
             expandBtn.type = 'button';
             expandBtn.className = 'btn';
+            expandBtn.setAttribute('data-action', 'expand');
             expandBtn.textContent = expanded ? d.collapse : d.expand;
             expandBtn.addEventListener('click', function () {
               state.expandedIds[s.id] = !expanded;
@@ -919,37 +1549,530 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           }
 
           card.appendChild(actions);
+
+          var placeTags = extractPlaceTags(s);
+          var assignedMap = {};
+          placeTags.forEach(function (pt) { assignedMap[pt] = true; });
+          var unassignedPlaces = activePlaces.filter(function (p) {
+            return !assignedMap[placeTagOfRecord(p)];
+          });
+
+          if (placeTags.length > 0 || (!ro && unassignedPlaces.length > 0)) {
+            var placesRow = document.createElement('div');
+            placesRow.className = 'card-places';
+
+            placeTags.forEach(function (pt) {
+              var chip = document.createElement('span');
+              chip.className = 'place-chip';
+              chip.setAttribute('data-place-chip', pt);
+              var rec = findPlaceRecordByTag(pt);
+              var chipText = document.createElement('span');
+              chipText.textContent = rec && rec.title ? (rec.title + ' · #' + pt) : ('#' + pt);
+              chip.appendChild(chipText);
+              if (!ro) {
+                var rmBtn = document.createElement('button');
+                rmBtn.type = 'button';
+                rmBtn.className = 'chip-remove';
+                rmBtn.setAttribute('data-remove-place', pt);
+                rmBtn.textContent = '×';
+                rmBtn.addEventListener('click', function () {
+                  if (isReadOnlyMode()) return;
+                  apiFetch('/api/snippets/' + encodeURIComponent(s.id), {
+                    method: 'PATCH',
+                    body: JSON.stringify({ removeTags: [pt] })
+                  }).then(function (res) {
+                    if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
+                    showToast(d.placeUpdatedOk);
+                    renderSnippets();
+                    loadAll();
+                  }).catch(function (err) {
+                    showToast(err && err.message ? err.message : 'Error');
+                  });
+                });
+                chip.appendChild(rmBtn);
+              }
+              placesRow.appendChild(chip);
+            });
+
+            if (!ro && unassignedPlaces.length > 0) {
+              var addSelect = document.createElement('select');
+              addSelect.className = 'place-add-select';
+              addSelect.setAttribute('data-place-add', s.id);
+              var placeholderOpt = document.createElement('option');
+              placeholderOpt.value = '';
+              placeholderOpt.textContent = d.addPlacePlaceholder;
+              addSelect.appendChild(placeholderOpt);
+              unassignedPlaces.forEach(function (p) {
+                var tag = placeTagOfRecord(p);
+                var opt = document.createElement('option');
+                opt.value = tag;
+                opt.textContent = p.title ? (p.title + ' (#' + tag + ')') : ('#' + tag);
+                addSelect.appendChild(opt);
+              });
+              addSelect.addEventListener('change', function () {
+                var chosen = addSelect.value;
+                if (!chosen || isReadOnlyMode()) return;
+                apiFetch('/api/snippets/' + encodeURIComponent(s.id), {
+                  method: 'PATCH',
+                  body: JSON.stringify({ addTags: [chosen] })
+                }).then(function (res) {
+                  if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
+                  showToast(d.placeUpdatedOk);
+                  renderSnippets();
+                  loadAll();
+                }).catch(function (err) {
+                  showToast(err && err.message ? err.message : 'Error');
+                });
+              });
+              placesRow.appendChild(addSelect);
+            }
+
+            card.appendChild(placesRow);
+          }
+
+          if (state.deletingId === s.id && !ro) {
+            var confirmBar = document.createElement('div');
+            confirmBar.className = 'card-confirm-bar';
+            confirmBar.setAttribute('data-delete-confirm', s.id);
+            var confirmMsg = document.createElement('span');
+            confirmMsg.textContent = d.confirmDeletePrompt;
+            confirmBar.appendChild(confirmMsg);
+
+            var confirmBtns = document.createElement('div');
+            confirmBtns.className = 'confirm-actions';
+
+            var confirmDelBtn = document.createElement('button');
+            confirmDelBtn.type = 'button';
+            confirmDelBtn.className = 'btn btn-danger';
+            confirmDelBtn.setAttribute('data-action', 'confirm-delete');
+            confirmDelBtn.textContent = d.confirmDelete;
+            confirmDelBtn.addEventListener('click', function () {
+              apiFetch('/api/snippets/' + encodeURIComponent(s.id), {
+                method: 'DELETE'
+              }).then(function () {
+                state.deletingId = null;
+                delete state.detailsById[s.id];
+                delete state.detailOpenIds[s.id];
+                showToast(d.deletedOk);
+                loadAll();
+              }).catch(function (err) {
+                showToast(err && err.message ? err.message : 'Error');
+              });
+            });
+            confirmBtns.appendChild(confirmDelBtn);
+
+            var cancelDelBtn = document.createElement('button');
+            cancelDelBtn.type = 'button';
+            cancelDelBtn.className = 'btn';
+            cancelDelBtn.setAttribute('data-action', 'cancel-delete');
+            cancelDelBtn.textContent = d.cancel;
+            cancelDelBtn.addEventListener('click', function () {
+              state.deletingId = null;
+              renderSnippets();
+            });
+            confirmBtns.appendChild(cancelDelBtn);
+
+            confirmBar.appendChild(confirmBtns);
+            card.appendChild(confirmBar);
+          }
+
+          if (state.editingId === s.id && state.editDraft && !ro) {
+            var draft = state.editDraft;
+            var editPanel = document.createElement('div');
+            editPanel.className = 'card-panel';
+            editPanel.setAttribute('data-edit-panel', s.id);
+
+            function appendField(labelText, fieldKey, isTextarea) {
+              var grp = document.createElement('div');
+              grp.className = 'field-group';
+              var lbl = document.createElement('label');
+              lbl.className = 'field-label';
+              lbl.textContent = labelText;
+              grp.appendChild(lbl);
+              var inp = document.createElement(isTextarea ? 'textarea' : 'input');
+              if (!isTextarea) inp.type = 'text';
+              inp.className = isTextarea ? 'field-textarea' : 'field-input';
+              inp.setAttribute('data-edit-field', fieldKey);
+              inp.value = draft[fieldKey] || '';
+              inp.addEventListener('input', function () {
+                draft[fieldKey] = inp.value;
+              });
+              grp.appendChild(inp);
+              editPanel.appendChild(grp);
+            }
+
+            appendField(d.fieldTitle, 'title', false);
+            appendField(d.fieldSession, 'sessionTopic', false);
+            appendField(d.fieldContext, 'contextSummary', true);
+            appendField(d.fieldKeywords, 'keywords', false);
+            appendField(d.fieldCustomTags, 'customTagsText', false);
+
+            var editActions = document.createElement('div');
+            editActions.className = 'form-actions';
+
+            var cancelEditBtn = document.createElement('button');
+            cancelEditBtn.type = 'button';
+            cancelEditBtn.className = 'btn';
+            cancelEditBtn.setAttribute('data-action', 'cancel-edit');
+            cancelEditBtn.textContent = d.cancel;
+            cancelEditBtn.addEventListener('click', function () {
+              state.editingId = null;
+              state.editDraft = null;
+              renderSnippets();
+            });
+            editActions.appendChild(cancelEditBtn);
+
+            var saveEditBtn = document.createElement('button');
+            saveEditBtn.type = 'button';
+            saveEditBtn.className = 'btn btn-primary';
+            saveEditBtn.setAttribute('data-action', 'save-edit');
+            saveEditBtn.textContent = d.save;
+            saveEditBtn.addEventListener('click', function () {
+              var patch = {};
+              if (draft.title !== (s.title || '')) {
+                patch.title = draft.title;
+              }
+              if (draft.sessionTopic !== (s.sessionTopic || '')) {
+                patch.sessionTopic = draft.sessionTopic;
+              }
+              if (draft.contextSummary !== (s.contextSummary || '')) {
+                patch.contextSummary = draft.contextSummary;
+              }
+              var nextKeywords = String(draft.keywords || '')
+                .split(',')
+                .map(function (k) { return k.trim(); })
+                .filter(Boolean);
+              var origKeywords = Array.isArray(s.keywords) ? s.keywords : [];
+              if (JSON.stringify(nextKeywords) !== JSON.stringify(origKeywords)) {
+                patch.keywords = nextKeywords;
+              }
+
+              var nextCustomTags = parseCustomTagsText(draft.customTagsText);
+              var initialCustomTags = Array.isArray(draft.initialCustomTags) ? draft.initialCustomTags : [];
+              var initMap = {};
+              initialCustomTags.forEach(function (t) { initMap[t.toLowerCase()] = true; });
+              var nextMap = {};
+              nextCustomTags.forEach(function (t) { nextMap[t.toLowerCase()] = true; });
+              var addTags = nextCustomTags.filter(function (t) { return !initMap[t.toLowerCase()]; });
+              var removeTags = initialCustomTags.filter(function (t) { return !nextMap[t.toLowerCase()]; });
+              if (addTags.length > 0) patch.addTags = addTags;
+              if (removeTags.length > 0) patch.removeTags = removeTags;
+
+              if (Object.keys(patch).length === 0) {
+                state.editingId = null;
+                state.editDraft = null;
+                renderSnippets();
+                return;
+              }
+
+              apiFetch('/api/snippets/' + encodeURIComponent(s.id), {
+                method: 'PATCH',
+                body: JSON.stringify(patch)
+              }).then(function (res) {
+                if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
+                state.editingId = null;
+                state.editDraft = null;
+                showToast(d.savedOk);
+                renderSnippets();
+                loadAll();
+              }).catch(function (err) {
+                showToast(err && err.message ? err.message : 'Error');
+              });
+            });
+            editActions.appendChild(saveEditBtn);
+
+            editPanel.appendChild(editActions);
+            card.appendChild(editPanel);
+          }
+
+          if (state.detailOpenIds[s.id]) {
+            var detailPanel = document.createElement('div');
+            detailPanel.className = 'card-panel';
+            detailPanel.setAttribute('data-details-panel', s.id);
+
+            if (state.detailLoadingIds[s.id]) {
+              var loadingEl = document.createElement('div');
+              loadingEl.className = 'card-ctx';
+              loadingEl.textContent = d.loadingDetails;
+              detailPanel.appendChild(loadingEl);
+            } else {
+              var full = state.detailsById[s.id] || s;
+              var cc = full.conversationContext || null;
+
+              var ctxTitle = document.createElement('div');
+              ctxTitle.className = 'panel-section-title';
+              ctxTitle.textContent = d.contextHeading;
+              detailPanel.appendChild(ctxTitle);
+
+              var ctxBlock = document.createElement('div');
+              ctxBlock.className = 'ctx-block';
+              var hasAnyCtx = false;
+
+              if (cc && cc.sessionOpening) {
+                hasAnyCtx = true;
+                var openRow = document.createElement('div');
+                openRow.className = 'ctx-item';
+                var openLbl = document.createElement('span');
+                openLbl.className = 'ctx-item-label';
+                openLbl.textContent = d.sessionOpeningLabel;
+                var openVal = document.createElement('span');
+                openVal.textContent = cc.sessionOpening;
+                openRow.appendChild(openLbl);
+                openRow.appendChild(openVal);
+                ctxBlock.appendChild(openRow);
+              }
+              if (cc && cc.pageLead) {
+                hasAnyCtx = true;
+                var leadRow = document.createElement('div');
+                leadRow.className = 'ctx-item';
+                var leadLbl = document.createElement('span');
+                leadLbl.className = 'ctx-item-label';
+                leadLbl.textContent = d.pageLeadLabel;
+                var leadVal = document.createElement('span');
+                leadVal.textContent = cc.pageLead;
+                leadRow.appendChild(leadLbl);
+                leadRow.appendChild(leadVal);
+                ctxBlock.appendChild(leadRow);
+              }
+              if (cc && cc.prompt) {
+                hasAnyCtx = true;
+                var promptRow = document.createElement('div');
+                promptRow.className = 'ctx-item';
+                var promptLbl = document.createElement('span');
+                promptLbl.className = 'ctx-item-label';
+                promptLbl.textContent = d.promptLabel;
+                var promptVal = document.createElement('span');
+                promptVal.textContent = cc.prompt;
+                promptRow.appendChild(promptLbl);
+                promptRow.appendChild(promptVal);
+                ctxBlock.appendChild(promptRow);
+              }
+              if (cc && Array.isArray(cc.recentTurns) && cc.recentTurns.length > 0) {
+                hasAnyCtx = true;
+                var turnsLbl = document.createElement('div');
+                turnsLbl.className = 'ctx-item-label';
+                turnsLbl.textContent = d.recentTurnsLabel;
+                ctxBlock.appendChild(turnsLbl);
+                var turnsList = document.createElement('div');
+                turnsList.className = 'turn-list';
+                cc.recentTurns.forEach(function (turn) {
+                  var tEl = document.createElement('div');
+                  tEl.className = 'ctx-item';
+                  tEl.textContent = (turn.role ? (turn.role + ': ') : '') + (turn.text || '');
+                  turnsList.appendChild(tEl);
+                });
+                ctxBlock.appendChild(turnsList);
+              }
+              if (!hasAnyCtx) {
+                var noCtx = document.createElement('div');
+                noCtx.className = 'card-ctx';
+                noCtx.textContent = d.noContext;
+                ctxBlock.appendChild(noCtx);
+              }
+              detailPanel.appendChild(ctxBlock);
+
+              var notesTitle = document.createElement('div');
+              notesTitle.className = 'panel-section-title';
+              var notesArr = Array.isArray(full.notes) ? full.notes : [];
+              notesTitle.textContent = d.notesHeading + ' (' + notesArr.length + ')';
+              detailPanel.appendChild(notesTitle);
+
+              if (notesArr.length === 0) {
+                var emptyNote = document.createElement('div');
+                emptyNote.className = 'card-ctx';
+                emptyNote.textContent = d.noNotes;
+                detailPanel.appendChild(emptyNote);
+              } else {
+                var noteList = document.createElement('div');
+                noteList.className = 'note-list';
+                notesArr.forEach(function (note) {
+                  var nEl = document.createElement('div');
+                  nEl.className = 'note-item';
+                  var nMeta = document.createElement('div');
+                  nMeta.className = 'note-meta';
+                  var nAuthor = document.createElement('span');
+                  nAuthor.textContent = note.author || 'Note';
+                  var nTime = document.createElement('span');
+                  nTime.textContent = formatTime(note.createdAt);
+                  nMeta.appendChild(nAuthor);
+                  nMeta.appendChild(nTime);
+                  var nBody = document.createElement('div');
+                  nBody.className = 'note-body';
+                  nBody.textContent = note.content || '';
+                  nEl.appendChild(nMeta);
+                  nEl.appendChild(nBody);
+                  noteList.appendChild(nEl);
+                });
+                detailPanel.appendChild(noteList);
+              }
+
+              var noteInput = document.createElement('textarea');
+              noteInput.className = 'field-textarea';
+              noteInput.setAttribute('data-note-input', s.id);
+              noteInput.placeholder = ro ? d.noteReadOnlyPlaceholder : d.notePlaceholder;
+              noteInput.disabled = ro;
+              noteInput.value = state.noteDrafts[s.id] || '';
+              noteInput.addEventListener('input', function () {
+                state.noteDrafts[s.id] = noteInput.value;
+              });
+              detailPanel.appendChild(noteInput);
+
+              var noteActions = document.createElement('div');
+              noteActions.className = 'form-actions';
+              var noteSubmitBtn = document.createElement('button');
+              noteSubmitBtn.type = 'button';
+              noteSubmitBtn.className = 'btn btn-primary';
+              noteSubmitBtn.setAttribute('data-action', 'submit-note');
+              noteSubmitBtn.textContent = d.addNote;
+              noteSubmitBtn.disabled = ro;
+              noteSubmitBtn.addEventListener('click', function () {
+                if (isReadOnlyMode()) return;
+                var text = String(state.noteDrafts[s.id] || noteInput.value || '').trim();
+                if (!text) return;
+                apiFetch('/api/snippets/' + encodeURIComponent(s.id) + '/notes', {
+                  method: 'POST',
+                  body: JSON.stringify({ text: text })
+                }).then(function (res) {
+                  state.noteDrafts[s.id] = '';
+                  if (res && res.snippet) {
+                    mergeUpdatedSnippet(res.snippet);
+                  }
+                  showToast(d.noteAddedOk);
+                  renderSnippets();
+                }).catch(function (err) {
+                  showToast(err && err.message ? err.message : 'Error');
+                });
+              });
+              noteActions.appendChild(noteSubmitBtn);
+              detailPanel.appendChild(noteActions);
+            }
+
+            card.appendChild(detailPanel);
+          }
+
           elList.appendChild(card);
         });
       }
 
-      function loadAll() {
+      function triggerExport(format) {
+        var d = dict();
+        var qs = buildFilterQueryString({ format: format, lang: state.lang });
+        var headers = {};
+        var token = getToken();
+        if (token) headers['X-Sidecar-Token'] = token;
+        return fetch('/api/export' + qs, { headers: headers })
+          .then(function (res) {
+            if (!res.ok) {
+              return res.json().catch(function () { return {}; }).then(function (data) {
+                throw new Error(data.error || ('HTTP ' + res.status));
+              });
+            }
+            return res.text();
+          })
+          .then(function (text) {
+            var ext = format === 'json' ? 'json' : 'md';
+            var mime = format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+            var filename = 'coding-rewind-export.' + ext;
+            if (typeof Blob === 'function' && window.URL && typeof window.URL.createObjectURL === 'function') {
+              var blob = new Blob([text], { type: mime });
+              var url = window.URL.createObjectURL(blob);
+              var link = document.createElement('a');
+              link.href = url;
+              link.download = filename;
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+              setTimeout(function () {
+                try { window.URL.revokeObjectURL(url); } catch (_) {}
+              }, 1000);
+            }
+            showToast(format === 'json' ? d.exportedJsonOk : d.exportedMdOk);
+          })
+          .catch(function (err) {
+            showToast(err && err.message ? err.message : 'Error');
+          });
+      }
+
+      function handleImportText(rawText) {
+        var d = dict();
+        var parsed;
+        try {
+          parsed = JSON.parse(String(rawText || ''));
+        } catch (_) {
+          showToast(d.importInvalidJson);
+          return Promise.resolve();
+        }
+        return apiFetch('/api/import', {
+          method: 'POST',
+          body: JSON.stringify(parsed)
+        }).then(function (res) {
+          var msg = d.importSummary
+            .replace('{imported}', String(res.imported || 0))
+            .replace('{skipped}', String(res.skipped || 0));
+          showToast(msg);
+          return loadAll();
+        }).catch(function (err) {
+          showToast(err && err.message ? err.message : 'Error');
+        });
+      }
+
+      function loadAll(opts) {
+        var isBackground = Boolean(opts && opts.background);
         return apiFetch('/api/health')
           .then(function (healthData) {
-            state.health = healthData || { cdp: { connected: false } };
+            state.health = healthData || { cdp: { connected: false }, readOnly: false };
             if (!state.scopeInitialized) {
               state.scope = getActiveConversationId() ? 'current' : 'all';
               state.scopeInitialized = true;
+            }
+            if (isReadOnlyMode()) {
+              state.editingId = null;
+              state.editDraft = null;
+              state.deletingId = null;
             }
             renderLabels();
             renderHealth();
           })
           .catch(function () {})
           .then(function () {
-            var convId = getActiveConversationId();
-            var qs =
-              '?q=' + encodeURIComponent(state.query.trim()) +
-              '&scope=' + encodeURIComponent(state.scope) +
-              '&window=' + encodeURIComponent(state.windowMode) +
-              (convId ? '&conversationId=' + encodeURIComponent(convId) : '');
-            return apiFetch('/api/snippets' + qs);
+            return apiFetch('/api/places')
+              .then(function (placesData) {
+                if (placesData && Array.isArray(placesData.places)) {
+                  state.places = placesData.places;
+                }
+              })
+              .catch(function () {});
+          })
+          .then(function () {
+            return apiFetch('/api/snippets' + buildFilterQueryString());
           })
           .then(function (data) {
             state.snippets = Array.isArray(data && data.snippets) ? data.snippets : [];
-            renderSnippets();
+            if (data && typeof data.readOnly === 'boolean') {
+              state.health.readOnly = data.readOnly;
+            }
+            if (data && data.counts && typeof data.counts === 'object') {
+              state.counts = {
+                current: Number(data.counts.current) || 0,
+                all: Number(data.counts.all) || 0
+              };
+            } else {
+              var len = state.snippets.length;
+              state.counts = {
+                current: state.scope === 'current' ? len : state.counts.current,
+                all: state.scope === 'all' ? len : Math.max(state.counts.all, len)
+              };
+            }
+            renderLabels();
+            renderHealth();
+            if (!(isBackground && isUserEditing())) {
+              renderSnippets();
+            }
           })
           .catch(function (err) {
-            showToast(err && err.message ? err.message : 'Error');
+            if (!isBackground) {
+              showToast(err && err.message ? err.message : 'Error');
+            }
           });
       }
 
@@ -998,16 +2121,81 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         loadAll();
       });
 
-      elRefreshBtn.addEventListener('click', loadAll);
+      elRefreshBtn.addEventListener('click', function () {
+        loadAll();
+      });
+
       elSearchInput.addEventListener('input', function () {
         state.query = elSearchInput.value;
         loadAll();
       });
 
+      if (elPlaceFilter) {
+        elPlaceFilter.addEventListener('change', function () {
+          state.placeFilter = elPlaceFilter.value || '';
+          loadAll();
+        });
+      }
+
+      if (elSourceFilter) {
+        elSourceFilter.addEventListener('change', function () {
+          state.sourceFilter = elSourceFilter.value || '';
+          loadAll();
+        });
+      }
+
+      if (elStatusFilter) {
+        elStatusFilter.addEventListener('change', function () {
+          state.statusFilter = elStatusFilter.value || 'active';
+          loadAll();
+        });
+      }
+
+      if (elExportMdBtn) {
+        elExportMdBtn.addEventListener('click', function () {
+          triggerExport('md');
+        });
+      }
+
+      if (elExportJsonBtn) {
+        elExportJsonBtn.addEventListener('click', function () {
+          triggerExport('json');
+        });
+      }
+
+      if (elImportJsonBtn) {
+        elImportJsonBtn.addEventListener('click', function () {
+          if (isReadOnlyMode() || !elImportFileInput) return;
+          elImportFileInput.click();
+        });
+      }
+
+      if (elImportFileInput) {
+        elImportFileInput.addEventListener('change', function () {
+          var files = elImportFileInput.files;
+          var file = files && files[0];
+          if (!file) return;
+          var done = function () {
+            try { elImportFileInput.value = ''; } catch (_) {}
+          };
+          if (typeof file.text === 'function') {
+            file.text().then(handleImportText).then(done, done);
+          } else if (typeof FileReader === 'function') {
+            var reader = new FileReader();
+            reader.onload = function () {
+              handleImportText(reader.result).then(done, done);
+            };
+            reader.readAsText(file);
+          }
+        });
+      }
+
       renderLabels();
       renderHealth();
       loadAll();
-      setInterval(loadAll, 5000);
+      setInterval(function () {
+        loadAll({ background: true });
+      }, 5000);
     })();
   </script>
 </body>
@@ -1037,30 +2225,102 @@ export async function startWebUi({
   const preloadPath = findPreloadJs(env);
   let actualPort = effectivePort;
 
+  const isBridgeReadOnly = () =>
+    Boolean(cliBridge && typeof cliBridge.isReadOnly === 'function' && cliBridge.isReadOnly());
+
+  function sendMappedWriteError(res, err, fallbackMessage) {
+    if (err && typeof err.statusCode === 'number') {
+      sendJson(res, err.statusCode, { ok: false, error: err.message || fallbackMessage });
+      return;
+    }
+    if (isReadOnlyError(err)) {
+      sendJson(res, 403, {
+        ok: false,
+        error: err?.message || 'Write access is disabled in read-only mode',
+        readOnly: true,
+      });
+      return;
+    }
+    if (isSnippetNotFoundError(err)) {
+      sendJson(res, 404, { ok: false, error: err?.message || 'Snippet not found' });
+      return;
+    }
+    sendJson(res, 502, { ok: false, error: err?.message || fallbackMessage });
+  }
+
+  async function querySnippets(params, { defaultLimit } = {}) {
+    const queryOptions = { window: params.window };
+    if (params.status) queryOptions.status = params.status;
+    if (params.source) queryOptions.source = params.source;
+    if (params.place) queryOptions.place = params.place;
+    if (params.unplaced) queryOptions.unplaced = true;
+    const effectiveLimit = params.limit ?? defaultLimit;
+    if (effectiveLimit !== undefined) queryOptions.limit = effectiveLimit;
+
+    let result;
+    try {
+      result = params.q
+        ? await cliBridge.searchSnippets(params.q, queryOptions)
+        : await cliBridge.listSnippets(queryOptions);
+    } catch (err) {
+      if (err && typeof err.statusCode === 'number') throw err;
+      throw makeHttpError(502, err?.message || 'Failed to query snippets');
+    }
+
+    const allSnippets = Array.isArray(result?.snippets) ? result.snippets : [];
+    let activeConversationId = params.conversationId;
+    if (!activeConversationId && host && typeof host.getActiveConversation === 'function') {
+      try {
+        const active = await host.getActiveConversation();
+        activeConversationId = active?.conversationId || '';
+      } catch {
+      }
+    }
+
+    const currentSnippets = activeConversationId
+      ? allSnippets
+          .filter((s) => snippetMatchesConversation(s, activeConversationId))
+          .sort(compareSnippetsByPosition)
+      : [];
+    const snippets = params.scope === 'current' ? currentSnippets : allSnippets;
+    const counts = {
+      current: currentSnippets.length,
+      all: allSnippets.length,
+    };
+
+    return {
+      snippets,
+      counts,
+      totalCount: allSnippets.length,
+      filteredCount: snippets.length,
+      scope: params.scope,
+      activeConversationId,
+      resolution: result?.resolution ?? null,
+      pendingOutboxCount: Number(result?.pendingOutboxCount || 0),
+    };
+  }
+
   async function resolveSnippet(body) {
     if (body.snippet && typeof body.snippet === 'object' && !Array.isArray(body.snippet)) {
       return body.snippet;
     }
     if (typeof body.id === 'string' && body.id.trim()) {
       if (!cliBridge || typeof cliBridge.getSnippet !== 'function') {
-        const err = new Error('CLI bridge unavailable');
-        err.statusCode = 503;
-        throw err;
+        throw makeHttpError(503, 'CLI bridge unavailable');
       }
       try {
         const snippet = await cliBridge.getSnippet(body.id.trim());
         if (!snippet || typeof snippet !== 'object') {
-          const err = new Error('Snippet not found');
-          err.statusCode = 404;
-          throw err;
+          throw makeHttpError(404, 'Snippet not found');
         }
         return snippet;
       } catch (cause) {
         if (cause && typeof cause.statusCode === 'number') throw cause;
         const notFound = isSnippetNotFoundError(cause);
-        const err = new Error(cause?.message || (notFound ? 'Snippet not found' : 'Failed to load snippet'));
-        err.statusCode = notFound ? 404 : 502;
-        throw err;
+        throw makeHttpError(
+          notFound ? 404 : 502,
+          cause?.message || (notFound ? 'Snippet not found' : 'Failed to load snippet')
+        );
       }
     }
     return null;
@@ -1128,8 +2388,28 @@ export async function startWebUi({
             activeConversationId: cdp.activeConversationId || '',
             activeConversationTitle: cdp.activeConversationTitle || '',
             cliAvailable: Boolean(cliBridge && (typeof cliBridge.isAvailable !== 'function' || cliBridge.isAvailable())),
+            readOnly: isBridgeReadOnly(),
             manualCommand: effectiveManualCommand,
           });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/places') {
+          if (!cliBridge || typeof cliBridge.listPlaces !== 'function') {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          const includeArchived = isTruthyParam(url.searchParams.get('all'));
+          try {
+            const result = await cliBridge.listPlaces({ includeArchived });
+            sendJson(res, 200, {
+              ok: true,
+              places: Array.isArray(result?.places) ? result.places : [],
+              resolution: result?.resolution ?? null,
+            });
+          } catch (err) {
+            sendJson(res, 502, { ok: false, error: err?.message || 'Failed to list places' });
+          }
           return;
         }
 
@@ -1138,50 +2418,133 @@ export async function startWebUi({
             sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
             return;
           }
-          const q = (url.searchParams.get('q') || '').trim();
-          const scope = (url.searchParams.get('scope') || 'all').trim().toLowerCase();
-          const win = (url.searchParams.get('window') || '72h').trim();
-          const explicitConvId = (url.searchParams.get('conversationId') || '').trim();
+          const params = parseSnippetQueryParams(url);
+          const queried = await querySnippets(params);
+          sendJson(res, 200, {
+            ok: true,
+            ...queried,
+            readOnly: isBridgeReadOnly(),
+          });
+          return;
+        }
 
-          let result;
+        if (method === 'GET' && pathname === '/api/export') {
+          if (!cliBridge) {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          const format = (url.searchParams.get('format') || 'md').trim().toLowerCase();
+          if (format !== 'md' && format !== 'json') {
+            sendJson(res, 400, { ok: false, error: "Invalid export format. Expected 'md' or 'json'." });
+            return;
+          }
+          const lang = (url.searchParams.get('lang') || 'zh-CN').trim() || 'zh-CN';
+          const params = parseSnippetQueryParams(url);
+          const queried = await querySnippets(params, { defaultLimit: 500 });
+          if (format === 'json') {
+            const body = JSON.stringify(exportSnippetsJson(queried.snippets), null, 2);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="coding-rewind-export.json"',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Length': Buffer.byteLength(body, 'utf8'),
+            });
+            res.end(body);
+          } else {
+            const body = exportSnippetsMarkdown(queried.snippets, { language: lang });
+            res.writeHead(200, {
+              'Content-Type': 'text/markdown; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="coding-rewind-export.md"',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Length': Buffer.byteLength(body, 'utf8'),
+            });
+            res.end(body);
+          }
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/import') {
+          if (
+            !cliBridge ||
+            typeof cliBridge.createSnippet !== 'function' ||
+            typeof cliBridge.listSnippets !== 'function'
+          ) {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          if (isBridgeReadOnly()) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Write access is disabled in read-only mode',
+              readOnly: true,
+            });
+            return;
+          }
+          const body = await readJsonBody(req, MAX_IMPORT_BODY_BYTES);
+          parseImportPayload(body);
+
+          let existingResult;
           try {
-            result = q
-              ? await cliBridge.searchSnippets(q, { window: win })
-              : await cliBridge.listSnippets({ window: win });
+            existingResult = await cliBridge.listSnippets({
+              window: 'all',
+              status: 'all',
+              limit: 500,
+            });
           } catch (err) {
-            sendJson(res, 502, { ok: false, error: err?.message || 'Failed to query snippets' });
+            sendJson(res, 502, { ok: false, error: err?.message || 'Failed to load existing snippets' });
             return;
           }
 
-          let snippets = Array.isArray(result?.snippets) ? result.snippets : [];
-          let activeConversationId = explicitConvId;
-          if (!activeConversationId && host && typeof host.getActiveConversation === 'function') {
-            try {
-              const active = await host.getActiveConversation();
-              activeConversationId = active?.conversationId || '';
-            } catch {
+          try {
+            const report = await importSnippets(body, {
+              existingSnippets: Array.isArray(existingResult?.snippets) ? existingResult.snippets : [],
+              createSnippet: (input) => cliBridge.createSnippet(input),
+            });
+            sendJson(res, 200, { ok: true, ...report });
+          } catch (err) {
+            sendMappedWriteError(res, err, 'Failed to import snippets');
+          }
+          return;
+        }
+
+        const noteMatch = /^\/api\/snippets\/([^/]+)\/notes$/.exec(pathname);
+        if (method === 'POST' && noteMatch) {
+          if (!cliBridge || typeof cliBridge.appendNote !== 'function') {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          const id = assertValidSnippetIdParam(noteMatch[1]);
+          const body = assertObjectBody(await readJsonBody(req));
+          if (isBridgeReadOnly()) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Write access is disabled in read-only mode',
+              readOnly: true,
+            });
+            return;
+          }
+          const text = typeof body.text === 'string' ? body.text : '';
+          if (!text.trim() || text.includes('\0') || Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
+            sendJson(res, 400, { ok: false, error: 'Invalid note text' });
+            return;
+          }
+          let author;
+          if (body.author !== undefined && body.author !== null) {
+            if (typeof body.author !== 'string' || body.author.includes('\0')) {
+              sendJson(res, 400, { ok: false, error: 'Invalid note author' });
+              return;
             }
+            const trimmedAuthor = body.author.trim();
+            if (trimmedAuthor) author = trimmedAuthor;
           }
-
-          const totalCount = snippets.length;
-          if (scope === 'current') {
-            snippets = activeConversationId
-              ? snippets
-                  .filter((s) => snippetMatchesConversation(s, activeConversationId))
-                  .sort(compareSnippetsByPosition)
-              : [];
+          try {
+            const snippet = await cliBridge.appendNote(id, { text, author });
+            sendJson(res, 200, { ok: true, snippet });
+          } catch (err) {
+            sendMappedWriteError(res, err, 'Failed to append note');
           }
-
-          sendJson(res, 200, {
-            ok: true,
-            snippets,
-            totalCount,
-            filteredCount: snippets.length,
-            scope: scope === 'current' ? 'current' : 'all',
-            activeConversationId,
-            resolution: result?.resolution ?? null,
-            pendingOutboxCount: Number(result?.pendingOutboxCount || 0),
-          });
           return;
         }
 
@@ -1200,11 +2563,61 @@ export async function startWebUi({
             }
             sendJson(res, 200, { ok: true, snippet });
           } catch (err) {
-            if (isSnippetNotFoundError(err)) {
+            if (err && typeof err.statusCode === 'number') {
+              sendJson(res, err.statusCode, { ok: false, error: err.message });
+            } else if (isSnippetNotFoundError(err)) {
               sendJson(res, 404, { ok: false, error: err?.message || 'Snippet not found' });
             } else {
               sendJson(res, 502, { ok: false, error: err?.message || 'Failed to load snippet' });
             }
+          }
+          return;
+        }
+
+        if (method === 'PATCH' && snippetMatch) {
+          if (!cliBridge || typeof cliBridge.updateSnippet !== 'function') {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          const id = assertValidSnippetIdParam(snippetMatch[1]);
+          const body = assertObjectBody(await readJsonBody(req));
+          if (isBridgeReadOnly()) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Write access is disabled in read-only mode',
+              readOnly: true,
+            });
+            return;
+          }
+          buildUpdateArgs(id, body);
+          try {
+            const snippet = await cliBridge.updateSnippet(id, body);
+            sendJson(res, 200, { ok: true, snippet });
+          } catch (err) {
+            sendMappedWriteError(res, err, 'Failed to update snippet');
+          }
+          return;
+        }
+
+        if (method === 'DELETE' && snippetMatch) {
+          if (!cliBridge || typeof cliBridge.deleteSnippet !== 'function') {
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
+            return;
+          }
+          const id = assertValidSnippetIdParam(snippetMatch[1]);
+          if (isBridgeReadOnly()) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'Write access is disabled in read-only mode',
+              readOnly: true,
+            });
+            return;
+          }
+          try {
+            const result = await cliBridge.deleteSnippet(id);
+            sendJson(res, 200, { ok: true, id, result });
+          } catch (err) {
+            sendMappedWriteError(res, err, 'Failed to delete snippet');
           }
           return;
         }
