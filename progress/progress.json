@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "9047d2a892660c44ff9d4b7cff8a5505f21456d2",
+    "main": "0071456334127537cbfabc17479c61a92995a356",
     "open_pulls": [],
     "pulls": [
       {
@@ -507,6 +507,14 @@
         "merged": true,
         "number": 64,
         "state": "closed"
+      },
+      {
+        "base": "39ec9dc533d1251af7f552a7bda00a11425506ce",
+        "head": "fa1794774bfefa4fe33060f540a0255405aeb699",
+        "merge_commit": "0071456334127537cbfabc17479c61a92995a356",
+        "merged": true,
+        "number": 65,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -586,7 +594,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-01T12:14:12.511680Z",
+  "observed_at": "2026-12-01T13:07:53.686340Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -664,21 +672,32 @@
           "id": "antigravity-pane-live-acceptance",
           "next": "用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。",
           "status": "unverified",
-          "summary": "Wave 1 P0 代码、303 项 Swift 单测、29 项 antigravity-pane 测试（含真实 RFC 6455 E2E）与全仓打包门禁已通过并合入 main（9047d2a），尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话虚拟列表滚屏高亮及当前输入框插入。",
+          "summary": "Wave 1 P0（9047d2a）与 Wave 2 P1（0071456）代码、310 项 Swift 单测、35 项 antigravity-pane 测试（含真实 RFC 6455 E2E）与全仓打包门禁已通过并合入 main，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 读写工作台、无端口降级、--remote-debugging-port=0 下的虚拟列表滚屏高亮与插入输入框，以及 HUD / 资料库内联元数据编辑。",
           "title": "Antigravity 桌面右侧栏与 CDP 真跳转实机点检"
         },
         {
-          "evidence": [],
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Wave 2 P1 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux（32s）/ macOS（12m59s）双端 CI 后 squash 合入 main",
+              "ref": 65
+            },
+            {
+              "kind": "commit",
+              "note": "PR #65 合并提交（18 files changed，310 项 Swift 测试、35 项 antigravity-pane 测试全过）",
+              "ref": "0071456"
+            }
+          ],
           "id": "antigravity-pane-p1-workspace-and-gui-edit",
-          "next": "新开会话（或 /compact 后）基于 main（9047d2a）启动 Wave 2（P1）。",
-          "status": "planned",
-          "summary": "在独立会话中将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写面板（查看与追加笔记、内联编辑标题与摘要、Places 落位与筛选、归档与删除、完整上下文抽屉、Tab 实时计数角标、批量 Markdown/JSON 导出与导入），并同步补齐原生 macOS HUD 与三栏资料库内联元数据编辑。",
+          "next": "安装新版应用完成桌面实机点检，并在新会话推进 Wave 3（P2）。",
+          "status": "done",
+          "summary": "将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写工作台（查看与追加笔记、保护位置标签的内联元数据编辑、Places/来源/状态筛选与快速落位、归档与内联确认删除、懒加载完整上下文抽屉、Tab 实时计数角标、故障关闭只读模式 403 拦截、批量 Markdown/JSON 导出与去重合并导入），并在原生 macOS HUD 与三栏资料库接入共享 SnippetMetadataEditorView（复用序列化补丁队列与非激活面板强调按钮样式）。全仓 ./scripts/check（310 项 Swift 测试、35 项 antigravity-pane 测试全过）与 GitHub Actions 双端 CI 通过。",
           "title": "Wave 2（P1）：右侧栏可读写工作台与 macOS HUD/资料库内联编辑"
         },
         {
           "evidence": [],
           "id": "antigravity-pane-p2-canvas-buttons-and-colors",
-          "next": "待 Wave 2（P1）合入 main 后新开会话推进 Wave 3（P2）。",
+          "next": "新开会话基于 main（0071456）推进 Wave 3（P2）。",
           "status": "planned",
           "summary": "在 Wave 2 合并后于独立会话实现默认关闭的 Antigravity 画布内消息旁一键收藏与已收藏徽章（经 CDP Runtime.bindingCalled 调用 coding-rewind create，坚守 Memos 单一事实源），以及兼容首行标签契约的 5 色视觉标签（#color/<amber|blue|green|purple|rose>）。",
           "title": "Wave 3（P2）：可选画布消息旁一键收藏按钮与 5 色视觉标签"
@@ -3815,7 +3834,8 @@
       61,
       62,
       63,
-      64
+      64,
+      65
     ]
   }
 }
