@@ -197,7 +197,7 @@ private struct LibraryInspectorHeaderSection: View {
                     onIntent(.removePlace(clipID: item.id, ref: ref))
                 }
                 Spacer(minLength: 4)
-                Button(AppStrings.libraryChoosePlaceButton(in: language)) { onIntent(.openPlacePicker(clipID: item.id)) }.rewindButtonRole(.secondary)
+                Button(AppStrings.libraryChoosePlaceButton(in: language)) { onIntent(.openPlacePicker(clipIDs: [item.id])) }.rewindButtonRole(.secondary)
             }
             if item.hasOriginal {
                 Button(AppStrings.exportOriginal(in: language)) { onIntent(.exportOriginal(clipID: item.id)) }

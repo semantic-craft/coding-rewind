@@ -87,30 +87,46 @@ export async function startAntigravityPane({
     env,
   });
 
-  const listConversationSnippets = async (conversationId) => {
+  const listConversationSnippets = async (conversationId, { throwOnError = false } = {}) => {
     const convId = typeof conversationId === 'string' ? conversationId.trim() : '';
     try {
-      const result = await cliBridge.listSnippets({
+      const queryOpts = {
         window: 'all',
-        status: 'active',
-        source: 'antigravity',
+        status: 'all',
         limit: 500,
-      });
+      };
+      const result =
+        convId && typeof cliBridge.searchSnippets === 'function'
+          ? await cliBridge.searchSnippets(convId, queryOpts)
+          : await cliBridge.listSnippets(queryOpts);
       const list = Array.isArray(result?.snippets) ? result.snippets : [];
       const filtered = convId
         ? list.filter((s) => snippetMatchesConversation(s, convId))
         : list;
       return filtered.map(projectCanvasSnippet);
-    } catch {
+    } catch (err) {
+      if (throwOnError) {
+        throw err;
+      }
       return [];
     }
   };
 
   let cdpHost = null;
+  let webUi = null;
 
   const broadcastEvent = async (eventName, payload) => {
     if (cdpHost && typeof cdpHost.broadcast === 'function') {
-      await cdpHost.broadcast(eventName, payload);
+      try {
+        await cdpHost.broadcast(eventName, payload);
+      } catch {
+      }
+    }
+    if (webUi && typeof webUi.broadcast === 'function') {
+      try {
+        webUi.broadcast(eventName, payload);
+      } catch {
+      }
     }
   };
 
@@ -186,7 +202,7 @@ export async function startAntigravityPane({
           throw new Error('Invalid color');
         }
 
-        const existingList = await listConversationSnippets(conversationId);
+        const existingList = await listConversationSnippets(conversationId, { throwOnError: true });
         const normText = collapseWhitespace(text);
         const existing = existingList.find((item) => {
           const itemStep = item.messageAnchor?.stepIndex;
@@ -294,7 +310,7 @@ export async function startAntigravityPane({
     pollIntervalMs: actionPollIntervalMs,
   });
 
-  const webUi = await startWebUi({
+  webUi = await startWebUi({
     port: webPort,
     token: webToken,
     allowUnauthenticated,

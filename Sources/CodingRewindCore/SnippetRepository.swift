@@ -1540,6 +1540,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                     || record.keywords.contains(where: { $0.lowercased().contains(needle) })
                     || record.tags.contains(where: { $0.lowercased().contains(needle) })
                     || matchesField(record.sourceTitle)
+                    || matchesField(record.sourceURL)
                     || matchesField(record.verbatimText)
                 if !matched {
                     return false

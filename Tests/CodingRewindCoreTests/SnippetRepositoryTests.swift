@@ -1147,11 +1147,109 @@ struct SnippetRepositoryPlacesTests {
         let unplaced = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all, unplaced: true), now: now)
         #expect(unplaced.snippets.map(\.id) == ["rw-unplaced-ready", "rw-unplaced-synth"])
     }
+
+    @Test("listSnippets searchText matches sourceURL across active and archived snippets even when title and body omit the UUID")
+    func listSnippetsSearchMatchesSourceURLAcrossActiveAndArchived() async throws {
+        let ctx = try makeContext()
+        defer { try? FileManager.default.removeItem(at: ctx.dir); SnippetMockURLProtocol.unregister(suiteID: ctx.suiteID) }
+
+        let oldTime = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-200 * 3600))
+        let store = MemoStore([
+            "rw-conv-alpha-active": "#rewind/ready #source/antigravity\n\n> **Title:** Architecture Decision\n> **Source:** [Antigravity](conversation://conv-search-alpha) · \(oldTime)\n\nDecided to isolate session state from view projections.",
+            "rw-conv-alpha-archived": "#rewind/synthesized #source/antigravity\n\n> **Title:** Follow-up Summary\n> **Source:** [Antigravity](conversation://conv-search-alpha) · \(oldTime)\n\nCaptured migration notes after rollout.",
+            "rw-conv-beta-active": "#rewind/ready #source/antigravity\n\n> **Title:** Unrelated Thread\n> **Source:** [Antigravity](conversation://conv-search-beta) · \(oldTime)\n\nDifferent thread content without any shared identifiers."
+        ])
+        installMemoStoreHandler(suiteID: ctx.suiteID, store: store, createTime: oldTime)
+        let repo = SnippetRepository(paths: ctx.paths, environment: ctx.env, client: makeMockClient())
+
+        let all = try await repo.listSnippets(
+            SnippetQuery(windowHours: nil, status: .all, resultLimit: .bounded(500)),
+            now: now
+        )
+        #expect(all.snippets.count == 3)
+        #expect(all.snippets.first { $0.id == "rw-conv-alpha-active" }?.sourceURL == "conversation://conv-search-alpha")
+        #expect(all.snippets.first { $0.id == "rw-conv-alpha-archived" }?.sourceURL == "conversation://conv-search-alpha")
+        #expect(all.snippets.first { $0.id == "rw-conv-beta-active" }?.sourceURL == "conversation://conv-search-beta")
+
+        let alphaResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "conv-search-alpha",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(alphaResult.resolution == .online)
+        #expect(Set(alphaResult.snippets.map(\.id)) == ["rw-conv-alpha-active", "rw-conv-alpha-archived"])
+        #expect(alphaResult.snippets.count == 2)
+
+        let upperResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "CONV-SEARCH-ALPHA",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(Set(upperResult.snippets.map(\.id)) == ["rw-conv-alpha-active", "rw-conv-alpha-archived"])
+
+        let betaResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "conv-search-beta",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(betaResult.snippets.map(\.id) == ["rw-conv-beta-active"])
+    }
 }
 
 private struct PlacesUnusedCapturer: SelectionCapturing {
     func captureFrontmostSelection() async throws -> CapturedSelection {
         throw RewindError.emptySelection
+    }
+}
+
+private actor BatchPlacePatchGate {
+    private var armed = true
+    private var entered = false
+    private var released = false
+    private var enterContinuations: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuations: [CheckedContinuation<Void, Never>] = []
+
+    func suspendIfFirst() async {
+        guard armed else { return }
+        armed = false
+        entered = true
+        let waiters = enterContinuations
+        enterContinuations.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            releaseContinuations.append(continuation)
+        }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { continuation in
+            enterContinuations.append(continuation)
+        }
+    }
+
+    func release() {
+        released = true
+        let waiters = releaseContinuations
+        releaseContinuations.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 }
 
@@ -1242,5 +1340,282 @@ struct AppCoordinatorPlacesTests {
         await coordinator.removePlace(paper, from: "rw-hot-2")
         #expect(coordinator.isErrorBanner)
         #expect(store["rw-hot-2"] == "#rewind/ready #source/web #project/paper-02\n\nplaced body")
+    }
+
+    @Test("commitPlacePicker preserves error banner when an earlier card PATCH fails and a later card PATCH succeeds")
+    func commitPlacePickerPreservesPartialFailureErrorBanner() async throws {
+        let dir = try makeTempDir()
+        let suiteID = UUID().uuidString.lowercased()
+        defer { try? FileManager.default.removeItem(at: dir); SnippetMockURLProtocol.unregister(suiteID: suiteID) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let betaRef = try #require(PlaceRef(tag: "topic/beta"))
+        let betaPlace = PlaceRecord(ref: betaRef, title: "Beta")
+        let createTime = MemosWireFormat.formatISO8601UTC(Date())
+        let clip1Raw = "#rewind/ready #source/web\n\nFirst clip body"
+        let clip2Raw = "#rewind/ready #source/web\n\nSecond clip body"
+        let store = MemoStore([
+            betaRef.memoID: MemosWireFormat.formatPlaceMemo(betaPlace),
+            "clip-1": clip1Raw,
+            "clip-2": clip2Raw
+        ])
+
+        SnippetMockURLProtocol.register(suiteID: suiteID) { req, body in
+            let components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!
+            let path = components.path
+            let respond: (String, String) -> (Int, Data) = { id, content in
+                (200, try! JSONSerialization.data(withJSONObject: ["name": "memos/\(id)", "content": content, "createTime": createTime]))
+            }
+            switch (req.httpMethod ?? "GET", path) {
+            case ("GET", "/api/memos"):
+                let memos = store.all.map { ["name": "memos/\($0.0)", "content": $0.1, "createTime": createTime] }
+                return (200, try! JSONSerialization.data(withJSONObject: ["memos": memos, "nextPageToken": ""]))
+            case ("GET", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let content = store[id] else { return (404, Data()) }
+                return respond(id, content)
+            case ("PATCH", "/api/memos/clip-1"):
+                return (500, Data("server boom".utf8))
+            case ("PATCH", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let content = obj["content"] as? String else {
+                    return (400, Data())
+                }
+                store[id] = content
+                return respond(id, content)
+            default:
+                return (404, Data())
+            }
+        }
+
+        let coordinator = try AppCoordinator(
+            paths: paths,
+            environment: [
+                StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).snippet.mock.local",
+                StoragePaths.memosTokenEnvironmentKey: "token",
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            memosClient: makeMockClient(),
+            capturer: PlacesUnusedCapturer()
+        )
+        await coordinator.refresh()
+        await coordinator.refreshPlaceLibrary()
+
+        #expect(coordinator.openPlacePicker(for: ["clip-1", "clip-2"]))
+        await coordinator.commitPlacePicker(betaPlace)
+
+        #expect(store["clip-1"] == clip1Raw)
+        #expect(store["clip-2"]?.hasPrefix("#rewind/ready #source/web #topic/beta\n") == true)
+        #expect(coordinator.cards.first { $0.id == "clip-1" }?.places == [])
+        #expect(coordinator.cards.first { $0.id == "clip-2" }?.places == [betaRef])
+        #expect(coordinator.libraryRecords?.first { $0.id == "clip-1" }?.places == [])
+        #expect(coordinator.libraryRecords?.first { $0.id == "clip-2" }?.places == [betaRef])
+        #expect(coordinator.isErrorBanner)
+        let banner = try #require(coordinator.bannerMessage)
+        #expect(!banner.isEmpty)
+        #expect(banner.contains("500"))
+        #expect(coordinator.pendingPlacePatchTasks.isEmpty)
+    }
+
+    @Test("commitPlacePicker refuses to mutate a card locked mid-batch by concurrent launchChecked and surfaces lock banner")
+    func commitPlacePickerReChecksCardLockMidBatch() async throws {
+        let dir = try makeTempDir()
+        let suiteID = UUID().uuidString.lowercased()
+        defer { try? FileManager.default.removeItem(at: dir); SnippetMockURLProtocol.unregister(suiteID: suiteID) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let betaRef = try #require(PlaceRef(tag: "topic/beta"))
+        let betaPlace = PlaceRecord(ref: betaRef, title: "Beta")
+        let createTime = MemosWireFormat.formatISO8601UTC(Date())
+        let clip1Raw = "#rewind/ready #source/web\n\nFirst unlocked clip"
+        let clip2Raw = "#rewind/ready #source/web\n\nSecond clip locked mid-batch"
+        let store = MemoStore([
+            betaRef.memoID: MemosWireFormat.formatPlaceMemo(betaPlace),
+            "clip-1": clip1Raw,
+            "clip-2": clip2Raw
+        ])
+        let gate = BatchPlacePatchGate()
+
+        SnippetMockURLProtocol.register(suiteID: suiteID) { req, body in
+            let components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!
+            let path = components.path
+            let respond: (String, String) -> (Int, Data) = { id, content in
+                (200, try! JSONSerialization.data(withJSONObject: ["name": "memos/\(id)", "content": content, "createTime": createTime]))
+            }
+            switch (req.httpMethod ?? "GET", path) {
+            case ("GET", "/api/memos"):
+                let memos = store.all.map { ["name": "memos/\($0.0)", "content": $0.1, "createTime": createTime] }
+                return (200, try! JSONSerialization.data(withJSONObject: ["memos": memos, "nextPageToken": ""]))
+            case ("GET", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let content = store[id] else { return (404, Data()) }
+                return respond(id, content)
+            case ("PATCH", "/api/memos/clip-1"):
+                await gate.suspendIfFirst()
+                guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let content = obj["content"] as? String else {
+                    return (400, Data())
+                }
+                store["clip-1"] = content
+                return respond("clip-1", content)
+            case ("PATCH", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let content = obj["content"] as? String else {
+                    return (400, Data())
+                }
+                store[id] = content
+                return respond(id, content)
+            default:
+                return (404, Data())
+            }
+        }
+
+        let coordinator = try AppCoordinator(
+            paths: paths,
+            environment: [
+                StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).snippet.mock.local",
+                StoragePaths.memosTokenEnvironmentKey: "token",
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            memosClient: makeMockClient(),
+            capturer: PlacesUnusedCapturer(),
+            dshReadinessCheck: { true }
+        )
+        await coordinator.refresh()
+        await coordinator.refreshPlaceLibrary()
+
+        #expect(coordinator.openPlacePicker(for: ["clip-1", "clip-2"]))
+        let commitTask = Task { @MainActor in
+            await coordinator.commitPlacePicker(betaPlace)
+        }
+        await gate.waitUntilEntered()
+
+        coordinator.checkedCardIDs = ["clip-2"]
+        let launchResult = await coordinator.launchChecked(in: .dsh, waitSeconds: 0)
+        #expect(launchResult == .failed(state: .unknown))
+        #expect(coordinator.isCardLocked("clip-2"))
+
+        await gate.release()
+        await commitTask.value
+
+        #expect(store["clip-1"]?.hasPrefix("#rewind/ready #source/web #topic/beta\n") == true)
+        #expect(store["clip-2"] == clip2Raw)
+        #expect(coordinator.cards.first { $0.id == "clip-1" }?.places == [betaRef])
+        #expect(coordinator.cards.first { $0.id == "clip-2" }?.places == [])
+        #expect(coordinator.libraryRecords?.first { $0.id == "clip-2" }?.places == [])
+        let clip2Patches = SnippetMockURLProtocol.recordedRequests(suiteID: suiteID)
+            .filter { $0.method == "PATCH" && $0.url.path == "/api/memos/clip-2" }
+        #expect(clip2Patches.isEmpty)
+        #expect(coordinator.isErrorBanner)
+        #expect(coordinator.bannerMessage == L10n.banner(.cardsLockedByActiveConversation, in: coordinator.language))
+        #expect(coordinator.pendingPlacePatchTasks.isEmpty)
+    }
+
+    @Test("commitPlacePicker serializes behind in-flight removePlace and does not skip re-adding the place due to stale snapshot")
+    func commitPlacePickerDoesNotSkipBehindInFlightRemovePlace() async throws {
+        let dir = try makeTempDir()
+        let suiteID = UUID().uuidString.lowercased()
+        defer { try? FileManager.default.removeItem(at: dir); SnippetMockURLProtocol.unregister(suiteID: suiteID) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let betaRef = try #require(PlaceRef(tag: "topic/beta"))
+        let betaPlace = PlaceRecord(ref: betaRef, title: "Beta")
+        let createTime = MemosWireFormat.formatISO8601UTC(Date())
+        let store = MemoStore([
+            betaRef.memoID: MemosWireFormat.formatPlaceMemo(betaPlace),
+            "clip-1": "#rewind/ready #source/web #topic/beta\n\nFirst clip with beta being removed",
+            "clip-2": "#rewind/ready #source/web\n\nSecond clip without beta"
+        ])
+        let gate = BatchPlacePatchGate()
+
+        SnippetMockURLProtocol.register(suiteID: suiteID) { req, body in
+            let components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!
+            let path = components.path
+            let respond: (String, String) -> (Int, Data) = { id, content in
+                (200, try! JSONSerialization.data(withJSONObject: ["name": "memos/\(id)", "content": content, "createTime": createTime]))
+            }
+            switch (req.httpMethod ?? "GET", path) {
+            case ("GET", "/api/memos"):
+                let memos = store.all.map { ["name": "memos/\($0.0)", "content": $0.1, "createTime": createTime] }
+                return (200, try! JSONSerialization.data(withJSONObject: ["memos": memos, "nextPageToken": ""]))
+            case ("GET", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let content = store[id] else { return (404, Data()) }
+                return respond(id, content)
+            case ("PATCH", "/api/memos/clip-1"):
+                await gate.suspendIfFirst()
+                guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let content = obj["content"] as? String else {
+                    return (400, Data())
+                }
+                store["clip-1"] = content
+                return respond("clip-1", content)
+            case ("PATCH", _):
+                let id = String(path.dropFirst("/api/memos/".count))
+                guard let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let content = obj["content"] as? String else {
+                    return (400, Data())
+                }
+                store[id] = content
+                return respond(id, content)
+            default:
+                return (404, Data())
+            }
+        }
+
+        let coordinator = try AppCoordinator(
+            paths: paths,
+            environment: [
+                StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).snippet.mock.local",
+                StoragePaths.memosTokenEnvironmentKey: "token",
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            memosClient: makeMockClient(),
+            capturer: PlacesUnusedCapturer()
+        )
+        await coordinator.refresh()
+        await coordinator.refreshPlaceLibrary()
+        #expect(coordinator.cards.first { $0.id == "clip-1" }?.places == [betaRef])
+        #expect(coordinator.cards.first { $0.id == "clip-2" }?.places == [])
+
+        let removeTask = Task { @MainActor in
+            await coordinator.removePlace(betaRef, from: "clip-1")
+        }
+        await gate.waitUntilEntered()
+
+        #expect(coordinator.openPlacePicker(for: ["clip-1", "clip-2"]))
+        let commitTask = Task { @MainActor in
+            await coordinator.commitPlacePicker(betaPlace)
+        }
+        while coordinator.placePicker != nil {
+            await Task.yield()
+        }
+
+        await gate.release()
+        await removeTask.value
+        await commitTask.value
+
+        #expect(store["clip-1"]?.hasPrefix("#rewind/ready #source/web #topic/beta\n") == true)
+        #expect(store["clip-2"]?.hasPrefix("#rewind/ready #source/web #topic/beta\n") == true)
+        #expect(coordinator.cards.first { $0.id == "clip-1" }?.places == [betaRef])
+        #expect(coordinator.cards.first { $0.id == "clip-2" }?.places == [betaRef])
+        #expect(coordinator.libraryRecords?.first { $0.id == "clip-1" }?.places == [betaRef])
+        #expect(coordinator.libraryRecords?.first { $0.id == "clip-2" }?.places == [betaRef])
+        let clip1Patches = SnippetMockURLProtocol.recordedRequests(suiteID: suiteID)
+            .filter { $0.method == "PATCH" && $0.url.path == "/api/memos/clip-1" }
+        #expect(clip1Patches.count == 2)
+        #expect(!coordinator.isErrorBanner)
+        #expect(coordinator.pendingPlacePatchTasks.isEmpty)
     }
 }

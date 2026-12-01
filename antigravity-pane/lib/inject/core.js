@@ -781,6 +781,14 @@
 
   var activeJumpToken = 0;
   var activeScrollLockCleanup = null;
+  var pendingJumpPollTimer = null;
+
+  function cancelPendingJumpPoll() {
+    if (pendingJumpPollTimer !== null) {
+      clearScheduledTimeout(pendingJumpPollTimer);
+      pendingJumpPollTimer = null;
+    }
+  }
 
   function cancelActiveScrollLock() {
     if (typeof activeScrollLockCleanup === 'function') {
@@ -965,6 +973,7 @@
 
     var lockStart = Date.now();
     var lastCorrectionAt = lockStart;
+    var hadCorrection = false;
     var MAX_LOCK_MS = 2800;
     var QUIET_RELEASE_MS = 650;
     var DRIFT_THRESHOLD_PX = 16;
@@ -1041,7 +1050,10 @@
         return;
       }
       var now = Date.now();
-      if (now - lockStart >= MAX_LOCK_MS || now - lastCorrectionAt >= QUIET_RELEASE_MS) {
+      if (
+        now - lockStart >= MAX_LOCK_MS ||
+        (hadCorrection && now - lastCorrectionAt >= QUIET_RELEASE_MS)
+      ) {
         releaseLock();
         return;
       }
@@ -1074,6 +1086,7 @@
             Math.min(maxScroll > 0 ? maxScroll : Infinity, viewport.scrollTop + drift)
           );
           lastCorrectionAt = now;
+          hadCorrection = true;
         }
       }
 
@@ -1094,11 +1107,22 @@
 
   function waitForTargetInDom(target, token, maxWaitMs) {
     var deadline = Date.now() + (maxWaitMs || 5500);
+    var expectedConvId =
+      (target && typeof target.sessionId === 'string' && target.sessionId.trim()) ||
+      (target && typeof target.conversationId === 'string' && target.conversationId.trim()) ||
+      '';
     return new Promise(function (resolve) {
       function attempt() {
         if (disposed || token !== activeJumpToken) {
           resolve(null);
           return;
+        }
+        if (expectedConvId && expectedConvId !== 'local') {
+          var activeConv = getActiveConversation();
+          if (activeConv.conversationId && activeConv.conversationId !== expectedConvId) {
+            resolve(null);
+            return;
+          }
         }
         var found = locateMessageInDom(target);
         if (found && found.el) {
@@ -1151,42 +1175,7 @@
     return 'none';
   }
 
-  function jumpToSnippet(target) {
-    if (!target || typeof target !== 'object') {
-      return Promise.resolve({ ok: false, jumped: false, reason: 'invalid_target' });
-    }
-    var targetConvId =
-      (typeof target.sessionId === 'string' && target.sessionId.trim()) ||
-      (typeof target.conversationId === 'string' && target.conversationId.trim()) ||
-      '';
-    var activeConv = getActiveConversation();
-
-    if (
-      targetConvId &&
-      targetConvId !== 'local' &&
-      targetConvId !== activeConv.conversationId
-    ) {
-      cancelActiveScrollLock();
-      state.pendingJump = {
-        target: Object.assign({}, target, { sessionId: targetConvId }),
-        expiresAt: Date.now() + PENDING_JUMP_TTL_MS,
-      };
-      var navMethod = navigateToConversation(targetConvId);
-      showToast(t('正在切换到目标会话…', 'Switching conversation…'));
-      schedulePendingJumpPoll();
-      return Promise.resolve({
-        ok: true,
-        jumped: false,
-        pending: true,
-        strategy: 'cross_conversation:' + navMethod,
-      });
-    }
-
-    activeJumpToken += 1;
-    var token = activeJumpToken;
-    cancelActiveScrollLock();
-    stopNativeAutoScroll();
-
+  function executeSameConversationJump(target, token) {
     var immediate = locateMessageInDom(target);
     if (immediate && immediate.el) {
       lockScrollToTarget(target, immediate.el, token);
@@ -1212,16 +1201,63 @@
             strategy: 'nav+' + loaded.strategy,
           };
         }
-        return { ok: false, jumped: false, reason: 'not_found' };
+        return { ok: false, jumped: false, reason: 'not_found', triedVirtual: true };
       });
     }
 
     return Promise.resolve({ ok: false, jumped: false, reason: 'not_found' });
   }
 
+  function jumpToSnippet(target) {
+    if (!target || typeof target !== 'object') {
+      return Promise.resolve({ ok: false, jumped: false, reason: 'invalid_target' });
+    }
+    var targetConvId =
+      (typeof target.sessionId === 'string' && target.sessionId.trim()) ||
+      (typeof target.conversationId === 'string' && target.conversationId.trim()) ||
+      '';
+    var activeConv = getActiveConversation();
+
+    if (
+      targetConvId &&
+      targetConvId !== 'local' &&
+      targetConvId !== activeConv.conversationId
+    ) {
+      activeJumpToken += 1;
+      cancelActiveScrollLock();
+      cancelPendingJumpPoll();
+      state.pendingJumpBusy = false;
+      state.pendingJump = {
+        target: Object.assign({}, target, { sessionId: targetConvId }),
+        expiresAt: Date.now() + PENDING_JUMP_TTL_MS,
+        nextAttemptAt: 0,
+      };
+      var navMethod = navigateToConversation(targetConvId);
+      showToast(t('正在切换到目标会话…', 'Switching conversation…'));
+      schedulePendingJumpPoll();
+      return Promise.resolve({
+        ok: true,
+        jumped: false,
+        pending: true,
+        strategy: 'cross_conversation:' + navMethod,
+      });
+    }
+
+    cancelPendingJumpPoll();
+    state.pendingJump = null;
+    state.pendingJumpBusy = false;
+    activeJumpToken += 1;
+    var token = activeJumpToken;
+    cancelActiveScrollLock();
+    stopNativeAutoScroll();
+    return executeSameConversationJump(target, token);
+  }
+
   function schedulePendingJumpPoll() {
+    cancelPendingJumpPoll();
     if (!state.pendingJump || disposed) return;
-    scheduleTimeout(function () {
+    pendingJumpPollTimer = scheduleTimeout(function () {
+      pendingJumpPollTimer = null;
       if (!state.pendingJump || disposed) return;
       checkPendingJump();
       if (state.pendingJump) {
@@ -1232,10 +1268,13 @@
 
   function checkPendingJump() {
     if (!state.pendingJump || state.pendingJumpBusy) return;
-    if (Date.now() > state.pendingJump.expiresAt) {
+    var now = Date.now();
+    if (now > state.pendingJump.expiresAt) {
       state.pendingJump = null;
+      cancelPendingJumpPoll();
       return;
     }
+    if (now < state.pendingJump.nextAttemptAt) return;
     var targetConvId =
       state.pendingJump.target.sessionId || state.pendingJump.target.conversationId || '';
     var conv = getActiveConversation();
@@ -1244,17 +1283,31 @@
     var nodes = collectMessageNodes();
     if (nodes.length === 0) return;
 
-    var target = state.pendingJump.target;
+    var currentPending = state.pendingJump;
+    var target = currentPending.target;
     state.pendingJumpBusy = true;
-    jumpToSnippet(target).then(
+    activeJumpToken += 1;
+    var token = activeJumpToken;
+    cancelActiveScrollLock();
+    stopNativeAutoScroll();
+    executeSameConversationJump(target, token).then(
       function (res) {
+        if (state.pendingJump !== currentPending) return;
         state.pendingJumpBusy = false;
         if (res && res.jumped) {
           state.pendingJump = null;
+          cancelPendingJumpPoll();
+        } else if (res && res.triedVirtual) {
+          state.pendingJump = null;
+          cancelPendingJumpPoll();
+        } else {
+          currentPending.nextAttemptAt = Date.now() + 200;
         }
       },
       function () {
+        if (state.pendingJump !== currentPending) return;
         state.pendingJumpBusy = false;
+        currentPending.nextAttemptAt = Date.now() + 200;
       }
     );
   }
@@ -1430,6 +1483,8 @@
     disposed = true;
     state.active = false;
     state.pendingJump = null;
+    state.pendingJumpBusy = false;
+    cancelPendingJumpPoll();
 
     var exts = extensions.slice();
     extensions = [];

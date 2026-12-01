@@ -107,9 +107,12 @@ extension AppCoordinator {
                 ensureLibraryInspectedDetailLoaded()
             }
 
-        case .openPlacePicker(let clipID):
-            libraryFocusedClipID = clipID
-            _ = openPlacePicker(for: clipID)
+        case .openPlacePicker(let clipIDs):
+            guard !clipIDs.isEmpty else { return }
+            if clipIDs.count == 1 {
+                libraryFocusedClipID = clipIDs[0]
+            }
+            _ = openPlacePicker(for: clipIDs)
 
         case .removePlace(let clipID, let ref):
             await removePlace(ref, from: clipID)

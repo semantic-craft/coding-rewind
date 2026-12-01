@@ -239,7 +239,7 @@ public enum LibraryUserIntent: Equatable, Sendable {
     case toggleChecked(String)
     case clearChecked
     case acceptSuggestedPlaces(clipID: String, refs: [PlaceRef], advanceFocus: Bool)
-    case openPlacePicker(clipID: String)
+    case openPlacePicker(clipIDs: [String])
     case removePlace(clipID: String, ref: PlaceRef)
     case archiveClips([String])
     case unarchiveClips([String])

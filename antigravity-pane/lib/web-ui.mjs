@@ -25,6 +25,7 @@ import { DEFAULT_PANE_SETTINGS, normalizePaneSettings } from './pane-settings.mj
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_SSE_CLIENTS = 16;
 const PANE_ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'pane-assets');
 const PANE_CSS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane.css'), 'utf8');
 const PANE_HELPERS_JS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane-helpers.js'), 'utf8');
@@ -400,6 +401,34 @@ export async function startWebUi({
   const effectiveManualCommand = manualCommand || manualLaunchCommand();
   const preloadPath = findPreloadJs(env);
   let actualPort = effectivePort;
+  const sseClients = new Set();
+
+  const broadcast = (eventName, payload = {}) => {
+    const name = String(eventName || '').replace(/[\r\n]/g, '').trim();
+    if (!name || sseClients.size === 0) return;
+    let serialized = '{}';
+    try {
+      serialized = JSON.stringify(payload ?? {});
+    } catch {
+      serialized = '{}';
+    }
+    const frame = `event: ${name}\ndata: ${serialized}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+        try {
+          client.destroy();
+        } catch {
+        }
+      }
+    }
+  };
 
   let memorySettings = normalizePaneSettings(null, DEFAULT_PANE_SETTINGS);
   const settingsApi =
@@ -571,6 +600,35 @@ export async function startWebUi({
             sendJson(res, 403, { ok: false, error: 'Forbidden cross-origin write request' });
             return;
           }
+        }
+
+        if (method === 'GET' && pathname === '/api/events') {
+          if (sseClients.size >= MAX_SSE_CLIENTS) {
+            sendJson(res, 503, { ok: false, error: 'Too many SSE clients' });
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          if (typeof res.flushHeaders === 'function') {
+            res.flushHeaders();
+          }
+          sseClients.add(res);
+          const removeClient = () => {
+            sseClients.delete(res);
+          };
+          req.on('close', removeClient);
+          res.on('close', removeClient);
+          res.on('error', removeClient);
+          try {
+            res.write(': connected\n\n');
+          } catch {
+            removeClient();
+          }
+          return;
         }
 
         if (method === 'GET' && pathname === '/api/health') {
@@ -993,14 +1051,27 @@ export async function startWebUi({
   actualPort = typeof addr === 'object' && addr ? addr.port : effectivePort;
   const baseUrl = `http://127.0.0.1:${actualPort}`;
 
-  const close = () =>
-    new Promise((resolve, reject) => {
+  const close = () => {
+    for (const client of Array.from(sseClients)) {
+      sseClients.delete(client);
+      try {
+        client.end();
+      } catch {
+      }
+      try {
+        client.destroy();
+      } catch {
+      }
+    }
+    return new Promise((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+  };
 
   close.port = actualPort;
   close.url = baseUrl;
   close.server = server;
+  close.broadcast = broadcast;
   close.close = close;
 
   return close;

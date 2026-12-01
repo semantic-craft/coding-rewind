@@ -96,6 +96,12 @@
   var elImportFileInput = document.getElementById('importFileInput');
   var elToast = document.getElementById('toast');
   var toastTimer = null;
+  var SEARCH_DEBOUNCE_MS = 180;
+  var snippetRequestSeq = 0;
+  var metaRequestSeq = 0;
+  var searchDebounceTimer = null;
+  var sseRefreshTimer = null;
+  var eventSource = null;
 
   function dict() {
     return I18N[state.lang] || I18N['zh-CN'];
@@ -201,8 +207,43 @@
     return buildFilterQueryStringFrom(state, getActiveConversationId(), extraParams);
   }
 
+  function buildSelectOptionsSig(options) {
+    var parts = [];
+    for (var i = 0; i < options.length; i += 1) {
+      parts.push(String(options[i].value) + '\u0000' + String(options[i].label));
+    }
+    return parts.join('\u0001');
+  }
+
   function renderSelectOptions(selectEl, options, selectedValue) {
     if (!selectEl) return;
+    var sig = buildSelectOptionsSig(options);
+    var isFocused = !selectEl._crFlushingBlur && document.activeElement === selectEl;
+    if (selectEl.getAttribute('data-cr-opts-sig') === sig) {
+      selectEl._crPendingOptions = false;
+      if (!isFocused && selectEl.value !== selectedValue) {
+        selectEl.value = selectedValue;
+      }
+      return;
+    }
+    if (isFocused && selectEl.children && selectEl.children.length > 0) {
+      selectEl._crPendingOptions = true;
+      if (!selectEl._crBlurBound && typeof selectEl.addEventListener === 'function') {
+        selectEl._crBlurBound = true;
+        selectEl.addEventListener('blur', function () {
+          if (!selectEl._crPendingOptions) return;
+          selectEl._crPendingOptions = false;
+          selectEl._crFlushingBlur = true;
+          try {
+            renderFilterOptions();
+          } finally {
+            selectEl._crFlushingBlur = false;
+          }
+        });
+      }
+      return;
+    }
+    selectEl._crPendingOptions = false;
     selectEl.textContent = '';
     options.forEach(function (opt) {
       var o = document.createElement('option');
@@ -213,6 +254,7 @@
       }
       selectEl.appendChild(o);
     });
+    selectEl.setAttribute('data-cr-opts-sig', sig);
     selectEl.value = selectedValue;
   }
 
@@ -293,6 +335,8 @@
 
   function renderColorFilterBar() {
     if (!elColorFilterBar) return;
+    var colorFilterSig = state.lang + ':' + state.colorFilter;
+    if (elColorFilterBar.getAttribute('data-cr-sig') === colorFilterSig) return;
     var d = dict();
     elColorFilterBar.textContent = '';
     var lbl = document.createElement('span');
@@ -316,7 +360,8 @@
       btn.addEventListener('click', function () {
         state.colorFilter = state.colorFilter === c ? '' : c;
         renderColorFilterBar();
-        loadAll();
+        clearSearchDebounce();
+        loadSnippetsOnly();
       });
       dots.appendChild(btn);
     });
@@ -329,11 +374,13 @@
       clearBtn.addEventListener('click', function () {
         state.colorFilter = '';
         renderColorFilterBar();
-        loadAll();
+        clearSearchDebounce();
+        loadSnippetsOnly();
       });
       dots.appendChild(clearBtn);
     }
     elColorFilterBar.appendChild(dots);
+    elColorFilterBar.setAttribute('data-cr-sig', colorFilterSig);
   }
 
   function renderSettingsPanel() {
@@ -360,25 +407,29 @@
       elSettingShowAssistant.checked = state.settings.showOnAssistant !== false;
     }
     if (elSettingDefaultColorBar) {
-      elSettingDefaultColorBar.textContent = '';
-      COLOR_ORDER.forEach(function (c) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        var active = state.settings.defaultColor === c;
-        btn.className = 'color-dot-btn' + (active ? ' active' : '');
-        btn.setAttribute('data-setting-default-color', c);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        var cname = colorDisplayName(c, d);
-        btn.setAttribute('aria-label', cname);
-        btn.setAttribute('title', cname);
-        btn.style.backgroundColor = COLOR_HEX[c];
-        btn.addEventListener('click', function () {
-          state.settings.defaultColor = c;
-          renderSettingsPanel();
-          saveSettingsPatch({ defaultColor: c });
+      var defaultColorSig = state.lang + ':' + state.settings.defaultColor;
+      if (elSettingDefaultColorBar.getAttribute('data-cr-sig') !== defaultColorSig) {
+        elSettingDefaultColorBar.textContent = '';
+        COLOR_ORDER.forEach(function (c) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          var active = state.settings.defaultColor === c;
+          btn.className = 'color-dot-btn' + (active ? ' active' : '');
+          btn.setAttribute('data-setting-default-color', c);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          var cname = colorDisplayName(c, d);
+          btn.setAttribute('aria-label', cname);
+          btn.setAttribute('title', cname);
+          btn.style.backgroundColor = COLOR_HEX[c];
+          btn.addEventListener('click', function () {
+            state.settings.defaultColor = c;
+            renderSettingsPanel();
+            saveSettingsPatch({ defaultColor: c });
+          });
+          elSettingDefaultColorBar.appendChild(btn);
         });
-        elSettingDefaultColorBar.appendChild(btn);
-      });
+        elSettingDefaultColorBar.setAttribute('data-cr-sig', defaultColorSig);
+      }
     }
   }
 
@@ -1297,13 +1348,66 @@
     });
   }
 
+  function clearSearchDebounce() {
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+  }
+
+  function commitSnippetsResponse(data, isBackground) {
+    state.snippets = Array.isArray(data && data.snippets) ? data.snippets : [];
+    if (data && typeof data.readOnly === 'boolean') {
+      state.health.readOnly = data.readOnly;
+    }
+    if (data && data.counts && typeof data.counts === 'object') {
+      state.counts = {
+        current: Number(data.counts.current) || 0,
+        all: Number(data.counts.all) || 0
+      };
+    } else {
+      var len = state.snippets.length;
+      state.counts = {
+        current: state.scope === 'current' ? len : state.counts.current,
+        all: state.scope === 'all' ? len : Math.max(state.counts.all, len)
+      };
+    }
+    renderLabels();
+    renderHealth();
+    if (!(isBackground && isUserEditing())) {
+      renderSnippets();
+    }
+  }
+
+  function loadSnippetsOnly(opts) {
+    var isBackground = Boolean(opts && opts.background);
+    var seq = ++snippetRequestSeq;
+    return apiFetch('/api/snippets' + buildFilterQueryString())
+      .then(function (data) {
+        if (seq !== snippetRequestSeq) return;
+        commitSnippetsResponse(data, isBackground);
+      })
+      .catch(function (err) {
+        if (seq !== snippetRequestSeq) return;
+        if (!isBackground) {
+          showToast(err && err.message ? err.message : 'Error');
+        }
+      });
+  }
+
   function loadAll(opts) {
     var isBackground = Boolean(opts && opts.background);
+    var seq = ++snippetRequestSeq;
+    var mSeq = ++metaRequestSeq;
+    var scopeChanged = false;
     return apiFetch('/api/health')
       .then(function (healthData) {
+        if (mSeq !== metaRequestSeq) return;
         state.health = healthData || { cdp: { connected: false }, readOnly: false };
         if (!state.scopeInitialized) {
-          state.scope = getActiveConversationId() ? 'current' : 'all';
+          var nextScope = getActiveConversationId() ? 'current' : 'all';
+          scopeChanged = nextScope !== state.scope;
+          state.scope = nextScope;
           state.scopeInitialized = true;
         }
         if (isReadOnlyMode()) {
@@ -1316,17 +1420,22 @@
       })
       .catch(function () {})
       .then(function () {
+        if (mSeq !== metaRequestSeq) return;
         return apiFetch('/api/places')
           .then(function (placesData) {
+            if (mSeq !== metaRequestSeq) return;
             if (placesData && Array.isArray(placesData.places)) {
               state.places = placesData.places;
+              renderFilterOptions();
             }
           })
           .catch(function () {});
       })
       .then(function () {
+        if (mSeq !== metaRequestSeq) return;
         return apiFetch('/api/settings')
           .then(function (settingsData) {
+            if (mSeq !== metaRequestSeq) return;
             if (settingsData && settingsData.settings && typeof settingsData.settings === 'object') {
               state.settings = {
                 canvasButtonsEnabled: Boolean(settingsData.settings.canvasButtonsEnabled),
@@ -1340,36 +1449,42 @@
           .catch(function () {});
       })
       .then(function () {
+        if (scopeChanged && seq !== snippetRequestSeq && mSeq === metaRequestSeq) {
+          seq = ++snippetRequestSeq;
+        }
+        if (seq !== snippetRequestSeq) return null;
         return apiFetch('/api/snippets' + buildFilterQueryString());
       })
       .then(function (data) {
-        state.snippets = Array.isArray(data && data.snippets) ? data.snippets : [];
-        if (data && typeof data.readOnly === 'boolean') {
-          state.health.readOnly = data.readOnly;
-        }
-        if (data && data.counts && typeof data.counts === 'object') {
-          state.counts = {
-            current: Number(data.counts.current) || 0,
-            all: Number(data.counts.all) || 0
-          };
-        } else {
-          var len = state.snippets.length;
-          state.counts = {
-            current: state.scope === 'current' ? len : state.counts.current,
-            all: state.scope === 'all' ? len : Math.max(state.counts.all, len)
-          };
-        }
-        renderLabels();
-        renderHealth();
-        if (!(isBackground && isUserEditing())) {
-          renderSnippets();
-        }
+        if (!data || seq !== snippetRequestSeq) return;
+        commitSnippetsResponse(data, isBackground);
       })
       .catch(function (err) {
+        if (seq !== snippetRequestSeq) return;
         if (!isBackground) {
           showToast(err && err.message ? err.message : 'Error');
         }
       });
+  }
+
+  function scheduleSseRefresh() {
+    if (sseRefreshTimer !== null) clearTimeout(sseRefreshTimer);
+    sseRefreshTimer = setTimeout(function () {
+      sseRefreshTimer = null;
+      loadAll({ background: true });
+    }, 80);
+  }
+
+  function connectEventStream() {
+    if (typeof EventSource !== 'function') return;
+    try {
+      var token = getToken();
+      var url = token ? ('/api/events?token=' + encodeURIComponent(token)) : '/api/events';
+      eventSource = new EventSource(url);
+      eventSource.addEventListener('snippets.changed', scheduleSseRefresh);
+      eventSource.addEventListener('settings.changed', scheduleSseRefresh);
+    } catch (_) {
+    }
   }
 
   elSetupToggle.addEventListener('click', function () {
@@ -1432,49 +1547,63 @@
 
   elTabCurrent.addEventListener('click', function () {
     state.scope = 'current';
+    state.scopeInitialized = true;
     renderLabels();
+    clearSearchDebounce();
     loadAll();
   });
 
   elTabAll.addEventListener('click', function () {
     state.scope = 'all';
+    state.scopeInitialized = true;
     renderLabels();
-    loadAll();
+    clearSearchDebounce();
+    loadSnippetsOnly();
   });
 
   elWindowBtn.addEventListener('click', function () {
     state.windowMode = state.windowMode === '72h' ? 'all' : '72h';
     renderLabels();
-    loadAll();
+    clearSearchDebounce();
+    loadSnippetsOnly();
   });
 
   elRefreshBtn.addEventListener('click', function () {
+    clearSearchDebounce();
     loadAll();
   });
 
   elSearchInput.addEventListener('input', function () {
     state.query = elSearchInput.value;
-    loadAll();
+    snippetRequestSeq += 1;
+    clearSearchDebounce();
+    searchDebounceTimer = setTimeout(function () {
+      searchDebounceTimer = null;
+      loadSnippetsOnly();
+    }, SEARCH_DEBOUNCE_MS);
   });
 
   if (elPlaceFilter) {
     elPlaceFilter.addEventListener('change', function () {
       state.placeFilter = elPlaceFilter.value || '';
-      loadAll();
+      clearSearchDebounce();
+      loadSnippetsOnly();
     });
   }
 
   if (elSourceFilter) {
     elSourceFilter.addEventListener('change', function () {
       state.sourceFilter = elSourceFilter.value || '';
-      loadAll();
+      clearSearchDebounce();
+      loadSnippetsOnly();
     });
   }
 
   if (elStatusFilter) {
     elStatusFilter.addEventListener('change', function () {
       state.statusFilter = elStatusFilter.value || 'active';
-      loadAll();
+      clearSearchDebounce();
+      loadSnippetsOnly();
     });
   }
 
@@ -1520,6 +1649,14 @@
   renderLabels();
   renderHealth();
   loadAll();
+  connectEventStream();
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', function () {
+      if (eventSource && typeof eventSource.close === 'function') {
+        try { eventSource.close(); } catch (_) {}
+      }
+    });
+  }
   setInterval(function () {
     loadAll({ background: true });
   }, 5000);

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -869,4 +871,1184 @@ test('renderAuxPaneHtml UI supports collapsed setup disclosure, agy-powertools g
   });
   await flush();
   assert.doesNotThrow(() => envBlocked.byId.get('langBtn').click());
+});
+
+function createPaneClientHarness({ fetchImpl, language = 'zh-CN' } = {}) {
+  const html = renderAuxPaneHtml({ version: '0.8.0', language });
+  const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+  const inlineScript = scriptMatch[1];
+
+  function makeElement(tag, id = '') {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      value: '',
+      checked: false,
+      disabled: false,
+      selected: false,
+      placeholder: '',
+      style: {},
+      children,
+      parentNode: null,
+      _text: '',
+      get textContent() {
+        if (children.length === 0) return this._text;
+        let out = '';
+        for (let i = 0; i < children.length; i += 1) {
+          out += children[i].textContent;
+        }
+        return out;
+      },
+      set textContent(v) {
+        for (let i = 0; i < children.length; i += 1) {
+          children[i].parentNode = null;
+        }
+        children.length = 0;
+        this._text = String(v ?? '');
+      },
+      get className() {
+        return [...classes].join(' ');
+      },
+      set className(v) {
+        classes.clear();
+        for (const cls of String(v || '').split(/\s+/).filter(Boolean)) classes.add(cls);
+      },
+      classList: {
+        add: (...cls) => cls.forEach((c) => classes.add(c)),
+        remove: (...cls) => cls.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      appendChild(child) {
+        child.parentNode = el;
+        children.push(child);
+        return child;
+      },
+      remove() {
+        if (el.parentNode) {
+          const idx = el.parentNode.children.indexOf(el);
+          if (idx >= 0) el.parentNode.children.splice(idx, 1);
+          el.parentNode = null;
+        }
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        const list = listeners.get(ev.type) || [];
+        for (const fn of [...list]) fn(ev);
+        return !ev.defaultPrevented;
+      },
+      click() {
+        el.dispatchEvent({ type: 'click', target: el, currentTarget: el });
+      },
+    };
+    return el;
+  }
+
+  const byId = new Map();
+  const ids = [
+    'readOnlyBadge',
+    'statusBadge',
+    'statusText',
+    'settingsBtn',
+    'langBtn',
+    'settingsPanel',
+    'settingsHeading',
+    'settingCanvasEnabled',
+    'settingCanvasEnabledLabel',
+    'settingCanvasHelp',
+    'settingShowUser',
+    'settingShowUserLabel',
+    'settingShowAssistant',
+    'settingShowAssistantLabel',
+    'settingDefaultColorLabel',
+    'settingDefaultColorBar',
+    'setupCard',
+    'setupToggle',
+    'setupBody',
+    'setupDesc',
+    'manualCmd',
+    'copyCmdBtn',
+    'tabCurrent',
+    'tabAll',
+    'windowBtn',
+    'searchInput',
+    'refreshBtn',
+    'placeFilter',
+    'sourceFilter',
+    'statusFilter',
+    'colorFilterBar',
+    'snippetList',
+    'exportMdBtn',
+    'exportJsonBtn',
+    'importJsonBtn',
+    'importFileInput',
+    'toast',
+  ];
+  for (const id of ids) {
+    const tag = id.endsWith('Filter')
+      ? 'select'
+      : id === 'searchInput' || id === 'importFileInput' || id === 'settingCanvasEnabled' || id === 'settingShowUser' || id === 'settingShowAssistant'
+        ? 'input'
+        : 'div';
+    byId.set(id, makeElement(tag, id));
+  }
+
+  const doc = {
+    documentElement: { lang: language },
+    body: makeElement('body'),
+    activeElement: null,
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => makeElement(tag),
+    execCommand: () => true,
+  };
+
+  const fetchCalls = [];
+  const intervalCallbacks = [];
+  const activeTimeouts = new Set();
+
+  const sandbox = {
+    document: doc,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { search: '?token=vm-test-token' },
+    navigator: { clipboard: { writeText: async () => {} } },
+    URLSearchParams,
+    AbortController,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Date,
+    JSON,
+    Promise,
+    Error,
+    isNaN,
+    isFinite,
+    encodeURIComponent,
+    setTimeout: (fn, ms) => {
+      const id = setTimeout(() => {
+        activeTimeouts.delete(id);
+        fn();
+      }, ms);
+      activeTimeouts.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      activeTimeouts.delete(id);
+      clearTimeout(id);
+    },
+    setInterval: (fn, ms) => {
+      const entry = { fn, ms, cleared: false };
+      intervalCallbacks.push(entry);
+      return intervalCallbacks.length;
+    },
+    clearInterval: (id) => {
+      const entry = intervalCallbacks[id - 1];
+      if (entry) entry.cleared = true;
+    },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, opts, at: Date.now() });
+      return fetchImpl(url, opts);
+    },
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(inlineScript, sandbox, { filename: 'pane-client-vm.js' });
+
+  return {
+    byId,
+    doc,
+    fetchCalls,
+    intervalCallbacks,
+    dispose() {
+      for (const id of activeTimeouts) {
+        clearTimeout(id);
+      }
+      activeTimeouts.clear();
+    },
+  };
+}
+
+function waitMs(ms = 30) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitUntil(predicate, timeoutMs = 1000, stepMs = 15) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await waitMs(stepMs);
+  }
+  return Boolean(predicate());
+}
+
+test('pane-client background poll preserves <option> DOM identity when focused <select id="placeFilter"> already has options', async () => {
+  const placesPayload = [
+    { ref: { kind: 'project', slug: 'alpha' }, title: 'Alpha', archived: false },
+  ];
+  const snippetsPayload = [
+    {
+      id: 'sn-poll-1',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      title: 'Poll Stability Card',
+      verbatimText: 'Keep select dropdown open during poll',
+      createdAt: '2026-12-01T12:00:00Z',
+    },
+  ];
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-poll',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: placesPayload }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets: snippetsPayload,
+            counts: { current: 1, all: 1 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  try {
+    await waitMs(40);
+    const placeFilter = env.byId.get('placeFilter');
+    const optionsBefore = Array.from(placeFilter.children);
+    assert.equal(optionsBefore.length, 3);
+    assert.equal(optionsBefore[2].value, 'project/alpha');
+
+    env.doc.activeElement = placeFilter;
+    const fetchesBefore = env.fetchCalls.length;
+    assert.ok(env.intervalCallbacks.length >= 1);
+    for (const entry of env.intervalCallbacks) {
+      if (!entry.cleared) entry.fn();
+    }
+    await waitMs(40);
+    assert.ok(env.fetchCalls.length > fetchesBefore);
+
+    const optionsAfter = Array.from(placeFilter.children);
+    assert.equal(optionsAfter.length, optionsBefore.length);
+    for (let i = 0; i < optionsBefore.length; i += 1) {
+      assert.equal(
+        optionsAfter[i] === optionsBefore[i],
+        true,
+        `placeFilter option[${i}] DOM node must preserve identity while focused`
+      );
+    }
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client debounces rapid searchInput typing and avoids refetching health, places, and settings', async () => {
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-search',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, snippets: [], counts: { current: 0, all: 0 } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  try {
+    await waitMs(40);
+    env.fetchCalls.length = 0;
+
+    const searchInput = env.byId.get('searchInput');
+    searchInput.value = 'a';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    await waitMs(3);
+    searchInput.value = 'ab';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    await waitMs(3);
+    searchInput.value = 'abc';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+
+    const immediateSnippetCalls = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets')).length;
+    await waitMs(450);
+
+    const snippetCalls = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets'));
+    const queries = snippetCalls.map((c) => new URL(c.url, 'http://127.0.0.1').searchParams.get('q'));
+    assert.deepEqual(
+      {
+        immediateSnippetCalls,
+        debouncedSnippetCalls: snippetCalls.length,
+        queries,
+        healthCalls: env.fetchCalls.filter((c) => c.url === '/api/health').length,
+        placesCalls: env.fetchCalls.filter((c) => c.url === '/api/places').length,
+        settingsCalls: env.fetchCalls.filter((c) => c.url === '/api/settings').length,
+      },
+      {
+        immediateSnippetCalls: 0,
+        debouncedSnippetCalls: 1,
+        queries: ['abc'],
+        healthCalls: 0,
+        placesCalls: 0,
+        settingsCalls: 0,
+      }
+    );
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client discards stale out-of-order /api/snippets responses and keeps newest query results', async () => {
+  let oldRequestStarted = false;
+  let resolveOldResponse = null;
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: false },
+            activeConversationId: '',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        const q = new URL(url, 'http://127.0.0.1').searchParams.get('q') || '';
+        if (q === 'old') {
+          oldRequestStarted = true;
+          return new Promise((resolve) => {
+            resolveOldResponse = resolve;
+          });
+        }
+        if (q === 'new') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              snippets: [
+                {
+                  id: 'sn-new',
+                  status: 'ready',
+                  sourcePlatform: 'antigravity',
+                  title: 'Fresh New Result',
+                  verbatimText: 'Fresh result for new query',
+                  createdAt: '2026-12-01T12:00:00Z',
+                },
+              ],
+              counts: { current: 0, all: 1 },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, snippets: [], counts: { current: 0, all: 0 } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const getRenderedIds = () => {
+    const out = [];
+    const cards = env.byId.get('snippetList').children;
+    for (let i = 0; i < cards.length; i += 1) {
+      const id = cards[i].getAttribute('data-snippet-id');
+      if (id) out.push(id);
+    }
+    return out;
+  };
+
+  try {
+    await waitMs(40);
+    const searchInput = env.byId.get('searchInput');
+
+    searchInput.value = 'old';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    assert.equal(await waitUntil(() => oldRequestStarted, 700), true);
+
+    searchInput.value = 'new';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    assert.equal(await waitUntil(() => getRenderedIds().includes('sn-new'), 700), true);
+    assert.deepEqual(getRenderedIds(), ['sn-new']);
+
+    resolveOldResponse({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        snippets: [
+          {
+            id: 'sn-old',
+            status: 'ready',
+            sourcePlatform: 'antigravity',
+            title: 'Stale Old Result',
+            verbatimText: 'Stale result for old query',
+            createdAt: '2026-12-01T11:00:00Z',
+          },
+        ],
+        counts: { current: 0, all: 1 },
+      }),
+    });
+    await waitMs(40);
+
+    assert.deepEqual(getRenderedIds(), ['sn-new']);
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client keeps tabCurrent and rendered snippets in sync when windowBtn is clicked before initial /api/health resolves', async () => {
+  let resolveInitialHealth = null;
+  let healthCalls = 0;
+
+  const snInConv1 = {
+    id: 'sn-in-conv-1',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    sourceURL: 'conversation://conv-1',
+    title: 'Conv 1 Snippet',
+    verbatimText: 'Belongs to active conversation conv-1',
+    createdAt: '2026-12-01T12:00:00Z',
+  };
+  const snFromOtherConv = {
+    id: 'sn-from-other-conv',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    sourceURL: 'conversation://conv-other',
+    title: 'Other Conv Snippet',
+    verbatimText: 'Belongs to unrelated conversation',
+    createdAt: '2026-12-01T13:00:00Z',
+  };
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          return new Promise((resolve) => {
+            resolveInitialHealth = resolve;
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-1',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        const parsed = new URL(url, 'http://127.0.0.1');
+        const scope = parsed.searchParams.get('scope') || 'all';
+        const snippets = scope === 'current' ? [snInConv1] : [snInConv1, snFromOtherConv];
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets,
+            counts: { current: 1, all: 2 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const getRenderedIds = () => {
+    const out = [];
+    const cards = env.byId.get('snippetList').children;
+    for (let i = 0; i < cards.length; i += 1) {
+      const id = cards[i].getAttribute('data-snippet-id');
+      if (id) out.push(id);
+    }
+    return out;
+  };
+
+  try {
+    assert.equal(await waitUntil(() => typeof resolveInitialHealth === 'function', 500), true);
+
+    env.byId.get('windowBtn').click();
+    assert.equal(await waitUntil(() => getRenderedIds().includes('sn-from-other-conv'), 500), true);
+
+    resolveInitialHealth({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        readOnly: false,
+        cdp: { connected: true },
+        activeConversationId: 'conv-1',
+      }),
+    });
+
+    assert.equal(
+      await waitUntil(() => {
+        const ids = getRenderedIds();
+        return ids.length === 1 && ids[0] === 'sn-in-conv-1';
+      }, 700),
+      true
+    );
+    await waitMs(40);
+
+    assert.equal(env.byId.get('tabCurrent').classList.contains('active'), true);
+    assert.equal(env.byId.get('tabAll').classList.contains('active'), false);
+    assert.deepEqual(getRenderedIds(), ['sn-in-conv-1']);
+    const snippetFetches = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets'));
+    const lastUrl = new URL(snippetFetches[snippetFetches.length - 1].url, 'http://127.0.0.1');
+    assert.equal(lastUrl.searchParams.get('scope'), 'current');
+    assert.equal(lastUrl.searchParams.get('window'), 'all');
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client still updates #placeFilter when windowBtn supersedes refreshBtn while /api/places is in flight', async () => {
+  let placesCalls = 0;
+  let resolveSecondPlaces = null;
+
+  const alphaPlace = { ref: { kind: 'project', slug: 'alpha' }, title: 'Alpha', archived: false };
+  const betaPlace = { ref: { kind: 'project', slug: 'beta' }, title: 'Beta', archived: false };
+
+  const env = createPaneClientHarness({
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-places',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        placesCalls += 1;
+        if (placesCalls === 1) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, places: [alphaPlace] }) };
+        }
+        if (placesCalls === 2) {
+          return new Promise((resolve) => {
+            resolveSecondPlaces = resolve;
+          });
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [alphaPlace, betaPlace] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets: [
+              {
+                id: 'sn-place-1',
+                status: 'ready',
+                sourcePlatform: 'antigravity',
+                sourceURL: 'conversation://conv-places',
+                title: 'Place Card',
+                verbatimText: 'Place card body',
+                createdAt: '2026-12-01T12:00:00Z',
+              },
+            ],
+            counts: { current: 1, all: 1 },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const getPlaceOptionValues = () => {
+    const out = [];
+    const opts = env.byId.get('placeFilter').children;
+    for (let i = 0; i < opts.length; i += 1) {
+      out.push(opts[i].value);
+    }
+    return out;
+  };
+
+  try {
+    assert.equal(await waitUntil(() => getPlaceOptionValues().includes('project/alpha'), 500), true);
+    assert.deepEqual(getPlaceOptionValues(), ['', '__unplaced__', 'project/alpha']);
+
+    env.byId.get('refreshBtn').click();
+    assert.equal(await waitUntil(() => typeof resolveSecondPlaces === 'function', 500), true);
+
+    const snippetCountBeforeToggle = env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets')).length;
+    env.byId.get('windowBtn').click();
+    assert.equal(
+      await waitUntil(
+        () => env.fetchCalls.filter((c) => c.url.startsWith('/api/snippets')).length > snippetCountBeforeToggle,
+        500
+      ),
+      true
+    );
+    await waitMs(30);
+
+    resolveSecondPlaces({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, places: [alphaPlace, betaPlace] }),
+    });
+
+    assert.equal(await waitUntil(() => getPlaceOptionValues().includes('project/beta'), 500), true);
+    assert.deepEqual(getPlaceOptionValues(), ['', '__unplaced__', 'project/alpha', 'project/beta']);
+  } finally {
+    env.dispose();
+  }
+});
+
+function createStatefulSseCli(dir) {
+  const scriptPath = join(dir, 'fake-coding-rewind-sse');
+  const statePath = join(dir, 'sse-state.json');
+  fs.writeFileSync(statePath, JSON.stringify({ snippets: [], nextId: 100 }), 'utf8');
+  const script = `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const stdinText = args.includes('--stdin') ? fs.readFileSync(0, 'utf8') : '';
+const state = JSON.parse(fs.readFileSync(${JSON.stringify(statePath)}, 'utf8'));
+const save = () => fs.writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(state), 'utf8');
+const cmd = args[0];
+function getFlag(name) {
+  const prefix = name + '=';
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith(prefix)) return args[i].slice(prefix.length);
+    if (args[i] === name && i + 1 < args.length) return args[i + 1];
+  }
+  return undefined;
+}
+if (cmd === 'list' || cmd === 'search') {
+  console.log(JSON.stringify({ snippets: state.snippets, resolution: { online: {} }, pendingOutboxCount: 0 }));
+} else if (cmd === 'create') {
+  state.nextId += 1;
+  const color = getFlag('--color') || null;
+  const created = {
+    id: 'rw-sse-' + state.nextId,
+    status: 'ready',
+    sourcePlatform: getFlag('--source') || 'antigravity',
+    title: getFlag('--title') || null,
+    color,
+    tags: ['rewind/ready', 'source/antigravity', ...(color ? ['color/' + color] : [])],
+    places: [],
+    sourceTitle: getFlag('--source-title') || 'SSE Chat',
+    sourceURL: getFlag('--source-url') || null,
+    verbatimText: stdinText,
+    createdAt: '2026-12-01T14:00:00Z',
+    messageAnchor: { stepIndex: Number(getFlag('--step-index') || 0), role: getFlag('--role') || 'assistant' },
+    notes: [],
+  };
+  state.snippets.push(created);
+  save();
+  console.log(JSON.stringify(created));
+} else if (cmd === 'update') {
+  const found = state.snippets.find((s) => s.id === args[1]);
+  if (!found) {
+    console.error('Snippet not found: ' + args[1]);
+    process.exit(1);
+  }
+  const color = getFlag('--color');
+  if (color !== undefined) found.color = color;
+  save();
+  console.log(JSON.stringify(found));
+} else {
+  process.exit(2);
+}
+`;
+  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
+  fs.chmodSync(scriptPath, 0o755);
+  return scriptPath;
+}
+
+async function startMinimalRpcCdpServer({ conversationId = 'conv-sse', conversationTitle = 'SSE Chat' } = {}) {
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const sockets = new Set();
+  const replies = [];
+  let activeSocket = null;
+  let actualPort = 0;
+
+  const sendJson = (socket, obj) => {
+    if (!socket || socket.destroyed || !socket.writable) return;
+    const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+    let header;
+    if (payload.length < 126) {
+      header = Buffer.from([0x81, payload.length]);
+    } else {
+      header = Buffer.alloc(4);
+      header[0] = 0x81;
+      header[1] = 126;
+      header.writeUInt16BE(payload.length, 2);
+    }
+    socket.write(Buffer.concat([header, payload]));
+  };
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/json/list') {
+      const body = JSON.stringify([
+        {
+          id: 'sse-target-1',
+          type: 'page',
+          title: `${conversationTitle} - Antigravity`,
+          url: `https://127.0.0.1:44444/c/${conversationId}`,
+          webSocketDebuggerUrl: `ws://127.0.0.1:${actualPort}/devtools/page/sse-target-1`,
+        },
+      ]);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const key = req.headers['sec-websocket-key'];
+    const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    socket.write(
+      [
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${accept}`,
+        '',
+        '',
+      ].join('\r\n')
+    );
+    sockets.add(socket);
+    activeSocket = socket;
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => sockets.delete(socket));
+
+    let buffer = Buffer.alloc(0);
+    let fragments = [];
+    const consume = () => {
+      while (buffer.length >= 2) {
+        const fin = (buffer[0] & 0x80) !== 0;
+        const opcode = buffer[0] & 0x0f;
+        const masked = (buffer[1] & 0x80) !== 0;
+        let len = buffer[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buffer.length < off + 2) return;
+          len = buffer.readUInt16BE(off);
+          off += 2;
+        } else if (len === 127) {
+          if (buffer.length < off + 8) return;
+          len = Number(buffer.readBigUInt64BE(off));
+          off += 8;
+        }
+        let mask = null;
+        if (masked) {
+          if (buffer.length < off + 4) return;
+          mask = buffer.subarray(off, off + 4);
+          off += 4;
+        }
+        if (buffer.length < off + len) return;
+        const raw = Buffer.from(buffer.subarray(off, off + len));
+        buffer = buffer.subarray(off + len);
+        if (mask) {
+          for (let i = 0; i < raw.length; i += 1) raw[i] ^= mask[i & 3];
+        }
+        if (opcode === 0x8) {
+          socket.end();
+          return;
+        }
+        if (opcode === 0x1 || opcode === 0x0) {
+          fragments.push(raw);
+          if (fin) {
+            const msg = JSON.parse(Buffer.concat(fragments).toString('utf8'));
+            fragments = [];
+            const { id, method, params = {} } = msg;
+            if (method === 'Page.getFrameTree') {
+              sendJson(socket, { id, result: { frameTree: { frame: { id: 'frame-main' } } } });
+            } else if (method === 'Runtime.enable') {
+              sendJson(socket, {
+                method: 'Runtime.executionContextCreated',
+                params: {
+                  context: {
+                    id: 101,
+                    origin: 'https://127.0.0.1:44444',
+                    auxData: { isDefault: true, frameId: 'frame-main' },
+                  },
+                },
+              });
+              sendJson(socket, { id, result: {} });
+            } else if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+              sendJson(socket, { id, result: { identifier: 'sse-script-1' } });
+            } else if (method === 'Runtime.evaluate') {
+              const expr = String(params.expression || '');
+              if (expr.includes('__codingRewindOnReply')) {
+                const m = expr.match(/__codingRewindOnReply\?\.\((.*)\)$/);
+                if (m) {
+                  const parsed = JSON.parse(`[${m[1]}]`);
+                  replies.push({ id: parsed[0], ok: parsed[1], payload: parsed[2] });
+                }
+              }
+              sendJson(socket, { id, result: { result: { value: undefined } } });
+            } else {
+              sendJson(socket, { id, result: {} });
+            }
+          }
+        }
+      }
+    };
+    if (head && head.length > 0) {
+      buffer = Buffer.concat([buffer, head]);
+      consume();
+    }
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      consume();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  actualPort = server.address().port;
+
+  let seq = 0;
+  return {
+    port: actualPort,
+    async invokeBinding(method, params = {}) {
+      const id = String(++seq);
+      const before = replies.length;
+      sendJson(activeSocket, {
+        method: 'Runtime.bindingCalled',
+        params: {
+          name: '__codingRewindHost',
+          executionContextId: 101,
+          payload: JSON.stringify({ id, method, params }),
+        },
+      });
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const found = replies.slice(before).find((r) => String(r.id) === id);
+        if (found) return found;
+        await waitMs(15);
+      }
+      throw new Error(`Timed out waiting for RPC reply to ${method}`);
+    },
+    async close() {
+      for (const s of sockets) {
+        try {
+          s.destroy();
+        } catch {
+        }
+      }
+      sockets.clear();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function openSseConnection(urlString, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(urlString, { headers }, (res) => {
+      const frames = [];
+      let buf = '';
+      res.on('error', () => {});
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        buf += chunk;
+        const parts = buf.split(/\r?\n\r?\n/);
+        buf = parts.pop() || '';
+        for (const block of parts) {
+          const lines = block.split(/\r?\n/);
+          let event = 'message';
+          const dataLines = [];
+          for (const line of lines) {
+            if (!line || line.startsWith(':')) continue;
+            if (line.startsWith('event:')) event = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+          }
+          if (dataLines.length > 0 || event !== 'message') {
+            frames.push({ event, data: dataLines.join('\n') });
+          }
+        }
+      });
+      resolve({
+        statusCode: res.statusCode,
+        headers: res.headers,
+        frames,
+        close() {
+          req.destroy();
+          res.destroy();
+        },
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+function isSnippetsChangedFrame(frame, matchNeedle) {
+  let parsed = null;
+  try {
+    parsed = frame.data ? JSON.parse(frame.data) : null;
+  } catch {
+  }
+  const isChanged =
+    frame.event === 'snippets.changed' ||
+    parsed?.event === 'snippets.changed' ||
+    parsed?.type === 'snippets.changed';
+  if (!isChanged) return false;
+  if (!matchNeedle) return true;
+  return String(frame.data || '').includes(matchNeedle);
+}
+
+test('GET /api/events enforces token auth, streams immediate snippets.changed SSE frames on canvas RPC mutations, and closes cleanly on shutdown', async () => {
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  const cliBin = createStatefulSseCli(dir);
+  const mockCdp = await startMinimalRpcCdpServer({
+    conversationId: 'conv-sse',
+    conversationTitle: 'SSE Chat',
+  });
+  fs.writeFileSync(portFile, `${mockCdp.port}\n/devtools/browser/sse\n`, 'utf8');
+
+  const token = 'sse-secret-token';
+  const app = await startAntigravityPane({
+    dataDir,
+    cliBin,
+    portFile,
+    webPort: 0,
+    webToken: token,
+    version: '0.8.0',
+    pollIntervalMs: 0,
+    actionPollIntervalMs: 0,
+  });
+
+  const openClients = [];
+  let shutDown = false;
+  try {
+    await app.cdpHost.ready;
+
+    assert.equal((await fetch(`${app.webUi.url}/api/events`)).status, 401);
+    assert.equal(
+      (await fetch(`${app.webUi.url}/api/events`, { headers: { 'X-Sidecar-Token': 'wrong' } })).status,
+      401
+    );
+
+    const headerClient = await openSseConnection(`${app.webUi.url}/api/events`, {
+      'X-Sidecar-Token': token,
+    });
+    openClients.push(headerClient);
+    assert.equal(headerClient.statusCode, 200);
+    assert.match(String(headerClient.headers['content-type'] || ''), /text\/event-stream/i);
+    headerClient.close();
+
+    const sseClient = await openSseConnection(
+      `${app.webUi.url}/api/events?token=${encodeURIComponent(token)}`
+    );
+    openClients.push(sseClient);
+    assert.equal(sseClient.statusCode, 200);
+    assert.match(String(sseClient.headers['content-type'] || ''), /text\/event-stream/i);
+
+    const stashReply = await mockCdp.invokeBinding('snippets.stash', {
+      conversationId: 'conv-sse',
+      conversationTitle: 'SSE Chat',
+      text: 'Immediate SSE push snippet',
+      stepIndex: 5,
+      role: 'assistant',
+    });
+    assert.equal(stashReply.ok, true);
+    const createdId = stashReply.payload.snippet.id;
+    assert.ok(createdId);
+
+    const gotStashEvent = await waitUntil(
+      () => sseClient.frames.some((f) => isSnippetsChangedFrame(f, 'conv-sse')),
+      1500
+    );
+    assert.equal(gotStashEvent, true);
+
+    const framesBeforeColor = sseClient.frames.length;
+    const colorReply = await mockCdp.invokeBinding('snippets.setColor', {
+      id: createdId,
+      color: 'purple',
+    });
+    assert.equal(colorReply.ok, true);
+
+    const gotColorEvent = await waitUntil(
+      () => sseClient.frames.slice(framesBeforeColor).some((f) => isSnippetsChangedFrame(f, createdId)),
+      1500
+    );
+    assert.equal(gotColorEvent, true);
+
+    let closeTimer;
+    const closedResult = await Promise.race([
+      app.shutdown().then(() => {
+        shutDown = true;
+        return 'closed';
+      }),
+      new Promise((resolve) => {
+        closeTimer = setTimeout(() => resolve('timeout'), 2000);
+      }),
+    ]);
+    clearTimeout(closeTimer);
+    assert.equal(closedResult, 'closed');
+  } finally {
+    for (const c of openClients) {
+      try {
+        c.close();
+      } catch {
+      }
+    }
+    if (!shutDown) {
+      await app.shutdown();
+    }
+    await mockCdp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

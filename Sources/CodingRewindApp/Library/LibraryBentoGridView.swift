@@ -133,7 +133,7 @@ private struct LibraryTriageBannerView: View {
                         .accessibilityIdentifier("library.triage.acceptNext")
                     }
                     Button(AppStrings.libraryChoosePlaceButton(in: language)) {
-                        onIntent(.openPlacePicker(clipID: item.id))
+                        onIntent(.openPlacePicker(clipIDs: [item.id]))
                     }
                     .rewindButtonRole(.secondary)
                     .accessibilityIdentifier("library.triage.openPicker")
@@ -222,7 +222,7 @@ private struct LibraryBentoCardView: View {
                 }
                 Spacer(minLength: 4)
                 Button(AppStrings.libraryChoosePlaceButton(in: language)) {
-                    onIntent(.openPlacePicker(clipID: item.id))
+                    onIntent(.openPlacePicker(clipIDs: [item.id]))
                 }
                 .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11)).foregroundStyle(.secondary)
 

@@ -455,8 +455,9 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
     }
 
     private func triggerPlacePickerShortcut() -> Bool {
-        guard let focusedID = coordinator.libraryProjection.inspectedItem?.id else { return false }
-        dispatchIntent(.openPlacePicker(clipID: focusedID))
+        let ids = targetIDs()
+        guard !ids.isEmpty else { return false }
+        dispatchIntent(.openPlacePicker(clipIDs: ids))
         return true
     }
 

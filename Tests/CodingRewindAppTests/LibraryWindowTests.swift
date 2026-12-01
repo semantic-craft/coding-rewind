@@ -85,6 +85,12 @@ private final class LibraryWindowMockServer: @unchecked Sendable {
         self.isoNow = isoNow
     }
 
+    func memoContent(id: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return memos[id]?.content
+    }
+
     func handle(_ req: URLRequest, _ body: Data) -> (Int, Data) {
         lock.lock()
         defer { lock.unlock() }
@@ -294,6 +300,67 @@ private func pressLibraryAXElement(identifier: String, in root: Any) -> Bool {
         return ax.accessibilityPerformPress()
     }
     return (element as AnyObject).accessibilityPerformPress?() == true
+}
+
+@MainActor
+private func findLibraryAXDescendant(
+    matching predicate: (Any) -> Bool,
+    in root: Any,
+    visited: inout Set<ObjectIdentifier>
+) -> Any? {
+    autoreleasepool {
+        let object = root as AnyObject
+        if !visited.insert(ObjectIdentifier(object)).inserted {
+            return nil
+        }
+        if predicate(root) {
+            return root
+        }
+        for child in libraryAXChildren(root) {
+            if let match = findLibraryAXDescendant(matching: predicate, in: child, visited: &visited) {
+                return match
+            }
+        }
+        return nil
+    }
+}
+
+@MainActor
+@discardableResult
+private func pressLibraryAXButton(titled title: String, inside containerIdentifier: String, in root: Any) -> Bool {
+    var containerVisited: Set<ObjectIdentifier> = []
+    guard let container = findLibraryAXElement(identifier: containerIdentifier, in: root, visited: &containerVisited) else {
+        return false
+    }
+    var buttonVisited: Set<ObjectIdentifier> = []
+    guard let button = findLibraryAXDescendant(
+        matching: { node in
+            guard libraryAXStrings(node).contains(title) else { return false }
+            if node is any NSAccessibilityButton { return true }
+            if let ax = node as? any NSAccessibilityProtocol {
+                return ax.accessibilityRole() == .button
+            }
+            return (node as AnyObject).accessibilityRole?() == .button
+        },
+        in: container,
+        visited: &buttonVisited
+    ) else {
+        return false
+    }
+    if let axButton = button as? any NSAccessibilityButton {
+        return axButton.accessibilityPerformPress()
+    }
+    if let ax = button as? any NSAccessibilityProtocol {
+        return ax.accessibilityPerformPress()
+    }
+    return (button as AnyObject).accessibilityPerformPress?() == true
+}
+
+private func headerTags(from rawContent: String?) -> [String] {
+    guard let firstLine = rawContent?.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first else {
+        return []
+    }
+    return firstLine.split(whereSeparator: \.isWhitespace).map(String.init)
 }
 
 @MainActor
@@ -1006,6 +1073,190 @@ extension AppShortcutsTests {
                     && harness.coordinator.libraryProjection.inspectedItem?.color == nil
                     && !hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
             })
+        }
+
+        private func makeBatchPlaceServer(now: Date = Date()) throws -> (
+            server: LibraryWindowMockServer,
+            alphaRef: PlaceRef,
+            betaRef: PlaceRef
+        ) {
+            let alphaRef = try #require(PlaceRef(tag: "project/alpha"))
+            let betaRef = try #require(PlaceRef(tag: "topic/beta"))
+            let alphaPlace = PlaceRecord(ref: alphaRef, title: "Alpha Project", aliases: ["alpha"])
+            let betaPlace = PlaceRecord(ref: betaRef, title: "Beta Topic", aliases: ["beta"])
+
+            let nowISO = MemosWireFormat.formatISO8601UTC(now)
+            let c1ISO = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-600))
+            let c2ISO = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-1200))
+            let c3ISO = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-5 * 86400))
+            let placeISO = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-10 * 86400))
+
+            let memos: [String: MemoWireDTO] = [
+                alphaRef.memoID: MemoWireDTO(
+                    name: "memos/\(alphaRef.memoID)",
+                    content: MemosWireFormat.formatPlaceMemo(alphaPlace),
+                    createTime: placeISO
+                ),
+                betaRef.memoID: MemoWireDTO(
+                    name: "memos/\(betaRef.memoID)",
+                    content: MemosWireFormat.formatPlaceMemo(betaPlace),
+                    createTime: placeISO
+                ),
+                "clip-batch-1": MemoWireDTO(
+                    name: "memos/clip-batch-1",
+                    content: "#rewind/ready #source/chatgpt #project/alpha\n\n> **Title:** Batch Clip One\n> **Source:** [ChatGPT](https://chatgpt.com/c/batch-1) · \(c1ISO)\n\nFirst checked clip already in alpha.",
+                    createTime: c1ISO
+                ),
+                "clip-batch-2": MemoWireDTO(
+                    name: "memos/clip-batch-2",
+                    content: "#rewind/ready #source/gemini\n\n> **Title:** Batch Clip Two\n> **Source:** [Gemini](https://gemini.google.com/app/batch-2) · \(c2ISO)\n\nSecond checked clip unplaced.",
+                    createTime: c2ISO
+                ),
+                "clip-batch-3": MemoWireDTO(
+                    name: "memos/clip-batch-3",
+                    content: "#rewind/ready #source/antigravity\n\n> **Title:** Batch Clip Three\n> **Source:** [Antigravity](conversation://batch-3) · \(c3ISO)\n\nThird checked older clip unplaced.",
+                    createTime: c3ISO
+                )
+            ]
+
+            let server = LibraryWindowMockServer(memos: memos, isoNow: nowISO)
+            return (server, alphaRef, betaRef)
+        }
+
+        @Test("Dock Batch Place button applies committed place to all checked hot and >72h cards")
+        func batchPlaceDockButtonTagsAllCheckedCards() async throws {
+            let seeded = try makeBatchPlaceServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            let targetIDs = ["clip-batch-1", "clip-batch-2", "clip-batch-3"]
+            for id in targetIDs {
+                await harness.coordinator.handleLibraryIntent(.toggleChecked(id))
+            }
+            #expect(Set(harness.coordinator.checkedActionableCardIDs) == Set(targetIDs))
+
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.handoffDock", in: window)
+            })
+            #expect(pressLibraryAXButton(
+                titled: AppStrings.libraryBatchPlaceButton(in: .en),
+                inside: "library.handoffDock",
+                in: window
+            ))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.placePicker != nil
+                    && hasLibraryAXIdentifier("hud.placePicker.option.topic/beta", in: window)
+            })
+
+            #expect(pressLibraryAXElement(identifier: "hud.placePicker.option.topic/beta", in: window))
+            _ = try await waitForLibraryCondition(timeoutIterations: 50) {
+                let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+                return targetIDs.allSatisfy { byID[$0]?.places.contains(seeded.betaRef) == true }
+            }
+
+            let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+            #expect(itemsByID["clip-batch-1"]?.places.contains(seeded.alphaRef) == true)
+            #expect(itemsByID["clip-batch-1"]?.places.contains(seeded.betaRef) == true)
+            #expect(itemsByID["clip-batch-2"]?.places.contains(seeded.betaRef) == true)
+            #expect(itemsByID["clip-batch-3"]?.places.contains(seeded.betaRef) == true)
+            for id in targetIDs {
+                #expect(headerTags(from: seeded.server.memoContent(id: id)).contains("#topic/beta"))
+            }
+        }
+
+        @Test("Pressing p with multiple checked cards applies committed place to every checked card")
+        func batchPlaceKeyboardShortcutTagsAllCheckedCards() async throws {
+            let seeded = try makeBatchPlaceServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            let targetIDs = ["clip-batch-1", "clip-batch-2", "clip-batch-3"]
+            for id in targetIDs {
+                await harness.coordinator.handleLibraryIntent(.toggleChecked(id))
+            }
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-batch-1"))
+            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+
+            let keyP = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 35, characters: "p")
+            autoreleasepool { window.keyDown(with: keyP) }
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.placePicker != nil
+                    && hasLibraryAXIdentifier("hud.placePicker.option.topic/beta", in: window)
+            })
+
+            #expect(pressLibraryAXElement(identifier: "hud.placePicker.option.topic/beta", in: window))
+            _ = try await waitForLibraryCondition(timeoutIterations: 50) {
+                let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+                return targetIDs.allSatisfy { byID[$0]?.places.contains(seeded.betaRef) == true }
+            }
+
+            let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+            #expect(itemsByID["clip-batch-1"]?.places.contains(seeded.betaRef) == true)
+            #expect(itemsByID["clip-batch-2"]?.places.contains(seeded.betaRef) == true)
+            #expect(itemsByID["clip-batch-3"]?.places.contains(seeded.betaRef) == true)
+            for id in targetIDs {
+                #expect(headerTags(from: seeded.server.memoContent(id: id)).contains("#topic/beta"))
+            }
+        }
+
+        @Test("Batch Place offers partially assigned places and tags missing cards without duplicating on already-tagged cards")
+        func batchPlacePartialAssignmentOffersPlaceAndAvoidsDuplication() async throws {
+            let seeded = try makeBatchPlaceServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            let pairIDs = ["clip-batch-1", "clip-batch-2"]
+            for id in pairIDs {
+                await harness.coordinator.handleLibraryIntent(.toggleChecked(id))
+            }
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-batch-1"))
+
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.handoffDock", in: window)
+            })
+            #expect(pressLibraryAXButton(
+                titled: AppStrings.libraryBatchPlaceButton(in: .en),
+                inside: "library.handoffDock",
+                in: window
+            ))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.placePicker != nil
+                    && hasLibraryAXIdentifier("hud.placePicker", in: window)
+            })
+
+            #expect(harness.coordinator.placePickerMatches.map(\.ref).contains(seeded.alphaRef))
+            #expect(hasLibraryAXIdentifier("hud.placePicker.option.project/alpha", in: window))
+
+            let pressedAlpha = pressLibraryAXElement(identifier: "hud.placePicker.option.project/alpha", in: window)
+            #expect(pressedAlpha)
+            if pressedAlpha {
+                _ = try await waitForLibraryCondition(timeoutIterations: 50) {
+                    let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+                    return byID["clip-batch-2"]?.places.contains(seeded.alphaRef) == true
+                }
+            }
+
+            let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
+            #expect(itemsByID["clip-batch-1"]?.places == [seeded.alphaRef])
+            #expect(itemsByID["clip-batch-2"]?.places == [seeded.alphaRef])
+            #expect(headerTags(from: seeded.server.memoContent(id: "clip-batch-1")).filter { $0.lowercased() == "#project/alpha" }.count == 1)
+            #expect(headerTags(from: seeded.server.memoContent(id: "clip-batch-2")).filter { $0.lowercased() == "#project/alpha" }.count == 1)
+            #expect(seeded.server.memoContent(id: "clip-batch-1")?.hasSuffix("First checked clip already in alpha.") == true)
         }
     }
 }
