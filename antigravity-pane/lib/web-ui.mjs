@@ -7,6 +7,8 @@ import {
   buildPromptForSnippet,
   buildQuoteForSnippet,
   buildSnippetJumpTarget,
+  compareSnippetsByPosition,
+  normalizeMessageRole,
   parseAntigravitySessionId,
 } from './cli-bridge.mjs';
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
@@ -64,7 +66,7 @@ function safeDecodeParam(raw) {
   try {
     return decodeURIComponent(raw);
   } catch {
-    const err = new Error('Invalid URI component');
+    const err = new Error('Invalid snippet id encoding');
     err.statusCode = 400;
     throw err;
   }
@@ -72,11 +74,41 @@ function safeDecodeParam(raw) {
 
 function assertObjectBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    const err = new Error('Expected JSON object body');
+    const err = new Error('Request body must be a JSON object');
     err.statusCode = 400;
     throw err;
   }
   return body;
+}
+
+function isSnippetNotFoundError(err) {
+  if (!err) return false;
+  if (err.statusCode === 404 || err.code === 'SNIPPET_NOT_FOUND') return true;
+  if (err.code === 'ENOENT') return false;
+  const text = `${err.message || ''}\n${err.stderr || ''}`;
+  return /snippet\s*not\s*found|snippetNotFound|未找到片段|\bnot found\b/i.test(text);
+}
+
+function parseOptionalNonNegInt(value, fieldName) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  const err = new Error(`Invalid ${fieldName}`);
+  err.statusCode = 400;
+  throw err;
+}
+
+function parseOptionalRole(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string' && !value.trim()) return undefined;
+  const role = normalizeMessageRole(value);
+  if (!role) {
+    const err = new Error('Invalid role');
+    err.statusCode = 400;
+    throw err;
+  }
+  return role;
 }
 
 function sendJson(res, statusCode, payload) {
@@ -236,11 +268,21 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     .status-badge.connected { border-color: rgba(16, 185, 129, 0.35); color: var(--success); cursor: default; }
     .dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; background: currentColor; }
     .setup-card {
-      margin: 10px 14px 0; padding: 9px 11px; border-radius: 10px;
+      margin: 10px 14px 0; padding: 8px 11px; border-radius: 10px;
       border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08);
-      display: none; flex-direction: column; gap: 7px; font-size: 12px; color: var(--muted);
+      display: flex; flex-direction: column; font-size: 12px; color: var(--muted);
     }
-    .setup-card.open { display: flex; }
+    .setup-card.hidden { display: none; }
+    .setup-toggle {
+      width: 100%; padding: 0; border: none; background: transparent;
+      color: var(--fg); font-size: 12px; font-weight: 600; text-align: left;
+      cursor: pointer; display: flex; align-items: center; gap: 4px;
+    }
+    .setup-toggle:hover { color: var(--accent); }
+    .setup-body {
+      display: none; flex-direction: column; gap: 7px; margin-top: 7px;
+    }
+    .setup-card.open .setup-body { display: flex; }
     .cmd-box {
       display: flex; align-items: center; gap: 6px; padding: 6px 8px;
       border-radius: 7px; background: var(--bg); border: 1px solid var(--border-line);
@@ -282,6 +324,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     }
     .pill-ready { color: var(--success); border-color: rgba(16, 185, 129, 0.35); }
     .pill-pending { color: var(--warn); border-color: rgba(245, 158, 11, 0.35); }
+    .pill-role-user { color: var(--accent); border-color: rgba(59, 130, 246, 0.35); background: var(--accent-soft); }
+    .pill-role-assistant { color: #a855f7; border-color: rgba(168, 85, 247, 0.35); background: rgba(168, 85, 247, 0.12); }
     .time-pill { margin-left: auto; font-variant-numeric: tabular-nums; }
     .card-title { font-size: 13px; font-weight: 600; word-break: break-word; }
     .card-ctx { font-size: 11.5px; color: var(--muted); word-break: break-word; }
@@ -334,10 +378,13 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     </header>
 
     <section class="setup-card" id="setupCard">
-      <div id="setupDesc"></div>
-      <div class="cmd-box">
-        <code class="cmd-text" id="manualCmd"></code>
-        <button type="button" class="btn" id="copyCmdBtn"></button>
+      <button type="button" class="setup-toggle" id="setupToggle" aria-expanded="false"></button>
+      <div class="setup-body" id="setupBody">
+        <div id="setupDesc"></div>
+        <div class="cmd-box">
+          <code class="cmd-text" id="manualCmd"></code>
+          <button type="button" class="btn" id="copyCmdBtn"></button>
+        </div>
       </div>
     </section>
 
@@ -364,11 +411,15 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
     (function () {
       'use strict';
 
+      var LANG_STORAGE_KEY = 'coding-rewind-pane-lang';
+
       var I18N = {
         'zh-CN': {
           connected: '已连接主窗口',
           browseOnly: '仅浏览',
-          setupDesc: '未检测到 Antigravity 调试端口时可正常浏览、复制或发起新对话。如需“跳到原消息”与直接写入输入框，请以此命令启动：',
+          setupToggleClosed: '▸ 如何开启精准跳转与插入输入框？',
+          setupToggleOpen: '▾ 如何开启精准跳转与插入输入框？',
+          setupDesc: '未检测到 Antigravity 调试端口时可正常浏览、复制或发起新对话。该调试端口可与 agy-powertools 自动共享，无需额外配置。如需“跳到原消息”与直接写入输入框，请以此命令启动：',
           copyCmd: '复制命令',
           copied: '已复制到剪贴板',
           copyFailed: '复制失败',
@@ -391,6 +442,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           statusReady: '已就绪',
           statusPending: '待整理',
           statusSynth: '已归档',
+          roleUser: '我',
+          roleAssistant: 'AI',
           jumpedOk: '已定位到原消息',
           jumpedPending: '正在切换到目标会话…',
           jumpFailed: '未连接主窗口或消息暂未定位',
@@ -403,7 +456,9 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         en: {
           connected: 'CDP Connected',
           browseOnly: 'Browse Only',
-          setupDesc: 'Browse, copy, and start new chats anytime. To enable Jump to Message and direct input insertion, launch Antigravity with:',
+          setupToggleClosed: '▸ Enable jump & quote via debug port?',
+          setupToggleOpen: '▾ Enable jump & quote via debug port?',
+          setupDesc: 'Browse, copy, and start new chats anytime. This debug port is automatically shared with agy-powertools. To enable Jump to Message and direct input insertion, launch Antigravity with:',
           copyCmd: 'Copy',
           copied: 'Copied to clipboard',
           copyFailed: 'Copy failed',
@@ -426,6 +481,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           statusReady: 'Ready',
           statusPending: 'Pending',
           statusSynth: 'Synthesized',
+          roleUser: 'You',
+          roleAssistant: 'AI',
           jumpedOk: 'Jumped to message',
           jumpedPending: 'Switching conversation…',
           jumpFailed: 'Window unavailable or message not found',
@@ -437,8 +494,99 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         }
       };
 
+      function loadSavedLang(fallbackLang) {
+        try {
+          var stored = window.localStorage && window.localStorage.getItem(LANG_STORAGE_KEY);
+          if (stored === 'zh-CN' || stored === 'en') return stored;
+        } catch (_) {
+        }
+        return fallbackLang;
+      }
+
+      function saveLang(lang) {
+        try {
+          if (window.localStorage) {
+            window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+          }
+        } catch (_) {
+        }
+      }
+
+      function normalizeRole(value) {
+        if (typeof value !== 'string') return undefined;
+        var norm = value.trim().toLowerCase();
+        return norm === 'user' || norm === 'assistant' ? norm : undefined;
+      }
+
+      function normalizeNonNegInt(value) {
+        return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+      }
+
+      function extractAnchor(snippet) {
+        if (!snippet || typeof snippet !== 'object') {
+          return { stepIndex: undefined, turnIndex: undefined, role: undefined };
+        }
+        var primary = snippet.messageAnchor && typeof snippet.messageAnchor === 'object'
+          ? snippet.messageAnchor
+          : null;
+        var fallback =
+          snippet.conversationContext &&
+          snippet.conversationContext.messageAnchor &&
+          typeof snippet.conversationContext.messageAnchor === 'object'
+            ? snippet.conversationContext.messageAnchor
+            : null;
+        var stepIndex = normalizeNonNegInt(primary && primary.stepIndex);
+        if (stepIndex === undefined) stepIndex = normalizeNonNegInt(fallback && fallback.stepIndex);
+        var turnIndex = normalizeNonNegInt(primary && primary.turnIndex);
+        if (turnIndex === undefined) turnIndex = normalizeNonNegInt(fallback && fallback.turnIndex);
+        var role = normalizeRole(primary && primary.role);
+        if (role === undefined) role = normalizeRole(fallback && fallback.role);
+        return { stepIndex: stepIndex, turnIndex: turnIndex, role: role };
+      }
+
+      function parseCreatedAtMs(snippet, fallbackMs) {
+        var raw = snippet && typeof snippet.createdAt === 'string' ? Date.parse(snippet.createdAt) : NaN;
+        return isFinite(raw) ? raw : fallbackMs;
+      }
+
+      function compareByPosition(a, b) {
+        var aa = extractAnchor(a);
+        var ba = extractAnchor(b);
+        var ga = aa.stepIndex !== undefined ? 0 : (aa.turnIndex !== undefined ? 1 : 2);
+        var gb = ba.stepIndex !== undefined ? 0 : (ba.turnIndex !== undefined ? 1 : 2);
+        if (ga !== gb) return ga - gb;
+        var sa = aa.stepIndex !== undefined ? aa.stepIndex : Number.MAX_SAFE_INTEGER;
+        var sb = ba.stepIndex !== undefined ? ba.stepIndex : Number.MAX_SAFE_INTEGER;
+        if (sa !== sb) return sa - sb;
+        var ta = aa.turnIndex !== undefined ? aa.turnIndex : Number.MAX_SAFE_INTEGER;
+        var tb = ba.turnIndex !== undefined ? ba.turnIndex : Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+        var ca = parseCreatedAtMs(a, Number.MAX_SAFE_INTEGER);
+        var cb = parseCreatedAtMs(b, Number.MAX_SAFE_INTEGER);
+        if (ca !== cb) return ca - cb;
+        var ia = String((a && a.id) || '');
+        var ib = String((b && b.id) || '');
+        if (ia < ib) return -1;
+        if (ia > ib) return 1;
+        return 0;
+      }
+
+      function compareByCreatedAtDesc(a, b) {
+        var ca = parseCreatedAtMs(a, -Infinity);
+        var cb = parseCreatedAtMs(b, -Infinity);
+        if (ca !== cb) return cb - ca;
+        var ia = String((a && a.id) || '');
+        var ib = String((b && b.id) || '');
+        if (ia < ib) return -1;
+        if (ia > ib) return 1;
+        return 0;
+      }
+
+      var initialLang = loadSavedLang(document.documentElement.lang === 'en' ? 'en' : 'zh-CN');
+      document.documentElement.lang = initialLang;
+
       var state = {
-        lang: document.documentElement.lang === 'en' ? 'en' : 'zh-CN',
+        lang: initialLang,
         scope: 'all',
         windowMode: '72h',
         query: '',
@@ -453,6 +601,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       var elStatusText = document.getElementById('statusText');
       var elLangBtn = document.getElementById('langBtn');
       var elSetupCard = document.getElementById('setupCard');
+      var elSetupToggle = document.getElementById('setupToggle');
       var elSetupDesc = document.getElementById('setupDesc');
       var elManualCmd = document.getElementById('manualCmd');
       var elCopyCmdBtn = document.getElementById('copyCmdBtn');
@@ -561,6 +710,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       function renderLabels() {
         var d = dict();
         elLangBtn.textContent = d.langSwitch;
+        elSetupToggle.textContent = state.setupOpen ? d.setupToggleOpen : d.setupToggleClosed;
+        elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
         elSetupDesc.textContent = d.setupDesc;
         elCopyCmdBtn.textContent = d.copyCmd;
         elTabCurrent.textContent = d.tabCurrent;
@@ -576,15 +727,19 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         var d = dict();
         var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
         elStatusBadge.className = 'status-badge ' + (cdpConnected ? 'connected' : '');
+        elSetupToggle.textContent = state.setupOpen ? d.setupToggleOpen : d.setupToggleClosed;
+        elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
         if (cdpConnected) {
           var title = state.health.activeConversationTitle || '';
           elStatusText.textContent = title ? d.connected + ' · ' + title : d.connected;
+          elSetupCard.classList.add('hidden');
           elSetupCard.classList.remove('open');
         } else {
           elStatusText.textContent = d.browseOnly;
           elManualCmd.textContent =
             (state.health && state.health.manualCommand) ||
             'open -a Antigravity --args --remote-debugging-port=0';
+          elSetupCard.classList.remove('hidden');
           elSetupCard.classList.toggle('open', state.setupOpen);
         }
       }
@@ -607,9 +762,18 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         }
 
         var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
-        state.snippets.forEach(function (s) {
+        var items = state.snippets.slice();
+        if (state.scope === 'current') {
+          items.sort(compareByPosition);
+        } else {
+          items.sort(compareByCreatedAtDesc);
+        }
+
+        items.forEach(function (s) {
+          var anchor = extractAnchor(s);
           var card = document.createElement('article');
           card.className = 'card';
+          if (s.id) card.setAttribute('data-snippet-id', String(s.id));
 
           var meta = document.createElement('div');
           meta.className = 'card-meta';
@@ -622,6 +786,14 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
               ? d.statusPending
               : (s.status === 'synthesized' ? d.statusSynth : d.statusReady);
           meta.appendChild(statusPill);
+
+          if (anchor.role) {
+            var rolePill = document.createElement('span');
+            rolePill.className = 'pill ' + (anchor.role === 'user' ? 'pill-role-user' : 'pill-role-assistant');
+            rolePill.setAttribute('data-role-pill', anchor.role);
+            rolePill.textContent = anchor.role === 'user' ? d.roleUser : d.roleAssistant;
+            meta.appendChild(rolePill);
+          }
 
           if (s.sourcePlatform) {
             var platPill = document.createElement('span');
@@ -667,9 +839,13 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
             jumpBtn.className = 'btn btn-primary';
             jumpBtn.textContent = d.jump;
             jumpBtn.addEventListener('click', function () {
+              var jumpPayload = { id: s.id };
+              if (anchor.stepIndex !== undefined) jumpPayload.stepIndex = anchor.stepIndex;
+              if (anchor.turnIndex !== undefined) jumpPayload.turnIndex = anchor.turnIndex;
+              if (anchor.role !== undefined) jumpPayload.role = anchor.role;
               apiFetch('/api/jump', {
                 method: 'POST',
-                body: JSON.stringify({ id: s.id })
+                body: JSON.stringify(jumpPayload)
               }).then(function (res) {
                 if (res.pending) showToast(d.jumpedPending);
                 else if (res.ok) showToast(d.jumpedOk);
@@ -777,6 +953,11 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           });
       }
 
+      elSetupToggle.addEventListener('click', function () {
+        state.setupOpen = !state.setupOpen;
+        renderHealth();
+      });
+
       elStatusBadge.addEventListener('click', function () {
         if (!(state.health && state.health.cdp && state.health.cdp.connected)) {
           state.setupOpen = !state.setupOpen;
@@ -793,6 +974,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       elLangBtn.addEventListener('click', function () {
         state.lang = state.lang === 'zh-CN' ? 'en' : 'zh-CN';
         document.documentElement.lang = state.lang;
+        saveLang(state.lang);
         renderLabels();
         renderHealth();
         renderSnippets();
@@ -856,7 +1038,7 @@ export async function startWebUi({
   let actualPort = effectivePort;
 
   async function resolveSnippet(body) {
-    if (body.snippet && typeof body.snippet === 'object') {
+    if (body.snippet && typeof body.snippet === 'object' && !Array.isArray(body.snippet)) {
       return body.snippet;
     }
     if (typeof body.id === 'string' && body.id.trim()) {
@@ -866,10 +1048,18 @@ export async function startWebUi({
         throw err;
       }
       try {
-        return await cliBridge.getSnippet(body.id.trim());
+        const snippet = await cliBridge.getSnippet(body.id.trim());
+        if (!snippet || typeof snippet !== 'object') {
+          const err = new Error('Snippet not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        return snippet;
       } catch (cause) {
-        const err = new Error(cause?.message || 'Snippet not found');
-        err.statusCode = 404;
+        if (cause && typeof cause.statusCode === 'number') throw cause;
+        const notFound = isSnippetNotFoundError(cause);
+        const err = new Error(cause?.message || (notFound ? 'Snippet not found' : 'Failed to load snippet'));
+        err.statusCode = notFound ? 404 : 502;
         throw err;
       }
     }
@@ -915,13 +1105,13 @@ export async function startWebUi({
 
       if (pathname.startsWith('/api/')) {
         if (!isAuthorized(req, url, effectiveToken, allowUnauthenticated)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
+          sendJson(res, 401, { ok: false, error: 'Unauthorized' });
           return;
         }
 
         if (method !== 'GET' && method !== 'HEAD') {
           if (!isSameOriginWriteAllowed(req, actualPort)) {
-            sendJson(res, 403, { error: 'Forbidden cross-origin write request' });
+            sendJson(res, 403, { ok: false, error: 'Forbidden cross-origin write request' });
             return;
           }
         }
@@ -945,7 +1135,7 @@ export async function startWebUi({
 
         if (method === 'GET' && pathname === '/api/snippets') {
           if (!cliBridge) {
-            sendJson(res, 503, { error: 'CLI bridge unavailable' });
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
             return;
           }
           const q = (url.searchParams.get('q') || '').trim();
@@ -959,7 +1149,7 @@ export async function startWebUi({
               ? await cliBridge.searchSnippets(q, { window: win })
               : await cliBridge.listSnippets({ window: win });
           } catch (err) {
-            sendJson(res, 502, { error: err?.message || 'Failed to query snippets' });
+            sendJson(res, 502, { ok: false, error: err?.message || 'Failed to query snippets' });
             return;
           }
 
@@ -976,7 +1166,9 @@ export async function startWebUi({
           const totalCount = snippets.length;
           if (scope === 'current') {
             snippets = activeConversationId
-              ? snippets.filter((s) => snippetMatchesConversation(s, activeConversationId))
+              ? snippets
+                  .filter((s) => snippetMatchesConversation(s, activeConversationId))
+                  .sort(compareSnippetsByPosition)
               : [];
           }
 
@@ -996,48 +1188,72 @@ export async function startWebUi({
         const snippetMatch = /^\/api\/snippets\/([^/]+)$/.exec(pathname);
         if (method === 'GET' && snippetMatch) {
           if (!cliBridge || typeof cliBridge.getSnippet !== 'function') {
-            sendJson(res, 503, { error: 'CLI bridge unavailable' });
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
             return;
           }
           const id = safeDecodeParam(snippetMatch[1]);
           try {
             const snippet = await cliBridge.getSnippet(id);
+            if (!snippet || typeof snippet !== 'object') {
+              sendJson(res, 404, { ok: false, error: 'Snippet not found' });
+              return;
+            }
             sendJson(res, 200, { ok: true, snippet });
           } catch (err) {
-            sendJson(res, 404, { error: err?.message || 'Snippet not found' });
+            if (isSnippetNotFoundError(err)) {
+              sendJson(res, 404, { ok: false, error: err?.message || 'Snippet not found' });
+            } else {
+              sendJson(res, 502, { ok: false, error: err?.message || 'Failed to load snippet' });
+            }
           }
           return;
         }
 
         if (method === 'POST' && pathname === '/api/jump') {
           const body = assertObjectBody(await readJsonBody(req));
-          let target = {
-            sessionId:
-              typeof body.sessionId === 'string' && body.sessionId.trim()
-                ? body.sessionId.trim()
-                : (typeof body.conversationId === 'string' ? body.conversationId.trim() : undefined),
-            fingerprint:
-              typeof body.fingerprint === 'string' && body.fingerprint.trim()
-                ? body.fingerprint.trim()
-                : undefined,
-            stepIndex: body.stepIndex,
-            turnIndex: body.turnIndex,
-            text: typeof body.text === 'string' ? body.text : undefined,
-          };
+          const explicit = {};
+          const rawSessionId =
+            typeof body.sessionId === 'string' && body.sessionId.trim()
+              ? body.sessionId.trim()
+              : (typeof body.conversationId === 'string' && body.conversationId.trim()
+                  ? body.conversationId.trim()
+                  : '');
+          if (rawSessionId) explicit.sessionId = rawSessionId;
+          if (typeof body.fingerprint === 'string' && body.fingerprint.trim()) {
+            explicit.fingerprint = body.fingerprint.trim();
+          }
+          const stepIndex = parseOptionalNonNegInt(body.stepIndex, 'stepIndex');
+          if (stepIndex !== undefined) explicit.stepIndex = stepIndex;
+          const turnIndex = parseOptionalNonNegInt(body.turnIndex, 'turnIndex');
+          if (turnIndex !== undefined) explicit.turnIndex = turnIndex;
+          const role = parseOptionalRole(body.role);
+          if (role !== undefined) explicit.role = role;
+          if (typeof body.text === 'string' && body.text) {
+            explicit.text = body.text;
+          }
+
+          let target = explicit;
+          const hasSnippetRef =
+            (typeof body.id === 'string' && body.id.trim().length > 0) ||
+            (body.snippet && typeof body.snippet === 'object' && !Array.isArray(body.snippet));
+          if (hasSnippetRef) {
+            const snippet = await resolveSnippet(body);
+            if (!snippet) {
+              sendJson(res, 404, { ok: false, error: 'Snippet not found' });
+              return;
+            }
+            target = { ...buildSnippetJumpTarget(snippet), ...explicit };
+          }
 
           if (
             !target.sessionId &&
             !target.fingerprint &&
-            target.stepIndex == null &&
-            target.turnIndex == null &&
+            target.stepIndex === undefined &&
+            target.turnIndex === undefined &&
             !target.text
           ) {
-            const snippet = await resolveSnippet(body);
-            if (!snippet) {
-              sendJson(res, 400, { error: 'Missing jump target or snippet id' });
-              return;
-            }
-            target = buildSnippetJumpTarget(snippet);
+            sendJson(res, 400, { ok: false, error: 'Missing jump target or snippet id' });
+            return;
           }
 
           if (!host || typeof host.jumpToSnippet !== 'function') {
@@ -1061,7 +1277,7 @@ export async function startWebUi({
           return;
         }
 
-        if (method === 'POST' && pathname === '/api/insert-quote') {
+        if (method === 'POST' && (pathname === '/api/insert-quote' || pathname === '/api/quote')) {
           const body = assertObjectBody(await readJsonBody(req));
           let text = typeof body.text === 'string' ? body.text : '';
           if (!text.trim()) {
@@ -1071,7 +1287,7 @@ export async function startWebUi({
             }
           }
           if (!text.trim() || text.includes('\0') || Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
-            sendJson(res, 400, { error: 'Invalid quote text' });
+            sendJson(res, 400, { ok: false, error: 'Invalid quote text' });
             return;
           }
 
@@ -1101,7 +1317,7 @@ export async function startWebUi({
         if (method === 'POST' && pathname === '/api/new-conversation') {
           const body = assertObjectBody(await readJsonBody(req));
           if (!cliBridge || typeof cliBridge.launchNewConversation !== 'function') {
-            sendJson(res, 503, { error: 'CLI bridge unavailable' });
+            sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
             return;
           }
           let prompt = typeof body.prompt === 'string' ? body.prompt : '';
@@ -1112,7 +1328,7 @@ export async function startWebUi({
             }
           }
           if (!prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt, 'utf8') > MAX_TEXT_BYTES) {
-            sendJson(res, 400, { error: 'Invalid prompt' });
+            sendJson(res, 400, { ok: false, error: 'Invalid prompt' });
             return;
           }
           const launched = await cliBridge.launchNewConversation(prompt);
@@ -1120,14 +1336,14 @@ export async function startWebUi({
           return;
         }
 
-        sendJson(res, 404, { error: 'Not Found' });
+        sendJson(res, 404, { ok: false, error: 'Not Found' });
         return;
       }
 
-      sendJson(res, 404, { error: 'Not Found' });
+      sendJson(res, 404, { ok: false, error: 'Not Found' });
     } catch (err) {
       const status = err && typeof err.statusCode === 'number' ? err.statusCode : 500;
-      sendJson(res, status, { error: err?.message || 'Internal Server Error' });
+      sendJson(res, status, { ok: false, error: err?.message || 'Internal Server Error' });
     }
   });
 

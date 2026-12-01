@@ -5,7 +5,13 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { MAX_ACTION_FILE_BYTES, startActionQueue, writePrivateJsonAtomic } from '../lib/action-queue.mjs';
+import {
+  MAX_ACTION_FILE_BYTES,
+  buildTargetFromRequest,
+  startActionQueue,
+  validateAntigravityActionRequest,
+  writePrivateJsonAtomic,
+} from '../lib/action-queue.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(join(tmpdir(), 'coding-rewind-aq-test-'));
@@ -84,7 +90,6 @@ test('actionQueue processes jumpToSnippet and insertQuote, writes atomic 0600 re
       fingerprint: 'exact match prefix',
       stepIndex: 12,
       turnIndex: 3,
-      text: undefined,
     });
     assert.deepEqual(quoteCalls, ['> Quoted snippet body']);
 
@@ -308,6 +313,118 @@ test('actionQueue serializes concurrent watch/processOnce triggers without dupli
     assert.equal(dispatchCount, 1);
     const receipt = JSON.parse(fs.readFileSync(join(queue.receiptsDir, 'req-serial-1.json'), 'utf8'));
     assert.equal(receipt.state, 'succeeded');
+  } finally {
+    await queue.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('buildTargetFromRequest and actionQueue forward stepIndex, turnIndex, and role while rejecting invalid roles', async () => {
+  assert.deepEqual(
+    buildTargetFromRequest({
+      sessionId: ' conv-role ',
+      fingerprint: ' anchor text ',
+      stepIndex: 0,
+      turnIndex: 0,
+      role: 'Assistant',
+      text: 'full text',
+    }),
+    {
+      sessionId: 'conv-role',
+      fingerprint: 'anchor text',
+      stepIndex: 0,
+      turnIndex: 0,
+      role: 'assistant',
+      text: 'full text',
+    }
+  );
+  assert.deepEqual(
+    buildTargetFromRequest({
+      sessionId: 'conv-min',
+      stepIndex: -1,
+      turnIndex: 2.5,
+      role: 'system',
+    }),
+    {
+      sessionId: 'conv-min',
+    }
+  );
+
+  const badValidation = validateAntigravityActionRequest(
+    {
+      version: 1,
+      requestId: 'req-bad-role',
+      action: 'jumpToSnippet',
+      sessionId: 'conv-1',
+      role: 'system',
+      createdAtMs: 1000,
+      expiresAtMs: 2000,
+    },
+    'req-bad-role'
+  );
+  assert.equal(badValidation.valid, false);
+
+  const dataDir = makeTempDir();
+  const currentNow = 1_700_000_000_000;
+  const jumpCalls = [];
+
+  const queue = startActionQueue({
+    dataDir,
+    cdpHost: {
+      async jumpToSnippet(target) {
+        jumpCalls.push(target);
+        return { ok: true, jumped: true, strategy: 'stepIndex' };
+      },
+      async insertQuote() {
+        return { ok: true };
+      },
+    },
+    pollIntervalMs: 0,
+    watch: false,
+    now: () => currentNow,
+  });
+
+  try {
+    writeRequest(queue.requestsDir, {
+      version: 1,
+      requestId: 'req-role-ok',
+      action: 'jumpToSnippet',
+      sessionId: 'conv-role-1',
+      fingerprint: 'Role jump text',
+      stepIndex: 7,
+      turnIndex: 2,
+      role: 'user',
+      createdAtMs: currentNow,
+      expiresAtMs: currentNow + 5000,
+    });
+    writeRequest(queue.requestsDir, {
+      version: 1,
+      requestId: 'req-role-bad',
+      action: 'jumpToSnippet',
+      sessionId: 'conv-role-1',
+      stepIndex: 7,
+      role: 'tool',
+      createdAtMs: currentNow + 1,
+      expiresAtMs: currentNow + 5000,
+    });
+
+    const results = await queue.processOnce();
+    assert.equal(results.length, 2);
+    assert.equal(jumpCalls.length, 1);
+    assert.deepEqual(jumpCalls[0], {
+      sessionId: 'conv-role-1',
+      fingerprint: 'Role jump text',
+      stepIndex: 7,
+      turnIndex: 2,
+      role: 'user',
+    });
+
+    const okReceipt = JSON.parse(fs.readFileSync(join(queue.receiptsDir, 'req-role-ok.json'), 'utf8'));
+    assert.equal(okReceipt.state, 'succeeded');
+
+    const badReceipt = JSON.parse(fs.readFileSync(join(queue.receiptsDir, 'req-role-bad.json'), 'utf8'));
+    assert.equal(badReceipt.state, 'failed');
+    assert.match(badReceipt.error, /Invalid role/);
   } finally {
     await queue.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });

@@ -239,6 +239,66 @@ export function buildPromptForSnippet(snippet, { language = 'zh-CN' } = {}) {
   return lines.join('\n');
 }
 
+export function normalizeMessageRole(value) {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'user' || normalized === 'assistant' ? normalized : undefined;
+}
+
+function normalizeNonNegativeInt(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function extractMessageAnchor(snippet) {
+  if (!snippet || typeof snippet !== 'object') {
+    return { stepIndex: undefined, turnIndex: undefined, role: undefined };
+  }
+  const primary =
+    snippet.messageAnchor && typeof snippet.messageAnchor === 'object'
+      ? snippet.messageAnchor
+      : null;
+  const fallback =
+    snippet.conversationContext?.messageAnchor &&
+    typeof snippet.conversationContext.messageAnchor === 'object'
+      ? snippet.conversationContext.messageAnchor
+      : null;
+  const stepIndex =
+    normalizeNonNegativeInt(primary?.stepIndex) ??
+    normalizeNonNegativeInt(fallback?.stepIndex);
+  const turnIndex =
+    normalizeNonNegativeInt(primary?.turnIndex) ??
+    normalizeNonNegativeInt(fallback?.turnIndex);
+  const role =
+    normalizeMessageRole(primary?.role) ??
+    normalizeMessageRole(fallback?.role);
+  return { stepIndex, turnIndex, role };
+}
+
+function snippetPositionKey(snippet) {
+  const anchor = extractMessageAnchor(snippet);
+  const hasStep = anchor.stepIndex !== undefined;
+  const hasTurn = anchor.turnIndex !== undefined;
+  const group = hasStep ? 0 : (hasTurn ? 1 : 2);
+  const step = hasStep ? anchor.stepIndex : Number.MAX_SAFE_INTEGER;
+  const turn = hasTurn ? anchor.turnIndex : Number.MAX_SAFE_INTEGER;
+  const parsedTs = typeof snippet?.createdAt === 'string' ? Date.parse(snippet.createdAt) : Number.NaN;
+  const createdAt = Number.isFinite(parsedTs) ? parsedTs : Number.MAX_SAFE_INTEGER;
+  const id = typeof snippet?.id === 'string' ? snippet.id : '';
+  return { group, step, turn, createdAt, id };
+}
+
+export function compareSnippetsByPosition(a, b) {
+  const ka = snippetPositionKey(a);
+  const kb = snippetPositionKey(b);
+  if (ka.group !== kb.group) return ka.group - kb.group;
+  if (ka.step !== kb.step) return ka.step - kb.step;
+  if (ka.turn !== kb.turn) return ka.turn - kb.turn;
+  if (ka.createdAt !== kb.createdAt) return ka.createdAt - kb.createdAt;
+  if (ka.id < kb.id) return -1;
+  if (ka.id > kb.id) return 1;
+  return 0;
+}
+
 export function buildSnippetJumpTarget(snippet) {
   if (!snippet || typeof snippet !== 'object') return null;
   const sessionId =
@@ -248,12 +308,16 @@ export function buildSnippetJumpTarget(snippet) {
       : '');
   const verbatim = String(snippet.verbatimText || '');
   const fingerprint = verbatim.replace(/\s+/g, ' ').trim().slice(0, 120);
-  return {
-    snippetId: typeof snippet.id === 'string' ? snippet.id : undefined,
-    sessionId: sessionId || undefined,
-    fingerprint: fingerprint || undefined,
-    text: verbatim || undefined,
-  };
+  const anchor = extractMessageAnchor(snippet);
+  const target = {};
+  if (typeof snippet.id === 'string' && snippet.id) target.snippetId = snippet.id;
+  if (sessionId) target.sessionId = sessionId;
+  if (fingerprint) target.fingerprint = fingerprint;
+  if (anchor.stepIndex !== undefined) target.stepIndex = anchor.stepIndex;
+  if (anchor.turnIndex !== undefined) target.turnIndex = anchor.turnIndex;
+  if (anchor.role !== undefined) target.role = anchor.role;
+  if (verbatim) target.text = verbatim;
+  return target;
 }
 
 function normalizeQueryResult(parsed) {

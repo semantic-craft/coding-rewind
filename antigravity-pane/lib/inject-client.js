@@ -214,6 +214,15 @@
     }
   };
 
+  function hrefMatchesConversation(href, conversationId) {
+    if (!href || !conversationId) return false;
+    var marker = '/c/' + conversationId;
+    var idx = href.indexOf(marker);
+    if (idx === -1) return false;
+    var nextChar = href.charAt(idx + marker.length);
+    return !nextChar || nextChar === '/' || nextChar === '?' || nextChar === '#';
+  }
+
   function getActiveConversation() {
     var pathname = (global.location && global.location.pathname) || '';
     var match = /^\/c\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})/.exec(pathname);
@@ -230,7 +239,7 @@
         var links = doc.querySelectorAll('a[href*="/c/"]');
         for (var i = 0; i < links.length; i += 1) {
           var href = links[i].getAttribute('href') || '';
-          if (href.indexOf('/c/' + conversationId) !== -1) {
+          if (hrefMatchesConversation(href, conversationId)) {
             var text = normalizeWhitespace(links[i].textContent || '');
             if (text) {
               cleanedTitle = text;
@@ -642,15 +651,40 @@
 
     var targetFp = normalizeFingerprint(target.fingerprint || target.text || '');
     if (targetFp) {
+      var fpMatches = [];
       for (var j = 0; j < pool.length; j += 1) {
         var fp = pool[j].anchor.fingerprint;
         if (!fp) continue;
-        if (isStrongFingerprintMatch(fp, targetFp)) {
-          return { el: pool[j].el, strategy: 'fingerprint' };
+        if (
+          isStrongFingerprintMatch(fp, targetFp) ||
+          (target.fingerprintHash && pool[j].anchor.fingerprintHash === target.fingerprintHash)
+        ) {
+          fpMatches.push(pool[j]);
         }
-        if (target.fingerprintHash && pool[j].anchor.fingerprintHash === target.fingerprintHash) {
-          return { el: pool[j].el, strategy: 'fingerprint' };
+      }
+      if (fpMatches.length === 1) {
+        return { el: fpMatches[0].el, strategy: 'fingerprint' };
+      }
+      if (fpMatches.length > 1) {
+        var fullTargetText = normalizeWhitespace(target.text || target.fingerprint || '');
+        if (fullTargetText) {
+          for (var fm = 0; fm < fpMatches.length; fm += 1) {
+            if (
+              fpMatches[fm].anchor.normalizedText &&
+              fpMatches[fm].anchor.normalizedText.indexOf(fullTargetText) !== -1
+            ) {
+              return { el: fpMatches[fm].el, strategy: 'fingerprint' };
+            }
+          }
         }
+        if (target.turnIndex != null) {
+          for (var ft = 0; ft < fpMatches.length; ft += 1) {
+            if (fpMatches[ft].anchor.turnIndex === target.turnIndex) {
+              return { el: fpMatches[ft].el, strategy: 'fingerprint' };
+            }
+          }
+        }
+        return { el: fpMatches[0].el, strategy: 'fingerprint' };
       }
     }
 
@@ -1059,7 +1093,7 @@
       var links = doc.querySelectorAll('a[href*="/c/"]');
       for (var i = 0; i < links.length; i += 1) {
         var href = links[i].getAttribute('href') || '';
-        if (href.indexOf('/c/' + conversationId) !== -1) {
+        if (hrefMatchesConversation(href, conversationId)) {
           links[i].click();
           return 'sidebar';
         }

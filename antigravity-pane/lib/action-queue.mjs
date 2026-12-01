@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeMessageRole } from './cli-bridge.mjs';
 
 export const MAX_ACTION_FILE_BYTES = 262144;
 export const TEMP_FILE_CLEANUP_AGE_MS = 120_000;
@@ -239,6 +240,42 @@ function isOptionalNonNegInt(value) {
   return value === undefined || value === null || (Number.isInteger(value) && value >= 0);
 }
 
+function isOptionalRole(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'string') return false;
+  if (!value.trim()) return true;
+  return normalizeMessageRole(value) !== undefined;
+}
+
+export function buildTargetFromRequest(req) {
+  if (!req || typeof req !== 'object') return {};
+  const target = {};
+  if (typeof req.sessionId === 'string' && req.sessionId.trim() && !req.sessionId.includes('\0')) {
+    target.sessionId = req.sessionId.trim();
+  }
+  if (
+    typeof req.fingerprint === 'string' &&
+    req.fingerprint.trim() &&
+    !req.fingerprint.includes('\0')
+  ) {
+    target.fingerprint = req.fingerprint.trim();
+  }
+  if (typeof req.stepIndex === 'number' && Number.isInteger(req.stepIndex) && req.stepIndex >= 0) {
+    target.stepIndex = req.stepIndex;
+  }
+  if (typeof req.turnIndex === 'number' && Number.isInteger(req.turnIndex) && req.turnIndex >= 0) {
+    target.turnIndex = req.turnIndex;
+  }
+  const role = normalizeMessageRole(req.role);
+  if (role !== undefined) {
+    target.role = role;
+  }
+  if (typeof req.text === 'string' && !req.text.includes('\0')) {
+    target.text = req.text;
+  }
+  return target;
+}
+
 export function validateAntigravityActionRequest(raw, fileStem) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { valid: false, error: 'Request must be a JSON object' };
@@ -278,6 +315,10 @@ export function validateAntigravityActionRequest(raw, fileStem) {
     if (!isOptionalNonNegInt(raw.stepIndex) || !isOptionalNonNegInt(raw.turnIndex)) {
       return { valid: false, error: 'Invalid stepIndex or turnIndex' };
     }
+    if (!isOptionalRole(raw.role)) {
+      return { valid: false, error: 'Invalid role' };
+    }
+    const role = normalizeMessageRole(raw.role);
     if (!sessionId && !fingerprint && raw.stepIndex == null && raw.turnIndex == null) {
       return { valid: false, error: 'Missing jump target' };
     }
@@ -291,6 +332,7 @@ export function validateAntigravityActionRequest(raw, fileStem) {
         fingerprint: fingerprint || undefined,
         stepIndex: raw.stepIndex ?? undefined,
         turnIndex: raw.turnIndex ?? undefined,
+        role,
         text: typeof raw.text === 'string' && !raw.text.includes('\0') ? raw.text : undefined,
         createdAtMs: raw.createdAtMs,
         expiresAtMs: raw.expiresAtMs,
@@ -392,13 +434,7 @@ export function startActionQueue({
     try {
       const res =
         req.action === 'jumpToSnippet'
-          ? await cdpHost.jumpToSnippet({
-              sessionId: req.sessionId,
-              fingerprint: req.fingerprint,
-              stepIndex: req.stepIndex,
-              turnIndex: req.turnIndex,
-              text: req.text,
-            })
+          ? await cdpHost.jumpToSnippet(buildTargetFromRequest(req))
           : await cdpHost.insertQuote(req.text);
 
       if (res && res.ok === true) {
