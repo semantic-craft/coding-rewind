@@ -16,6 +16,9 @@ export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEFAULT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 export const MAX_IMPORT_ITEMS = 500;
 
+export const VALID_COLORS = Object.freeze(['amber', 'blue', 'green', 'purple', 'rose']);
+
+const VALID_COLOR_SET = new Set(VALID_COLORS);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_STATUS_FILTERS = new Set(['active', 'ready', 'pending', 'synthesized', 'all']);
 const ALLOWED_UPDATE_KEYS = new Set([
@@ -26,6 +29,7 @@ const ALLOWED_UPDATE_KEYS = new Set([
   'addTags',
   'removeTags',
   'archived',
+  'color',
 ]);
 const PLACE_TAG_RE = /^#?(project|topic|person)\/([a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,27})$/i;
 const SIDECAR_SECRET_ENV_KEYS = ['SIDECAR_TOKEN', 'ANTIGRAVITY_SIDECAR_UI_TOKEN'];
@@ -258,6 +262,34 @@ export function normalizePlaceTag(raw) {
   return `${match[1].toLowerCase()}/${match[2].toLowerCase()}`;
 }
 
+export function isColorTag(raw) {
+  if (typeof raw !== 'string') return false;
+  const cleaned = raw.replace(/\0/g, '').trim().replace(/^#+/, '').toLowerCase();
+  return cleaned === 'color' || cleaned.startsWith('color/');
+}
+
+export function normalizeSnippetColor(value) {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/\0/g, '').trim().replace(/^#+/, '').toLowerCase();
+  const candidate = cleaned.startsWith('color/') ? cleaned.slice('color/'.length) : cleaned;
+  return VALID_COLOR_SET.has(candidate) ? candidate : '';
+}
+
+export function extractSnippetColor(snippet) {
+  if (!snippet || typeof snippet !== 'object') return '';
+  const direct = normalizeSnippetColor(snippet.color);
+  if (direct) return direct;
+  if (Array.isArray(snippet.tags)) {
+    for (const tag of snippet.tags) {
+      if (isColorTag(tag)) {
+        const fromTag = normalizeSnippetColor(tag);
+        if (fromTag) return fromTag;
+      }
+    }
+  }
+  return '';
+}
+
 export function normalizeCustomTag(raw) {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/\0/g, '').trim().replace(/^#+/, '');
@@ -267,7 +299,9 @@ export function normalizeCustomTag(raw) {
     lowered === 'rewind' ||
     lowered.startsWith('rewind/') ||
     lowered === 'source' ||
-    lowered.startsWith('source/')
+    lowered.startsWith('source/') ||
+    lowered === 'color' ||
+    lowered.startsWith('color/')
   ) {
     return '';
   }
@@ -369,7 +403,7 @@ function normalizeTagArray(raw, fieldName) {
   return out;
 }
 
-function buildQueryFilterArgs({ window, status, source, place, unplaced = false, limit } = {}) {
+function buildQueryFilterArgs({ window, status, source, place, unplaced = false, color, limit } = {}) {
   const args = [];
   if (typeof window === 'string' && window.trim()) {
     args.push('--window', window.trim());
@@ -395,6 +429,15 @@ function buildQueryFilterArgs({ window, status, source, place, unplaced = false,
     args.push(`--place=${normPlace}`);
   } else if (wantUnplaced) {
     args.push('--unplaced');
+  }
+  if (color !== undefined && color !== null && String(color).trim()) {
+    const normColor = normalizeSnippetColor(String(color));
+    if (!normColor) {
+      throw makeValidationError(
+        `Invalid color '${color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
+      );
+    }
+    args.push(`--color=${normColor}`);
   }
   if (limit !== undefined && limit !== null && limit !== '') {
     const num = Number(limit);
@@ -455,6 +498,21 @@ export function buildUpdateArgs(id, patch) {
     }
     flags.push(patch.archived ? '--archive' : '--unarchive');
   }
+  if (Object.hasOwn(patch, 'color') && patch.color !== undefined) {
+    if (patch.color === null || (typeof patch.color === 'string' && patch.color.trim() === '')) {
+      flags.push('--clear-color');
+    } else if (typeof patch.color === 'string') {
+      const normColor = normalizeSnippetColor(patch.color);
+      if (!normColor) {
+        throw makeValidationError(
+          `Invalid color '${patch.color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
+        );
+      }
+      flags.push(`--color=${normColor}`);
+    } else {
+      throw makeValidationError('Invalid color');
+    }
+  }
   if (flags.length === 0) {
     throw makeValidationError('At least one update field is required');
   }
@@ -502,6 +560,18 @@ export function buildCreateArgs(input) {
       args.push(`--tag=${tag}`);
     }
   }
+  if (input.color !== undefined && input.color !== null && String(input.color).trim() !== '') {
+    if (typeof input.color !== 'string') {
+      throw makeValidationError('Invalid color');
+    }
+    const normColor = normalizeSnippetColor(input.color);
+    if (!normColor) {
+      throw makeValidationError(
+        `Invalid color '${input.color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
+      );
+    }
+    args.push(`--color=${normColor}`);
+  }
   const sourceRaw = input.sourcePlatform ?? input.source;
   if (sourceRaw !== undefined && sourceRaw !== null && String(sourceRaw).trim()) {
     args.push(`--source=${normalizeSourceFilter(sourceRaw)}`);
@@ -513,6 +583,25 @@ export function buildCreateArgs(input) {
   if (typeof input.sourceURL === 'string') {
     const val = normalizeOptionalSingleLine(input.sourceURL, 'sourceURL');
     if (val) args.push(`--source-url=${val}`);
+  }
+  if (input.stepIndex !== undefined && input.stepIndex !== null) {
+    if (typeof input.stepIndex !== 'number' || !Number.isInteger(input.stepIndex) || input.stepIndex < 0) {
+      throw makeValidationError('Invalid stepIndex');
+    }
+    args.push(`--step-index=${input.stepIndex}`);
+  }
+  if (input.turnIndex !== undefined && input.turnIndex !== null) {
+    if (typeof input.turnIndex !== 'number' || !Number.isInteger(input.turnIndex) || input.turnIndex < 0) {
+      throw makeValidationError('Invalid turnIndex');
+    }
+    args.push(`--turn-index=${input.turnIndex}`);
+  }
+  if (input.role !== undefined && input.role !== null && String(input.role).trim() !== '') {
+    const normRole = normalizeMessageRole(input.role);
+    if (!normRole) {
+      throw makeValidationError('Invalid role');
+    }
+    args.push(`--role=${normRole}`);
   }
   args.push('--json');
   return { args, stdinText: rawText };
@@ -810,6 +899,10 @@ export function exportSnippetsMarkdown(snippets, { language = 'zh-CN' } = {}) {
           anchor.role === 'user' ? (isEn ? 'You' : '我') : 'AI';
         lines.push(isEn ? `- Speaker: ${roleLabel}` : `- 说话人：${roleLabel}`);
       }
+      const snippetColor = extractSnippetColor(s);
+      if (snippetColor) {
+        lines.push(isEn ? `- Color: ${snippetColor}` : `- 色标：${snippetColor}`);
+      }
       if (s.contextSummary) {
         lines.push(isEn ? `- Context: ${s.contextSummary}` : `- 上下文：${s.contextSummary}`);
       }
@@ -977,6 +1070,8 @@ export async function importSnippets(rawPayload, { existingSnippets = [], create
     }
     if (keywords.length > 0) createInput.keywords = keywords;
     if (tags.length > 0) createInput.tags = tags;
+    const itemColor = extractSnippetColor(item);
+    if (itemColor) createInput.color = itemColor;
     if (typeof item.sourcePlatform === 'string' && item.sourcePlatform.trim()) {
       createInput.sourcePlatform = item.sourcePlatform;
     }
@@ -986,6 +1081,13 @@ export async function importSnippets(rawPayload, { existingSnippets = [], create
     if (typeof item.sourceURL === 'string' && item.sourceURL.trim()) {
       createInput.sourceURL = item.sourceURL;
     }
+    const anchor = extractMessageAnchor(item);
+    const stepIndex = anchor.stepIndex ?? normalizeNonNegativeInt(item.stepIndex);
+    const turnIndex = anchor.turnIndex ?? normalizeNonNegativeInt(item.turnIndex);
+    const role = anchor.role ?? normalizeMessageRole(item.role);
+    if (stepIndex !== undefined) createInput.stepIndex = stepIndex;
+    if (turnIndex !== undefined) createInput.turnIndex = turnIndex;
+    if (role !== undefined) createInput.role = role;
 
     try {
       const created = await createSnippet(createInput);
@@ -1199,7 +1301,7 @@ export function createCliBridge({
 
   const isReadOnly = () => resolveAIAccessMode(resolvedDataDir, env) === 'read_only';
 
-  const listSnippets = async ({ window = '72h', status, source, place, unplaced = false, limit } = {}) => {
+  const listSnippets = async ({ window = '72h', status, source, place, unplaced = false, color, limit } = {}) => {
     const winArg = typeof window === 'string' && window.trim() ? window.trim() : '72h';
     const filterArgs = buildQueryFilterArgs({
       window: winArg,
@@ -1207,16 +1309,17 @@ export function createCliBridge({
       source,
       place,
       unplaced,
+      color,
       limit,
     });
     const parsed = await runCliJson(['list', ...filterArgs, '--json']);
     return normalizeQueryResult(parsed);
   };
 
-  const searchSnippets = async (query, { window, status, source, place, unplaced = false, limit } = {}) => {
+  const searchSnippets = async (query, { window, status, source, place, unplaced = false, color, limit } = {}) => {
     const q = String(query ?? '').trim();
     if (!q) {
-      return listSnippets({ window, status, source, place, unplaced, limit });
+      return listSnippets({ window, status, source, place, unplaced, color, limit });
     }
     const filterArgs = buildQueryFilterArgs({
       window,
@@ -1224,6 +1327,7 @@ export function createCliBridge({
       source,
       place,
       unplaced,
+      color,
       limit,
     });
     const args = q.startsWith('-')

@@ -15,9 +15,11 @@ import {
   isReadOnlyError,
   normalizeMessageRole,
   normalizePlaceTag,
+  normalizeSnippetColor,
   parseAntigravitySessionId,
   parseImportPayload,
 } from './cli-bridge.mjs';
+import { DEFAULT_PANE_SETTINGS, normalizePaneSettings } from './pane-settings.mjs';
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -153,6 +155,14 @@ function parseSnippetQueryParams(url) {
       throw makeHttpError(400, `Invalid place '${rawPlace}'`);
     }
   }
+  const rawColor = (url.searchParams.get('color') || '').trim();
+  let color = '';
+  if (rawColor) {
+    color = normalizeSnippetColor(rawColor);
+    if (!color) {
+      throw makeHttpError(400, `Invalid color '${rawColor}'`);
+    }
+  }
   const rawLimit = (url.searchParams.get('limit') || '').trim();
   let limit;
   if (rawLimit) {
@@ -171,6 +181,7 @@ function parseSnippetQueryParams(url) {
     source,
     place,
     unplaced,
+    color,
     limit,
     conversationId,
   };
@@ -354,6 +365,50 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       display: none; flex-direction: column; gap: 7px; margin-top: 7px;
     }
     .setup-card.open .setup-body { display: flex; }
+    .settings-card {
+      margin: 10px 14px 0; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border-strong); background: var(--surface);
+      display: flex; flex-direction: column; gap: 8px; font-size: 12px;
+    }
+    .settings-card.hidden { display: none; }
+    .settings-heading { font-size: 12px; font-weight: 700; color: var(--fg); }
+    .settings-check {
+      display: flex; align-items: center; gap: 7px; cursor: pointer;
+      color: var(--fg); font-weight: 500;
+    }
+    .settings-subchecks {
+      display: flex; align-items: center; gap: 14px; padding-left: 20px; flex-wrap: wrap;
+    }
+    .settings-help { font-size: 11px; color: var(--muted); line-height: 1.4; }
+    .settings-color-row {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .color-filter-row {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .color-filter-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+    .color-dots { display: inline-flex; align-items: center; gap: 6px; }
+    .color-dot-btn {
+      width: 17px; height: 17px; padding: 0; border-radius: 999px;
+      border: 2px solid transparent; cursor: pointer; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 10.5px; font-weight: 700; line-height: 1;
+    }
+    .color-dot-btn.active {
+      box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--fg);
+    }
+    .color-dot-clear {
+      background: var(--surface-elevated); color: var(--muted);
+      border: 1px dashed var(--border-strong); width: auto; padding: 0 7px; height: 18px;
+      font-size: 10.5px;
+    }
+    .card-colored { border-left-width: 4px; border-left-style: solid; }
+    .pill-color {
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .color-dot-sm {
+      width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex-shrink: 0;
+    }
     .cmd-box {
       display: flex; align-items: center; gap: 6px; padding: 6px 8px;
       border-radius: 7px; background: var(--bg); border: 1px solid var(--border-line);
@@ -510,9 +565,33 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           <span class="dot"></span>
           <span id="statusText"></span>
         </button>
+        <button type="button" class="btn" id="settingsBtn"></button>
         <button type="button" class="btn" id="langBtn"></button>
       </div>
     </header>
+
+    <section class="settings-card hidden" id="settingsPanel">
+      <div class="settings-heading" id="settingsHeading"></div>
+      <label class="settings-check">
+        <input type="checkbox" id="settingCanvasEnabled" />
+        <span id="settingCanvasEnabledLabel"></span>
+      </label>
+      <div class="settings-help" id="settingCanvasHelp"></div>
+      <div class="settings-subchecks">
+        <label class="settings-check">
+          <input type="checkbox" id="settingShowUser" />
+          <span id="settingShowUserLabel"></span>
+        </label>
+        <label class="settings-check">
+          <input type="checkbox" id="settingShowAssistant" />
+          <span id="settingShowAssistantLabel"></span>
+        </label>
+      </div>
+      <div class="settings-color-row">
+        <span class="color-filter-label" id="settingDefaultColorLabel"></span>
+        <div class="color-dots" id="settingDefaultColorBar"></div>
+      </div>
+    </section>
 
     <section class="setup-card" id="setupCard">
       <button type="button" class="setup-toggle" id="setupToggle" aria-expanded="false"></button>
@@ -542,6 +621,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         <select class="filter-select" id="sourceFilter"></select>
         <select class="filter-select" id="statusFilter"></select>
       </div>
+      <div class="color-filter-row" id="colorFilterBar"></div>
     </section>
 
     <main class="list" id="snippetList"></main>
@@ -562,12 +642,36 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
 
       var LANG_STORAGE_KEY = 'coding-rewind-pane-lang';
       var STANDARD_SOURCES = ['antigravity', 'web', 'agent', 'claude', 'chatgpt', 'cursor', 'dsh'];
+      var COLOR_ORDER = ['amber', 'blue', 'green', 'purple', 'rose'];
+      var COLOR_HEX = {
+        amber: '#f59e0b',
+        blue: '#3b82f6',
+        green: '#10b981',
+        purple: '#8b5cf6',
+        rose: '#f43f5e'
+      };
 
       var I18N = {
         'zh-CN': {
           connected: '已连接主窗口',
           browseOnly: '仅浏览',
           readOnly: '只读',
+          settings: '设置',
+          settingsHeading: '画布收藏按钮与默认色标',
+          settingCanvasEnabled: '画布消息旁显示一键收藏按钮',
+          settingCanvasHelp: '默认关闭；需开启 Antigravity 调试端口，收藏与改色直接同步至 Memos。',
+          settingShowUser: '用户提问',
+          settingShowAssistant: 'AI 回答',
+          settingDefaultColor: '默认色标',
+          settingsSaved: '设置已保存',
+          colorFilterLabel: '色标',
+          fieldColor: '色标',
+          colorNone: '无',
+          colorAmber: '琥珀',
+          colorBlue: '蓝色',
+          colorGreen: '绿色',
+          colorPurple: '紫色',
+          colorRose: '玫瑰',
           setupToggleClosed: '▸ 如何开启精准跳转与插入输入框？',
           setupToggleOpen: '▾ 如何开启精准跳转与插入输入框？',
           setupDesc: '未检测到 Antigravity 调试端口时可正常浏览、复制或发起新对话。该调试端口可与 agy-powertools 自动共享，无需额外配置。如需“跳到原消息”与直接写入输入框，请以此命令启动：',
@@ -656,6 +760,22 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           connected: 'CDP Connected',
           browseOnly: 'Browse Only',
           readOnly: 'Read-only',
+          settings: 'Settings',
+          settingsHeading: 'Canvas Stash Buttons & Color Defaults',
+          settingCanvasEnabled: 'Show one-click stash buttons on chat messages',
+          settingCanvasHelp: 'Off by default; requires Antigravity debug port and syncs directly with Memos.',
+          settingShowUser: 'User messages',
+          settingShowAssistant: 'AI responses',
+          settingDefaultColor: 'Default color',
+          settingsSaved: 'Settings saved',
+          colorFilterLabel: 'Color',
+          fieldColor: 'Color Tag',
+          colorNone: 'None',
+          colorAmber: 'Amber',
+          colorBlue: 'Blue',
+          colorGreen: 'Green',
+          colorPurple: 'Purple',
+          colorRose: 'Rose',
           setupToggleClosed: '▸ Enable jump & quote via debug port?',
           setupToggleOpen: '▾ Enable jump & quote via debug port?',
           setupDesc: 'Browse, copy, and start new chats anytime. This debug port is automatically shared with agy-powertools. To enable Jump to Message and direct input insertion, launch Antigravity with:',
@@ -779,13 +899,51 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         );
       }
 
+      function isColorTag(raw) {
+        var cleaned = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
+        return cleaned === 'color' || cleaned.indexOf('color/') === 0;
+      }
+
+      function normalizeColor(raw) {
+        if (typeof raw !== 'string') return '';
+        var cleaned = raw.trim().replace(/^#+/, '').toLowerCase();
+        var candidate = cleaned.indexOf('color/') === 0 ? cleaned.slice(6) : cleaned;
+        return Object.prototype.hasOwnProperty.call(COLOR_HEX, candidate) ? candidate : '';
+      }
+
+      function extractSnippetColor(snippet) {
+        if (!snippet || typeof snippet !== 'object') return '';
+        var direct = normalizeColor(snippet.color);
+        if (direct) return direct;
+        if (Array.isArray(snippet.tags)) {
+          for (var i = 0; i < snippet.tags.length; i += 1) {
+            if (isColorTag(snippet.tags[i])) {
+              var fromTag = normalizeColor(snippet.tags[i]);
+              if (fromTag) return fromTag;
+            }
+          }
+        }
+        return '';
+      }
+
+      function colorDisplayName(colorKey, d) {
+        if (colorKey === 'amber') return d.colorAmber;
+        if (colorKey === 'blue') return d.colorBlue;
+        if (colorKey === 'green') return d.colorGreen;
+        if (colorKey === 'purple') return d.colorPurple;
+        if (colorKey === 'rose') return d.colorRose;
+        return d.colorNone;
+      }
+
       function isReservedTag(raw) {
         var cleaned = String(raw || '').trim().replace(/^#+/, '').toLowerCase();
         return (
           cleaned === 'rewind' ||
           cleaned.indexOf('rewind/') === 0 ||
           cleaned === 'source' ||
-          cleaned.indexOf('source/') === 0
+          cleaned.indexOf('source/') === 0 ||
+          cleaned === 'color' ||
+          cleaned.indexOf('color/') === 0
         );
       }
 
@@ -925,11 +1083,19 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         statusFilter: 'active',
         sourceFilter: '',
         placeFilter: '',
+        colorFilter: '',
         query: '',
         snippets: [],
         places: [],
         counts: { current: 0, all: 0 },
         health: { cdp: { connected: false }, readOnly: false },
+        settings: {
+          canvasButtonsEnabled: false,
+          showOnUser: true,
+          showOnAssistant: true,
+          defaultColor: 'amber'
+        },
+        settingsOpen: false,
         setupOpen: false,
         expandedIds: {},
         detailOpenIds: {},
@@ -945,7 +1111,19 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       var elReadOnlyBadge = document.getElementById('readOnlyBadge');
       var elStatusBadge = document.getElementById('statusBadge');
       var elStatusText = document.getElementById('statusText');
+      var elSettingsBtn = document.getElementById('settingsBtn');
       var elLangBtn = document.getElementById('langBtn');
+      var elSettingsPanel = document.getElementById('settingsPanel');
+      var elSettingsHeading = document.getElementById('settingsHeading');
+      var elSettingCanvasEnabled = document.getElementById('settingCanvasEnabled');
+      var elSettingCanvasEnabledLabel = document.getElementById('settingCanvasEnabledLabel');
+      var elSettingCanvasHelp = document.getElementById('settingCanvasHelp');
+      var elSettingShowUser = document.getElementById('settingShowUser');
+      var elSettingShowUserLabel = document.getElementById('settingShowUserLabel');
+      var elSettingShowAssistant = document.getElementById('settingShowAssistant');
+      var elSettingShowAssistantLabel = document.getElementById('settingShowAssistantLabel');
+      var elSettingDefaultColorLabel = document.getElementById('settingDefaultColorLabel');
+      var elSettingDefaultColorBar = document.getElementById('settingDefaultColorBar');
       var elSetupCard = document.getElementById('setupCard');
       var elSetupToggle = document.getElementById('setupToggle');
       var elSetupDesc = document.getElementById('setupDesc');
@@ -959,6 +1137,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
       var elPlaceFilter = document.getElementById('placeFilter');
       var elSourceFilter = document.getElementById('sourceFilter');
       var elStatusFilter = document.getElementById('statusFilter');
+      var elColorFilterBar = document.getElementById('colorFilterBar');
       var elList = document.getElementById('snippetList');
       var elExportMdBtn = document.getElementById('exportMdBtn');
       var elExportJsonBtn = document.getElementById('exportJsonBtn');
@@ -1094,6 +1273,9 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         } else if (state.placeFilter) {
           parts.push('place=' + encodeURIComponent(state.placeFilter));
         }
+        if (state.colorFilter) {
+          parts.push('color=' + encodeURIComponent(state.colorFilter));
+        }
         var convId = getActiveConversationId();
         if (convId) {
           parts.push('conversationId=' + encodeURIComponent(convId));
@@ -1177,6 +1359,118 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
         }
       }
 
+      function saveSettingsPatch(patch) {
+        return apiFetch('/api/settings', {
+          method: 'POST',
+          body: JSON.stringify(patch)
+        }).then(function (res) {
+          if (res && res.settings && typeof res.settings === 'object') {
+            state.settings = {
+              canvasButtonsEnabled: Boolean(res.settings.canvasButtonsEnabled),
+              showOnUser: res.settings.showOnUser !== false,
+              showOnAssistant: res.settings.showOnAssistant !== false,
+              defaultColor: normalizeColor(res.settings.defaultColor) || 'amber'
+            };
+          }
+          renderSettingsPanel();
+          showToast(dict().settingsSaved);
+        }).catch(function (err) {
+          renderSettingsPanel();
+          showToast(err && err.message ? err.message : 'Error');
+        });
+      }
+
+      function renderColorFilterBar() {
+        if (!elColorFilterBar) return;
+        var d = dict();
+        elColorFilterBar.textContent = '';
+        var lbl = document.createElement('span');
+        lbl.className = 'color-filter-label';
+        lbl.textContent = d.colorFilterLabel;
+        elColorFilterBar.appendChild(lbl);
+
+        var dots = document.createElement('div');
+        dots.className = 'color-dots';
+        COLOR_ORDER.forEach(function (c) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          var active = state.colorFilter === c;
+          btn.className = 'color-dot-btn' + (active ? ' active' : '');
+          btn.setAttribute('data-color-filter', c);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          var cname = colorDisplayName(c, d);
+          btn.setAttribute('aria-label', cname);
+          btn.setAttribute('title', cname);
+          btn.style.backgroundColor = COLOR_HEX[c];
+          btn.addEventListener('click', function () {
+            state.colorFilter = state.colorFilter === c ? '' : c;
+            renderColorFilterBar();
+            loadAll();
+          });
+          dots.appendChild(btn);
+        });
+        if (state.colorFilter) {
+          var clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.className = 'color-dot-btn color-dot-clear';
+          clearBtn.setAttribute('data-color-filter-clear', '1');
+          clearBtn.textContent = d.colorNone;
+          clearBtn.addEventListener('click', function () {
+            state.colorFilter = '';
+            renderColorFilterBar();
+            loadAll();
+          });
+          dots.appendChild(clearBtn);
+        }
+        elColorFilterBar.appendChild(dots);
+      }
+
+      function renderSettingsPanel() {
+        var d = dict();
+        if (elSettingsBtn) {
+          elSettingsBtn.textContent = d.settings;
+          elSettingsBtn.setAttribute('aria-expanded', state.settingsOpen ? 'true' : 'false');
+        }
+        if (!elSettingsPanel) return;
+        elSettingsPanel.classList.toggle('hidden', !state.settingsOpen);
+        if (elSettingsHeading) elSettingsHeading.textContent = d.settingsHeading;
+        if (elSettingCanvasEnabledLabel) elSettingCanvasEnabledLabel.textContent = d.settingCanvasEnabled;
+        if (elSettingCanvasHelp) elSettingCanvasHelp.textContent = d.settingCanvasHelp;
+        if (elSettingShowUserLabel) elSettingShowUserLabel.textContent = d.settingShowUser;
+        if (elSettingShowAssistantLabel) elSettingShowAssistantLabel.textContent = d.settingShowAssistant;
+        if (elSettingDefaultColorLabel) elSettingDefaultColorLabel.textContent = d.settingDefaultColor;
+        if (elSettingCanvasEnabled) {
+          elSettingCanvasEnabled.checked = Boolean(state.settings.canvasButtonsEnabled);
+        }
+        if (elSettingShowUser) {
+          elSettingShowUser.checked = state.settings.showOnUser !== false;
+        }
+        if (elSettingShowAssistant) {
+          elSettingShowAssistant.checked = state.settings.showOnAssistant !== false;
+        }
+        if (elSettingDefaultColorBar) {
+          elSettingDefaultColorBar.textContent = '';
+          COLOR_ORDER.forEach(function (c) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            var active = state.settings.defaultColor === c;
+            btn.className = 'color-dot-btn' + (active ? ' active' : '');
+            btn.setAttribute('data-setting-default-color', c);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            var cname = colorDisplayName(c, d);
+            btn.setAttribute('aria-label', cname);
+            btn.setAttribute('title', cname);
+            btn.style.backgroundColor = COLOR_HEX[c];
+            btn.addEventListener('click', function () {
+              state.settings.defaultColor = c;
+              renderSettingsPanel();
+              saveSettingsPatch({ defaultColor: c });
+            });
+            elSettingDefaultColorBar.appendChild(btn);
+          });
+        }
+      }
+
       function renderLabels() {
         var d = dict();
         elLangBtn.textContent = d.langSwitch;
@@ -1200,6 +1494,8 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           elImportJsonBtn.disabled = isReadOnlyMode();
         }
         renderFilterOptions();
+        renderColorFilterBar();
+        renderSettingsPanel();
       }
 
       function renderHealth() {
@@ -1267,6 +1563,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           state.query.trim() ||
           state.placeFilter ||
           state.sourceFilter ||
+          state.colorFilter ||
           state.statusFilter !== 'active'
         );
         if (!state.snippets || state.snippets.length === 0) {
@@ -1296,9 +1593,15 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
 
         items.forEach(function (s) {
           var anchor = extractAnchor(s);
+          var cardColor = extractSnippetColor(s);
           var card = document.createElement('article');
-          card.className = 'card';
+          card.className = cardColor ? 'card card-colored' : 'card';
           if (s.id) card.setAttribute('data-snippet-id', String(s.id));
+          if (cardColor) {
+            card.setAttribute('data-snippet-color', cardColor);
+            card.style.borderLeftColor = COLOR_HEX[cardColor];
+            card.style.borderLeftWidth = '4px';
+          }
 
           var meta = document.createElement('div');
           meta.className = 'card-meta';
@@ -1314,6 +1617,20 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
               ? d.statusPending
               : (s.status === 'synthesized' ? d.statusSynth : d.statusReady);
           meta.appendChild(statusPill);
+
+          if (cardColor) {
+            var colorPill = document.createElement('span');
+            colorPill.className = 'pill pill-color';
+            colorPill.setAttribute('data-color-pill', cardColor);
+            var colorDotSm = document.createElement('span');
+            colorDotSm.className = 'color-dot-sm';
+            colorDotSm.style.backgroundColor = COLOR_HEX[cardColor];
+            var colorTxt = document.createElement('span');
+            colorTxt.textContent = colorDisplayName(cardColor, d);
+            colorPill.appendChild(colorDotSm);
+            colorPill.appendChild(colorTxt);
+            meta.appendChild(colorPill);
+          }
 
           if (anchor.role) {
             var rolePill = document.createElement('span');
@@ -1483,6 +1800,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
               state.editDraft = null;
             } else {
               var initialCustomTags = extractEditableCustomTags(s);
+              var initialColor = extractSnippetColor(s);
               state.deletingId = null;
               state.editingId = s.id;
               state.editDraft = {
@@ -1491,7 +1809,9 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
                 contextSummary: s.contextSummary || '',
                 keywords: Array.isArray(s.keywords) ? s.keywords.join(', ') : '',
                 customTagsText: initialCustomTags.join(' '),
-                initialCustomTags: initialCustomTags
+                initialCustomTags: initialCustomTags,
+                color: initialColor,
+                initialColor: initialColor
               };
             }
             renderSnippets();
@@ -1707,6 +2027,53 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
             appendField(d.fieldKeywords, 'keywords', false);
             appendField(d.fieldCustomTags, 'customTagsText', false);
 
+            var colorGroup = document.createElement('div');
+            colorGroup.className = 'field-group';
+            var colorLbl = document.createElement('label');
+            colorLbl.className = 'field-label';
+            colorLbl.textContent = d.fieldColor;
+            colorGroup.appendChild(colorLbl);
+            var editColorDots = document.createElement('div');
+            editColorDots.className = 'color-dots';
+            var editColorBtns = [];
+            function syncEditColorBtns() {
+              editColorBtns.forEach(function (entry) {
+                var isAct = (draft.color || '') === entry.value;
+                entry.btn.classList.toggle('active', isAct);
+                entry.btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+              });
+            }
+            COLOR_ORDER.forEach(function (c) {
+              var cBtn = document.createElement('button');
+              cBtn.type = 'button';
+              cBtn.className = 'color-dot-btn';
+              cBtn.setAttribute('data-edit-color', c);
+              var cname = colorDisplayName(c, d);
+              cBtn.setAttribute('aria-label', cname);
+              cBtn.setAttribute('title', cname);
+              cBtn.style.backgroundColor = COLOR_HEX[c];
+              cBtn.addEventListener('click', function () {
+                draft.color = c;
+                syncEditColorBtns();
+              });
+              editColorBtns.push({ value: c, btn: cBtn });
+              editColorDots.appendChild(cBtn);
+            });
+            var clearColorBtn = document.createElement('button');
+            clearColorBtn.type = 'button';
+            clearColorBtn.className = 'color-dot-btn color-dot-clear';
+            clearColorBtn.setAttribute('data-edit-color', '');
+            clearColorBtn.textContent = d.colorNone;
+            clearColorBtn.addEventListener('click', function () {
+              draft.color = '';
+              syncEditColorBtns();
+            });
+            editColorBtns.push({ value: '', btn: clearColorBtn });
+            editColorDots.appendChild(clearColorBtn);
+            syncEditColorBtns();
+            colorGroup.appendChild(editColorDots);
+            editPanel.appendChild(colorGroup);
+
             var editActions = document.createElement('div');
             editActions.className = 'form-actions';
 
@@ -1757,6 +2124,9 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
               var removeTags = initialCustomTags.filter(function (t) { return !nextMap[t.toLowerCase()]; });
               if (addTags.length > 0) patch.addTags = addTags;
               if (removeTags.length > 0) patch.removeTags = removeTags;
+              if ((draft.color || '') !== (draft.initialColor || '')) {
+                patch.color = draft.color ? draft.color : null;
+              }
 
               if (Object.keys(patch).length === 0) {
                 state.editingId = null;
@@ -2044,6 +2414,21 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
               .catch(function () {});
           })
           .then(function () {
+            return apiFetch('/api/settings')
+              .then(function (settingsData) {
+                if (settingsData && settingsData.settings && typeof settingsData.settings === 'object') {
+                  state.settings = {
+                    canvasButtonsEnabled: Boolean(settingsData.settings.canvasButtonsEnabled),
+                    showOnUser: settingsData.settings.showOnUser !== false,
+                    showOnAssistant: settingsData.settings.showOnAssistant !== false,
+                    defaultColor: normalizeColor(settingsData.settings.defaultColor) || 'amber'
+                  };
+                  renderSettingsPanel();
+                }
+              })
+              .catch(function () {});
+          })
+          .then(function () {
             return apiFetch('/api/snippets' + buildFilterQueryString());
           })
           .then(function (data) {
@@ -2093,6 +2478,37 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
           showToast(ok ? dict().copied : dict().copyFailed);
         });
       });
+
+      if (elSettingsBtn) {
+        elSettingsBtn.addEventListener('click', function () {
+          state.settingsOpen = !state.settingsOpen;
+          renderSettingsPanel();
+        });
+      }
+
+      if (elSettingCanvasEnabled) {
+        elSettingCanvasEnabled.addEventListener('change', function () {
+          var nextVal = Boolean(elSettingCanvasEnabled.checked);
+          state.settings.canvasButtonsEnabled = nextVal;
+          saveSettingsPatch({ canvasButtonsEnabled: nextVal });
+        });
+      }
+
+      if (elSettingShowUser) {
+        elSettingShowUser.addEventListener('change', function () {
+          var nextVal = Boolean(elSettingShowUser.checked);
+          state.settings.showOnUser = nextVal;
+          saveSettingsPatch({ showOnUser: nextVal });
+        });
+      }
+
+      if (elSettingShowAssistant) {
+        elSettingShowAssistant.addEventListener('change', function () {
+          var nextVal = Boolean(elSettingShowAssistant.checked);
+          state.settings.showOnAssistant = nextVal;
+          saveSettingsPatch({ showOnAssistant: nextVal });
+        });
+      }
 
       elLangBtn.addEventListener('click', function () {
         state.lang = state.lang === 'zh-CN' ? 'en' : 'zh-CN';
@@ -2209,6 +2625,8 @@ export async function startWebUi({
   version = '0.8.0',
   cliBridge = null,
   host = null,
+  paneSettings = null,
+  onMutation = null,
   manualCommand = manualLaunchCommand(),
   env = process.env,
 } = {}) {
@@ -2224,6 +2642,26 @@ export async function startWebUi({
   const effectiveManualCommand = manualCommand || manualLaunchCommand();
   const preloadPath = findPreloadJs(env);
   let actualPort = effectivePort;
+
+  let memorySettings = normalizePaneSettings(null, DEFAULT_PANE_SETTINGS);
+  const settingsApi =
+    paneSettings && typeof paneSettings.get === 'function' && typeof paneSettings.update === 'function'
+      ? paneSettings
+      : {
+          get: () => ({ ...memorySettings }),
+          update: (patch) => {
+            memorySettings = normalizePaneSettings(patch, memorySettings);
+            return { ...memorySettings };
+          },
+        };
+
+  const notifyMutation = async (eventName, payload) => {
+    if (typeof onMutation !== 'function') return;
+    try {
+      await onMutation(eventName, payload);
+    } catch {
+    }
+  };
 
   const isBridgeReadOnly = () =>
     Boolean(cliBridge && typeof cliBridge.isReadOnly === 'function' && cliBridge.isReadOnly());
@@ -2254,6 +2692,7 @@ export async function startWebUi({
     if (params.source) queryOptions.source = params.source;
     if (params.place) queryOptions.place = params.place;
     if (params.unplaced) queryOptions.unplaced = true;
+    if (params.color) queryOptions.color = params.color;
     const effectiveLimit = params.limit ?? defaultLimit;
     if (effectiveLimit !== undefined) queryOptions.limit = effectiveLimit;
 
@@ -2394,6 +2833,26 @@ export async function startWebUi({
           return;
         }
 
+        if (method === 'GET' && pathname === '/api/settings') {
+          sendJson(res, 200, {
+            ok: true,
+            settings: settingsApi.get(),
+            readOnly: isBridgeReadOnly(),
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/settings') {
+          const body = assertObjectBody(await readJsonBody(req));
+          const updated = settingsApi.update(body);
+          await notifyMutation('settings.changed', updated);
+          sendJson(res, 200, {
+            ok: true,
+            settings: updated,
+          });
+          return;
+        }
+
         if (method === 'GET' && pathname === '/api/places') {
           if (!cliBridge || typeof cliBridge.listPlaces !== 'function') {
             sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
@@ -2502,6 +2961,7 @@ export async function startWebUi({
               existingSnippets: Array.isArray(existingResult?.snippets) ? existingResult.snippets : [],
               createSnippet: (input) => cliBridge.createSnippet(input),
             });
+            await notifyMutation('snippets.changed', { imported: report.imported });
             sendJson(res, 200, { ok: true, ...report });
           } catch (err) {
             sendMappedWriteError(res, err, 'Failed to import snippets');
@@ -2541,6 +3001,7 @@ export async function startWebUi({
           }
           try {
             const snippet = await cliBridge.appendNote(id, { text, author });
+            await notifyMutation('snippets.changed', { id });
             sendJson(res, 200, { ok: true, snippet });
           } catch (err) {
             sendMappedWriteError(res, err, 'Failed to append note');
@@ -2592,6 +3053,7 @@ export async function startWebUi({
           buildUpdateArgs(id, body);
           try {
             const snippet = await cliBridge.updateSnippet(id, body);
+            await notifyMutation('snippets.changed', { id });
             sendJson(res, 200, { ok: true, snippet });
           } catch (err) {
             sendMappedWriteError(res, err, 'Failed to update snippet');
@@ -2615,6 +3077,7 @@ export async function startWebUi({
           }
           try {
             const result = await cliBridge.deleteSnippet(id);
+            await notifyMutation('snippets.changed', { id });
             sendJson(res, 200, { ok: true, id, result });
           } catch (err) {
             sendMappedWriteError(res, err, 'Failed to delete snippet');
