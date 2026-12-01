@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "52824ef80ce8f73f51d14319c6e93999937cc692",
+    "main": "9047d2a892660c44ff9d4b7cff8a5505f21456d2",
     "open_pulls": [],
     "pulls": [
       {
@@ -499,6 +499,14 @@
         "merged": true,
         "number": 63,
         "state": "closed"
+      },
+      {
+        "base": "c4fae8f52689fda8742ec5325fedfc7f32a364a2",
+        "head": "b12e80843cf605bceae218e4fa656b2b972fd5ea",
+        "merge_commit": "9047d2a892660c44ff9d4b7cff8a5505f21456d2",
+        "merged": true,
+        "number": 64,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -578,7 +586,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-01T07:28:51.063677Z",
+  "observed_at": "2026-12-01T12:14:12.511680Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -633,12 +641,47 @@
           "title": "实现 coding-rewind/pane 官方右侧栏与可选 CDP 跳转/引用桥"
         },
         {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Wave 1 P0 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux/macOS 双端 CI 后 squash 合入 main",
+              "ref": 64
+            },
+            {
+              "kind": "commit",
+              "note": "PR #64 合并提交（30 files changed，303 项 Swift 测试、21 项 Enricher 测试、29 项 antigravity-pane 测试全过）",
+              "ref": "9047d2a"
+            }
+          ],
+          "id": "antigravity-pane-p0-anchor-runtime-and-e2e",
+          "next": "安装新版应用完成桌面实机点检，并在独立会话推进 Wave 2（P1）与 Wave 3（P2）。",
+          "status": "done",
+          "summary": "从 Antigravity 官方 transcript.jsonl 提取 step_index、turnIndex 与 role，以不可见 HTML 注释落入 > **Source:** 行尾并同步写入上下文评论头，完整透传至 AppCoordinator、AntigravityActionRequest 与 antigravity-pane（激活虚拟列表历史加载与本会话按对话位置排序）；补齐 Node >= 22.13 与 agy-node 回退、realpath 嵌套防护与回滚清理、安全卸载与设置页 CDP 诊断，以及 29 项 Node 测试（含真实 RFC 6455 E2E）与全仓 9 道门禁及 GitHub Actions 双端 CI 通过。",
+          "title": "Wave 1（P0）：贯通步号锚点、agy-node 回退、卸载诊断与 8 项边界及全栈 E2E"
+        },
+        {
           "evidence": [],
           "id": "antigravity-pane-live-acceptance",
           "next": "用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。",
           "status": "unverified",
-          "summary": "单元、子进程冒烟与全仓打包门禁已通过，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话滚屏高亮及当前输入框插入。",
+          "summary": "Wave 1 P0 代码、303 项 Swift 单测、29 项 antigravity-pane 测试（含真实 RFC 6455 E2E）与全仓打包门禁已通过并合入 main（9047d2a），尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话虚拟列表滚屏高亮及当前输入框插入。",
           "title": "Antigravity 桌面右侧栏与 CDP 真跳转实机点检"
+        },
+        {
+          "evidence": [],
+          "id": "antigravity-pane-p1-workspace-and-gui-edit",
+          "next": "新开会话（或 /compact 后）基于 main（9047d2a）启动 Wave 2（P1）。",
+          "status": "planned",
+          "summary": "在独立会话中将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写面板（查看与追加笔记、内联编辑标题与摘要、Places 落位与筛选、归档与删除、完整上下文抽屉、Tab 实时计数角标、批量 Markdown/JSON 导出与导入），并同步补齐原生 macOS HUD 与三栏资料库内联元数据编辑。",
+          "title": "Wave 2（P1）：右侧栏可读写工作台与 macOS HUD/资料库内联编辑"
+        },
+        {
+          "evidence": [],
+          "id": "antigravity-pane-p2-canvas-buttons-and-colors",
+          "next": "待 Wave 2（P1）合入 main 后新开会话推进 Wave 3（P2）。",
+          "status": "planned",
+          "summary": "在 Wave 2 合并后于独立会话实现默认关闭的 Antigravity 画布内消息旁一键收藏与已收藏徽章（经 CDP Runtime.bindingCalled 调用 coding-rewind create，坚守 Memos 单一事实源），以及兼容首行标签契约的 5 色视觉标签（#color/<amber|blue|green|purple|rose>）。",
+          "title": "Wave 3（P2）：可选画布消息旁一键收藏按钮与 5 色视觉标签"
         }
       ],
       "title": "Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）"
@@ -3152,12 +3195,22 @@
               "kind": "note",
               "note": "设置窗口实测辅助功能未授权；系统授权须本人确认",
               "ref": "2026-11-14 当前安装检查"
+            },
+            {
+              "kind": "pull",
+              "note": "全面移除 Codex 接聊并由 DSH 替代",
+              "ref": 46
+            },
+            {
+              "kind": "release",
+              "note": "Developer ID 稳定签名与 TCC 清理发版验证",
+              "ref": "v0.7.0"
             }
           ],
           "id": "codex-install-permission",
-          "next": "用户完成系统授权后读回权限，再验证当前安装包的快捷键捕获。",
-          "status": "blocked",
-          "summary": "更新后的日常程序设置页显示辅助功能未授权，快捷键捕获其他应用选区因此受阻。已向用户请求为当前固定安装路径授权；Codex接聊成功不能替代剪藏捕获回归。Antigravity插件经设置页修复后已显示2.x就绪。",
+          "next": "无",
+          "status": "done",
+          "summary": "历史旧版 Codex 阶段（2026-11-14）的辅助功能授权阻塞已自然结案：Codex 接聊已于 PR #46 全面移除并由 DSH 替代，固定 Developer ID 签名与 TCC 授权重置机制亦于 v0.7.0 落地并完成日常包实机核验。",
           "title": "当前安装包的捕获权限与回归"
         },
         {
@@ -3761,7 +3814,8 @@
       60,
       61,
       62,
-      63
+      63,
+      64
     ]
   }
 }

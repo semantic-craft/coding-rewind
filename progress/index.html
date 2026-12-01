@@ -3,8 +3,8 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-01T07:28:51.063677Z</p>
-<p>Main: <code>main: 52824ef80ce8f73f51d14319c6e93999937cc692</code></p>
+<p>Observed: 2026-12-01T12:14:12.511680Z</p>
+<p>Main: <code>main: 9047d2a892660c44ff9d4b7cff8a5505f21456d2</code></p>
 <section id="agy-bookmarks-benchmark"><h2>Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）</h2>
 <article id="agy-bookmarks-architecture-benchmark"><h3>完成 LNPANDY/agy-bookmarks 源码级比对与架构取舍</h3><span class="badge">done</span><p>逐项拆解 LNPANDY/agy-bookmarks（MIT v0.1.0）的 Aux Pane 入口、CDP 注入边界、步号与 2.8s 抗漂移锁及 Lexical 粘贴机制，确立保留 Memos 单一事实源与零凭据隔离、分层吸收 P0 Aux Pane 与 P1 可选 CDP 桥的架构方案。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/docs/sources.md">file docs/sources.md: 登记 LNPANDY/agy-bookmarks（MIT v0.1.0）许可与适配/排除边界</a></li>
@@ -13,8 +13,16 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/a69797c">commit a69797c: 新增零依赖 Node 22 Aux Pane 与可选 CDP 跳转/引用桥（18 项 Node 测试全过）</a></li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/4b47cd1">commit 4b47cd1: 接入私有 antigravity-actions 队列、Aux Pane 安装打包与 AppCoordinator 优雅降级跳转，全仓 ./scripts/check 通过</a></li>
 </ul><p>Next: 安装新打包应用并完成 Antigravity 桌面实机点检。</p></article>
-<article id="antigravity-pane-live-acceptance"><h3>Antigravity 桌面右侧栏与 CDP 真跳转实机点检</h3><span class="badge">unverified</span><p>单元、子进程冒烟与全仓打包门禁已通过，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话滚屏高亮及当前输入框插入。</p><ul>
+<article id="antigravity-pane-p0-anchor-runtime-and-e2e"><h3>Wave 1（P0）：贯通步号锚点、agy-node 回退、卸载诊断与 8 项边界及全栈 E2E</h3><span class="badge">done</span><p>从 Antigravity 官方 transcript.jsonl 提取 step_index、turnIndex 与 role，以不可见 HTML 注释落入 &gt; **Source:** 行尾并同步写入上下文评论头，完整透传至 AppCoordinator、AntigravityActionRequest 与 antigravity-pane（激活虚拟列表历史加载与本会话按对话位置排序）；补齐 Node &gt;= 22.13 与 agy-node 回退、realpath 嵌套防护与回滚清理、安全卸载与设置页 CDP 诊断，以及 29 项 Node 测试（含真实 RFC 6455 E2E）与全仓 9 道门禁及 GitHub Actions 双端 CI 通过。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/64">pull 64: Wave 1 P0 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux/macOS 双端 CI 后 squash 合入 main</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/9047d2a">commit 9047d2a: PR #64 合并提交（30 files changed，303 项 Swift 测试、21 项 Enricher 测试、29 项 antigravity-pane 测试全过）</a></li>
+</ul><p>Next: 安装新版应用完成桌面实机点检，并在独立会话推进 Wave 2（P1）与 Wave 3（P2）。</p></article>
+<article id="antigravity-pane-live-acceptance"><h3>Antigravity 桌面右侧栏与 CDP 真跳转实机点检</h3><span class="badge">unverified</span><p>Wave 1 P0 代码、303 项 Swift 单测、29 项 antigravity-pane 测试（含真实 RFC 6455 E2E）与全仓打包门禁已通过并合入 main（9047d2a），尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 加载、无端口降级与开启调试端口后的跨会话虚拟列表滚屏高亮及当前输入框插入。</p><ul>
 </ul><p>Next: 用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。</p></article>
+<article id="antigravity-pane-p1-workspace-and-gui-edit"><h3>Wave 2（P1）：右侧栏可读写工作台与 macOS HUD/资料库内联编辑</h3><span class="badge">planned</span><p>在独立会话中将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写面板（查看与追加笔记、内联编辑标题与摘要、Places 落位与筛选、归档与删除、完整上下文抽屉、Tab 实时计数角标、批量 Markdown/JSON 导出与导入），并同步补齐原生 macOS HUD 与三栏资料库内联元数据编辑。</p><ul>
+</ul><p>Next: 新开会话（或 /compact 后）基于 main（9047d2a）启动 Wave 2（P1）。</p></article>
+<article id="antigravity-pane-p2-canvas-buttons-and-colors"><h3>Wave 3（P2）：可选画布消息旁一键收藏按钮与 5 色视觉标签</h3><span class="badge">planned</span><p>在 Wave 2 合并后于独立会话实现默认关闭的 Antigravity 画布内消息旁一键收藏与已收藏徽章（经 CDP Runtime.bindingCalled 调用 coding-rewind create，坚守 Memos 单一事实源），以及兼容首行标签契约的 5 色视觉标签（#color/&lt;amber|blue|green|purple|rose&gt;）。</p><ul>
+</ul><p>Next: 待 Wave 2（P1）合入 main 后新开会话推进 Wave 3（P2）。</p></article>
 </section>
 <section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
 <article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。已随 codex/menu-bar-text-tray 合并入 main 并通过全仓门禁。</p><ul>
@@ -566,9 +574,11 @@
 <article id="codex-installed"><h3>日常包安装与Codex首轮读回</h3><span class="badge">done</span><p>日常安装包与release包逐字一致且签名校验通过，二进制SHA-256为a40d87756a508e74fff5cd8b245f5e8132bd5059e8938798168bf14a0ada1de4。其源码f8aafbb与PR #15合并树806e056一致；QA与release去签名后的可执行文件逐字一致。正常配置下实际⌘Return发送既有合成剪藏，真实首轮617字节原文及唯一clientId匹配，首轮最终完成且成功回执后请求清除。</p><ul>
 <li>note 2026-11-14 日常安装实测: 本地 .scratch/ship-codex/installed-acceptance.json、daily-readback-final.json 与release-build.json；最终首轮状态completed，617字节原文与唯一请求消息匹配</li>
 </ul><p>Next: </p></article>
-<article id="codex-install-permission"><h3>当前安装包的捕获权限与回归</h3><span class="badge">blocked</span><p>更新后的日常程序设置页显示辅助功能未授权，快捷键捕获其他应用选区因此受阻。已向用户请求为当前固定安装路径授权；Codex接聊成功不能替代剪藏捕获回归。Antigravity插件经设置页修复后已显示2.x就绪。</p><ul>
+<article id="codex-install-permission"><h3>当前安装包的捕获权限与回归</h3><span class="badge">done</span><p>历史旧版 Codex 阶段（2026-11-14）的辅助功能授权阻塞已自然结案：Codex 接聊已于 PR #46 全面移除并由 DSH 替代，固定 Developer ID 签名与 TCC 授权重置机制亦于 v0.7.0 落地并完成日常包实机核验。</p><ul>
 <li>note 2026-11-14 当前安装检查: 设置窗口实测辅助功能未授权；系统授权须本人确认</li>
-</ul><p>Next: 用户完成系统授权后读回权限，再验证当前安装包的快捷键捕获。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/46">pull 46: 全面移除 Codex 接聊并由 DSH 替代</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.7.0">release v0.7.0: Developer ID 稳定签名与 TCC 清理发版验证</a></li>
+</ul><p>Next: 无</p></article>
 <article id="codex-merged"><h3>PR 合并与源码交付</h3><span class="badge">done</span><p>PR #12、#13与#15已合并，PR #15合并提交为806e056。当前安装对应f8aafbb的同一源码树。系统授权与当前包捕获回归仍单列，尚未宣布全部安装验收完成。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/15">pull 15: Codex接聊实现、独立复核与合并</a></li>
 </ul><p>Next: </p></article>
