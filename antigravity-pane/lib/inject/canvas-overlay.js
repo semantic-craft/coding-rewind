@@ -24,6 +24,20 @@
   var collectMessageNodes = core.collectMessageNodes;
   var isDisposed = core.isDisposed;
 
+  var COLOR_LABELS = {
+    amber: { zh: '琥珀', en: 'Amber' },
+    blue: { zh: '蓝色', en: 'Blue' },
+    green: { zh: '绿色', en: 'Green' },
+    purple: { zh: '紫色', en: 'Purple' },
+    rose: { zh: '玫红', en: 'Rose' },
+  };
+
+  function getColorLabel(colorName) {
+    var entry = COLOR_LABELS[colorName];
+    if (!entry) return colorName;
+    return t(entry.zh, entry.en);
+  }
+
   var CANVAS_STYLES = [
     '.coding-rewind-inline-actions {',
     '  display: inline-flex; align-items: center; gap: 4px; margin-top: 4px;',
@@ -328,7 +342,9 @@
 
   function findAssistantBarInRoot(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return null;
-    var primary = root.querySelectorAll('[aria-label="Bad response"], [aria-label="Good response"]');
+    var primary = root.querySelectorAll(
+      '[aria-label="Bad response"], [aria-label="Good response"], [data-agy-original-aria-label="Bad response"], [data-agy-original-aria-label="Good response"]'
+    );
     for (var i = 0; i < primary.length; i += 1) {
       var btn = primary[i];
       if (!btn || isInsideIgnoredUi(btn)) continue;
@@ -336,7 +352,7 @@
         return btn.parentElement;
       }
     }
-    var copies = root.querySelectorAll('[aria-label="Copy"]');
+    var copies = root.querySelectorAll('[aria-label="Copy"], [data-agy-original-aria-label="Copy"]');
     for (var j = 0; j < copies.length; j += 1) {
       var copyBtn = copies[j];
       if (!copyBtn || isInsideIgnoredUi(copyBtn)) continue;
@@ -456,12 +472,13 @@
 
     COLOR_ORDER.forEach(function (colorName) {
       var dotBtn = doc.createElement('button');
+      var colorLabel = getColorLabel(colorName);
       dotBtn.type = 'button';
       dotBtn.className =
         'coding-rewind-color-dot' + (currentColor === colorName ? ' coding-rewind-color-dot-active' : '');
       dotBtn.setAttribute('data-coding-rewind-color-opt', colorName);
-      dotBtn.setAttribute('aria-label', colorName);
-      dotBtn.setAttribute('title', colorName);
+      dotBtn.setAttribute('aria-label', colorLabel);
+      dotBtn.setAttribute('title', colorLabel);
       dotBtn.style.backgroundColor = COLOR_HEX[colorName];
       dotBtn.addEventListener('click', function (ev) {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();

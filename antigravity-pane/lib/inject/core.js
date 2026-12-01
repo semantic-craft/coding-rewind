@@ -965,6 +965,7 @@
 
     var lockStart = Date.now();
     var lastCorrectionAt = lockStart;
+    var hadCorrection = false;
     var MAX_LOCK_MS = 2800;
     var QUIET_RELEASE_MS = 650;
     var DRIFT_THRESHOLD_PX = 16;
@@ -1041,7 +1042,10 @@
         return;
       }
       var now = Date.now();
-      if (now - lockStart >= MAX_LOCK_MS || now - lastCorrectionAt >= QUIET_RELEASE_MS) {
+      if (
+        now - lockStart >= MAX_LOCK_MS ||
+        (hadCorrection && now - lastCorrectionAt >= QUIET_RELEASE_MS)
+      ) {
         releaseLock();
         return;
       }
@@ -1074,6 +1078,7 @@
             Math.min(maxScroll > 0 ? maxScroll : Infinity, viewport.scrollTop + drift)
           );
           lastCorrectionAt = now;
+          hadCorrection = true;
         }
       }
 
@@ -1170,6 +1175,7 @@
       state.pendingJump = {
         target: Object.assign({}, target, { sessionId: targetConvId }),
         expiresAt: Date.now() + PENDING_JUMP_TTL_MS,
+        nextAttemptAt: 0,
       };
       var navMethod = navigateToConversation(targetConvId);
       showToast(t('正在切换到目标会话…', 'Switching conversation…'));
@@ -1212,7 +1218,7 @@
             strategy: 'nav+' + loaded.strategy,
           };
         }
-        return { ok: false, jumped: false, reason: 'not_found' };
+        return { ok: false, jumped: false, reason: 'not_found', triedVirtual: true };
       });
     }
 
@@ -1232,10 +1238,12 @@
 
   function checkPendingJump() {
     if (!state.pendingJump || state.pendingJumpBusy) return;
-    if (Date.now() > state.pendingJump.expiresAt) {
+    var now = Date.now();
+    if (now > state.pendingJump.expiresAt) {
       state.pendingJump = null;
       return;
     }
+    if (now < state.pendingJump.nextAttemptAt) return;
     var targetConvId =
       state.pendingJump.target.sessionId || state.pendingJump.target.conversationId || '';
     var conv = getActiveConversation();
@@ -1244,17 +1252,26 @@
     var nodes = collectMessageNodes();
     if (nodes.length === 0) return;
 
-    var target = state.pendingJump.target;
+    var currentPending = state.pendingJump;
+    var target = currentPending.target;
     state.pendingJumpBusy = true;
     jumpToSnippet(target).then(
       function (res) {
         state.pendingJumpBusy = false;
+        if (state.pendingJump !== currentPending) return;
         if (res && res.jumped) {
           state.pendingJump = null;
+        } else if (res && res.triedVirtual) {
+          state.pendingJump = null;
+        } else {
+          currentPending.nextAttemptAt = Date.now() + 200;
         }
       },
       function () {
         state.pendingJumpBusy = false;
+        if (state.pendingJump === currentPending) {
+          currentPending.nextAttemptAt = Date.now() + 200;
+        }
       }
     );
   }

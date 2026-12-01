@@ -90,12 +90,15 @@ export async function startAntigravityPane({
   const listConversationSnippets = async (conversationId) => {
     const convId = typeof conversationId === 'string' ? conversationId.trim() : '';
     try {
-      const result = await cliBridge.listSnippets({
+      const queryOpts = {
         window: 'all',
-        status: 'active',
-        source: 'antigravity',
+        status: 'all',
         limit: 500,
-      });
+      };
+      const result =
+        convId && typeof cliBridge.searchSnippets === 'function'
+          ? await cliBridge.searchSnippets(convId, queryOpts)
+          : await cliBridge.listSnippets(queryOpts);
       const list = Array.isArray(result?.snippets) ? result.snippets : [];
       const filtered = convId
         ? list.filter((s) => snippetMatchesConversation(s, convId))
@@ -107,10 +110,20 @@ export async function startAntigravityPane({
   };
 
   let cdpHost = null;
+  let webUi = null;
 
   const broadcastEvent = async (eventName, payload) => {
     if (cdpHost && typeof cdpHost.broadcast === 'function') {
-      await cdpHost.broadcast(eventName, payload);
+      try {
+        await cdpHost.broadcast(eventName, payload);
+      } catch {
+      }
+    }
+    if (webUi && typeof webUi.broadcast === 'function') {
+      try {
+        webUi.broadcast(eventName, payload);
+      } catch {
+      }
     }
   };
 
@@ -294,7 +307,7 @@ export async function startAntigravityPane({
     pollIntervalMs: actionPollIntervalMs,
   });
 
-  const webUi = await startWebUi({
+  webUi = await startWebUi({
     port: webPort,
     token: webToken,
     allowUnauthenticated,
