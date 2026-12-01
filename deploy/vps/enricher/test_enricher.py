@@ -1365,6 +1365,44 @@ class PlaceVocabularyTests(unittest.TestCase):
         self.assertIn(f"\n{source_line}\n\n", patched)
         self.assertTrue(patched.endswith("\n\n" + verbatim))
 
+    def test_color_tag_and_anchor_survive_enrichment_with_byte_identical_verbatim(self) -> None:
+        source_line = (
+            "> **Source:** [Antigravity Canvas](conversation://6eb720d3-188b-4783-a0c6-9592c554f3fc)"
+            " · 2026-12-01T14:00:00Z <!-- rewind-anchor:step=12;turn=3;role=assistant -->"
+        )
+        verbatim = "  Exact canvas excerpt\n```swift\nlet accent = \"#color/amber\"\n```\n"
+        raw_memo = f"#rewind/pending #source/antigravity #color/amber\n\n{source_line}\n\n{verbatim}"
+        parsed = enricher.parse_raw_memo(raw_memo)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["ready_tag_line"], "#rewind/ready #source/antigravity #color/amber")
+        self.assertEqual(parsed["source_line"], source_line)
+        self.assertEqual(parsed["verbatim_body"], verbatim)
+
+        state = MockBackendState()
+        state.ai_response = {
+            **state.ai_response,
+            "places": ["project/paper-02"],
+        }
+        state.memos["rw-color"] = {
+            "name": "memos/rw-color",
+            "createTime": "2026-12-01T14:00:00Z",
+            "content": raw_memo,
+        }
+        state.memos["p-paper"] = {
+            "name": "memos/p-paper",
+            "content": _place_memo("project/paper-02", "著作权法的身体预设", "论文02"),
+        }
+        svc = self._run_upstream(state)
+        self.assertEqual(svc.reconcile_once(), 1)
+        patched = state.memos["rw-color"]["content"]
+        self.assertEqual(
+            patched.split("\n", 1)[0],
+            "#rewind/ready #source/antigravity #color/amber #project/paper-02",
+        )
+        self.assertIn(f"\n{source_line}\n\n", patched)
+        self.assertTrue(patched.endswith("\n\n" + verbatim))
+
 
 if __name__ == "__main__":
     unittest.main()

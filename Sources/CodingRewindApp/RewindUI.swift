@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: MIT
 
+import CodingRewindCore
 import SwiftUI
+
+extension SnippetColor {
+    var displayColor: Color {
+        switch self {
+        case .amber:
+            return Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0)
+        case .blue:
+            return Color(red: 0x3B / 255.0, green: 0x82 / 255.0, blue: 0xF6 / 255.0)
+        case .green:
+            return Color(red: 0x10 / 255.0, green: 0xB9 / 255.0, blue: 0x81 / 255.0)
+        case .purple:
+            return Color(red: 0x8B / 255.0, green: 0x5C / 255.0, blue: 0xF6 / 255.0)
+        case .rose:
+            return Color(red: 0xF4 / 255.0, green: 0x3F / 255.0, blue: 0x5E / 255.0)
+        }
+    }
+}
 
 enum RewindButtonRole {
     case primary

@@ -7,6 +7,60 @@ public enum AIAccessMode: String, Codable, CaseIterable, Equatable, Sendable {
     case readWrite = "read_write"
 }
 
+public enum SnippetColor: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case amber
+    case blue
+    case green
+    case purple
+    case rose
+
+    public var tag: String {
+        "color/\(rawValue)"
+    }
+
+    public static let allTags: [String] = allCases.map(\.tag)
+
+    public init?(tag: String) {
+        var cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        let lowered = cleaned.lowercased()
+        guard lowered.hasPrefix("color/") else {
+            return nil
+        }
+        self.init(rawValue: String(lowered.dropFirst("color/".count)))
+    }
+
+    public static func isColorNamespaceTag(_ raw: String) -> Bool {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        let lowered = cleaned.lowercased()
+        return lowered == "color" || lowered.hasPrefix("color/")
+    }
+
+    public static func first(inTags tags: [String]) -> SnippetColor? {
+        for tag in tags {
+            if let color = SnippetColor(tag: tag) {
+                return color
+            }
+        }
+        return nil
+    }
+
+    public static func replacementTags(setting color: SnippetColor?) -> (addTags: [String], removeTags: [String]) {
+        guard let color else {
+            return (addTags: [], removeTags: allTags)
+        }
+        return (
+            addTags: [color.tag],
+            removeTags: allCases.filter { $0 != color }.map(\.tag)
+        )
+    }
+}
+
 public struct SnippetNote: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let id: String
     public let author: String
@@ -411,6 +465,10 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
 
     public var places: [PlaceRef] {
         PlaceRef.refs(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
+    }
+
+    public var color: SnippetColor? {
+        SnippetColor.first(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
     }
 
     public func effectiveSessionID(context: CaptureContext? = nil) -> String? {

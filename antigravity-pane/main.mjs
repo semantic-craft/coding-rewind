@@ -4,9 +4,61 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startActionQueue } from './lib/action-queue.mjs';
 import { startCdpHost } from './lib/cdp-host.mjs';
-import { createCliBridge } from './lib/cli-bridge.mjs';
+import {
+  createCliBridge,
+  extractMessageAnchor,
+  extractSnippetColor,
+  MAX_PROMPT_BYTES,
+  normalizeMessageRole,
+  normalizeSnippetColor,
+} from './lib/cli-bridge.mjs';
+import { createPaneSettingsStore } from './lib/pane-settings.mjs';
 import { parseCliArgs, resolveCliBin, resolveDataDir } from './lib/paths.mjs';
-import { startWebUi } from './lib/web-ui.mjs';
+import { snippetMatchesConversation, startWebUi } from './lib/web-ui.mjs';
+
+const CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+function collapseWhitespace(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeRpcSnippetId(raw) {
+  const id = typeof raw === 'string' ? raw.trim() : '';
+  if (!id || id.includes('\0') || id.startsWith('-') || /\s/.test(id)) {
+    throw new Error('Invalid snippet id');
+  }
+  return id;
+}
+
+function normalizeOptionalNonNegInt(value, fieldName) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  throw new Error(`Invalid ${fieldName}`);
+}
+
+function buildCompactAnchor(snippet) {
+  const anchor = extractMessageAnchor(snippet);
+  const compact = {};
+  if (anchor.stepIndex !== undefined) compact.stepIndex = anchor.stepIndex;
+  if (anchor.turnIndex !== undefined) compact.turnIndex = anchor.turnIndex;
+  if (anchor.role !== undefined) compact.role = anchor.role;
+  return Object.keys(compact).length > 0 ? compact : null;
+}
+
+function projectCanvasSnippet(snippet) {
+  return {
+    id: String(snippet?.id || ''),
+    title: typeof snippet?.title === 'string' ? snippet.title : '',
+    sourceTitle: typeof snippet?.sourceTitle === 'string' ? snippet.sourceTitle : '',
+    sourceURL: typeof snippet?.sourceURL === 'string' ? snippet.sourceURL : '',
+    color: extractSnippetColor(snippet) || null,
+    messageAnchor: buildCompactAnchor(snippet),
+    verbatimText: String(snippet?.verbatimText || ''),
+    createdAt: typeof snippet?.createdAt === 'string' ? snippet.createdAt : '',
+  };
+}
 
 export async function startAntigravityPane({
   dataDir,
@@ -25,17 +77,212 @@ export async function startAntigravityPane({
   const resolvedDataDir = resolveDataDir({ cliDataDir: dataDir, env });
   const resolvedCliBin = resolveCliBin({ cliBin, dataDir: resolvedDataDir, env });
 
+  const paneSettings = createPaneSettingsStore({
+    dataDir: resolvedDataDir,
+  });
+
   const cliBridge = createCliBridge({
     dataDir: resolvedDataDir,
     cliBin: resolvedCliBin,
     env,
   });
 
-  const cdpHost = enableCdp
+  const listConversationSnippets = async (conversationId) => {
+    const convId = typeof conversationId === 'string' ? conversationId.trim() : '';
+    try {
+      const result = await cliBridge.listSnippets({
+        window: 'all',
+        status: 'active',
+        source: 'antigravity',
+        limit: 500,
+      });
+      const list = Array.isArray(result?.snippets) ? result.snippets : [];
+      const filtered = convId
+        ? list.filter((s) => snippetMatchesConversation(s, convId))
+        : list;
+      return filtered.map(projectCanvasSnippet);
+    } catch {
+      return [];
+    }
+  };
+
+  let cdpHost = null;
+
+  const broadcastEvent = async (eventName, payload) => {
+    if (cdpHost && typeof cdpHost.broadcast === 'function') {
+      await cdpHost.broadcast(eventName, payload);
+    }
+  };
+
+  const onRpc = async (method, rawParams) => {
+    const params =
+      rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams) ? rawParams : {};
+
+    switch (method) {
+      case 'ping':
+        return { ok: true, version };
+
+      case 'init': {
+        const conversationId =
+          typeof params.conversationId === 'string' ? params.conversationId.trim() : '';
+        return {
+          version,
+          settings: paneSettings.get(),
+          readOnly: cliBridge.isReadOnly(),
+          snippets: await listConversationSnippets(conversationId),
+        };
+      }
+
+      case 'snippets.list': {
+        const conversationId =
+          typeof params.conversationId === 'string' ? params.conversationId.trim() : '';
+        return {
+          ok: true,
+          snippets: await listConversationSnippets(conversationId),
+        };
+      }
+
+      case 'snippets.stash': {
+        if (cliBridge.isReadOnly()) {
+          throw new Error('Read-only mode is enabled');
+        }
+        const conversationId =
+          typeof params.conversationId === 'string' ? params.conversationId.trim() : '';
+        if (!CONVERSATION_ID_RE.test(conversationId)) {
+          throw new Error('Invalid conversationId');
+        }
+        const text = typeof params.text === 'string' ? params.text : '';
+        if (
+          !text.trim() ||
+          text.includes('\0') ||
+          Buffer.byteLength(text, 'utf8') > MAX_PROMPT_BYTES
+        ) {
+          throw new Error('Snippet text is required');
+        }
+        const conversationTitle =
+          typeof params.conversationTitle === 'string' && params.conversationTitle.trim()
+            ? params.conversationTitle.replace(/\0/g, '').trim()
+            : 'Antigravity';
+        const stepIndex = normalizeOptionalNonNegInt(params.stepIndex, 'stepIndex');
+        const turnIndex = normalizeOptionalNonNegInt(params.turnIndex, 'turnIndex');
+        let role;
+        if (params.role !== undefined && params.role !== null && String(params.role).trim() !== '') {
+          role = normalizeMessageRole(params.role);
+          if (!role) {
+            throw new Error('Invalid role');
+          }
+        }
+        let resolvedColor = '';
+        if (params.color === undefined) {
+          resolvedColor = paneSettings.get().defaultColor;
+        } else if (params.color === null || (typeof params.color === 'string' && params.color.trim() === '')) {
+          resolvedColor = '';
+        } else if (typeof params.color === 'string') {
+          resolvedColor = normalizeSnippetColor(params.color);
+          if (!resolvedColor) {
+            throw new Error('Invalid color');
+          }
+        } else {
+          throw new Error('Invalid color');
+        }
+
+        const existingList = await listConversationSnippets(conversationId);
+        const normText = collapseWhitespace(text);
+        const existing = existingList.find((item) => {
+          const itemStep = item.messageAnchor?.stepIndex;
+          const itemRole = item.messageAnchor?.role;
+          if (
+            stepIndex !== undefined &&
+            itemStep !== undefined &&
+            itemStep === stepIndex &&
+            (!role || !itemRole || itemRole === role)
+          ) {
+            return true;
+          }
+          return Boolean(normText && collapseWhitespace(item.verbatimText) === normText);
+        });
+        if (existing) {
+          return { ok: true, snippet: existing, deduplicated: true };
+        }
+
+        const createInput = {
+          text,
+          sourcePlatform: 'antigravity',
+          sourceTitle: conversationTitle,
+          sourceURL: `conversation://${conversationId}`,
+        };
+        if (stepIndex !== undefined) createInput.stepIndex = stepIndex;
+        if (turnIndex !== undefined) createInput.turnIndex = turnIndex;
+        if (role !== undefined) createInput.role = role;
+        if (resolvedColor) createInput.color = resolvedColor;
+
+        const created = await cliBridge.createSnippet(createInput);
+        const fallbackAnchor =
+          stepIndex !== undefined || turnIndex !== undefined || role !== undefined
+            ? {
+                ...(stepIndex !== undefined ? { stepIndex } : {}),
+                ...(turnIndex !== undefined ? { turnIndex } : {}),
+                ...(role !== undefined ? { role } : {}),
+              }
+            : null;
+        const snippet = {
+          ...projectCanvasSnippet(created),
+          color: extractSnippetColor(created) || resolvedColor || null,
+          messageAnchor: buildCompactAnchor(created) ?? fallbackAnchor,
+        };
+        await broadcastEvent('snippets.changed', { conversationId });
+        return { ok: true, snippet, deduplicated: false };
+      }
+
+      case 'snippets.setColor': {
+        if (cliBridge.isReadOnly()) {
+          throw new Error('Read-only mode is enabled');
+        }
+        const id = normalizeRpcSnippetId(params.id);
+        let nextColor = null;
+        if (params.color === null || (typeof params.color === 'string' && params.color.trim() === '')) {
+          nextColor = null;
+        } else if (typeof params.color === 'string') {
+          const norm = normalizeSnippetColor(params.color);
+          if (!norm) {
+            throw new Error('Invalid color');
+          }
+          nextColor = norm;
+        } else {
+          throw new Error('Invalid color');
+        }
+        const updated = await cliBridge.updateSnippet(id, { color: nextColor });
+        await broadcastEvent('snippets.changed', { id });
+        return {
+          ok: true,
+          snippet: {
+            ...projectCanvasSnippet(updated),
+            color: extractSnippetColor(updated) || null,
+          },
+        };
+      }
+
+      case 'snippets.delete': {
+        if (cliBridge.isReadOnly()) {
+          throw new Error('Read-only mode is enabled');
+        }
+        const id = normalizeRpcSnippetId(params.id);
+        const result = await cliBridge.deleteSnippet(id);
+        await broadcastEvent('snippets.changed', { id });
+        return { ok: true, result };
+      }
+
+      default:
+        throw new Error(`Unknown RPC method: ${method}`);
+    }
+  };
+
+  cdpHost = enableCdp
     ? startCdpHost({
         version,
         portFile,
         onStatus,
+        onRpc,
         pollIntervalMs,
         env,
       })
@@ -54,6 +301,8 @@ export async function startAntigravityPane({
     version,
     cliBridge,
     host: cdpHost,
+    paneSettings,
+    onMutation: broadcastEvent,
     env,
   });
 
@@ -73,6 +322,7 @@ export async function startAntigravityPane({
   return {
     dataDir: resolvedDataDir,
     cliBin: resolvedCliBin,
+    paneSettings,
     cliBridge,
     cdpHost,
     actionQueue,

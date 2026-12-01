@@ -693,6 +693,43 @@ export function startCdpHost({
     return fallback;
   };
 
+  const broadcast = async (eventName, payload = null) => {
+    if (stopped || clients.size === 0) {
+      return { delivered: 0, failed: 0 };
+    }
+    let serializedEvent;
+    let serializedPayload;
+    try {
+      serializedEvent = JSON.stringify(String(eventName ?? ''));
+      serializedPayload = JSON.stringify(payload === undefined ? null : payload);
+    } catch {
+      return { delivered: 0, failed: 0 };
+    }
+    const expression = `globalThis.__codingRewindOnEvent&&globalThis.__codingRewindOnEvent(${serializedEvent},${serializedPayload})`;
+    const snapshot = [...clients.values()];
+    let delivered = 0;
+    let failed = 0;
+    await Promise.allSettled(
+      snapshot.map(async (client) => {
+        try {
+          const res = await client.send(
+            'Runtime.evaluate',
+            { expression },
+            { timeoutMs: 3000 }
+          );
+          if (res?.exceptionDetails) {
+            failed += 1;
+          } else {
+            delivered += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      })
+    );
+    return { delivered, failed };
+  };
+
   return {
     stop,
     check: poll,
@@ -700,6 +737,7 @@ export function startCdpHost({
     jumpToSnippet,
     insertQuote,
     getActiveConversation,
+    broadcast,
     ready: initialPoll,
   };
 }

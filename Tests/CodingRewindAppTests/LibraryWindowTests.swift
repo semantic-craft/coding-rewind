@@ -961,6 +961,51 @@ extension AppShortcutsTests {
                     && !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
             })
             #expect(isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == false)
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-old-ag"))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.inspectedItem?.id == "clip-old-ag"
+                    && isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == true
+                    && !hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata.color.blue", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.color.blue", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
+                    && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
+            #expect(try await waitForLibraryCondition {
+                !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+                    && harness.coordinator.libraryProjection.inspectedItem?.color == .blue
+                    && hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
+            })
+            let coloredItem = try #require(harness.coordinator.libraryProjection.inspectedItem)
+            #expect(coloredItem.customTags == ["architecture"])
+            #expect(coloredItem.places == [seeded.projectRef])
+
+            await harness.coordinator.handleLibraryIntent(.setLayoutMode(.sessionTimeline))
+            try await settleLibraryLoop()
+            #expect(hasLibraryAXIdentifier("library.sessionTimeline", in: window))
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.color.clear", in: window))
+            #expect(try await waitForLibraryCondition {
+                !hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
+                    && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
+            #expect(try await waitForLibraryCondition {
+                !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+                    && harness.coordinator.libraryProjection.inspectedItem?.color == nil
+                    && !hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
+            })
         }
     }
 }

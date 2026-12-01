@@ -606,4 +606,212 @@ struct MetadataEditingTests {
         #expect(coordinator.libraryRecords?.first(where: { $0.id == "clip-race" })?.title == "After Serialized Edit")
         #expect(coordinator.libraryRecords?.first(where: { $0.id == "clip-race" })?.places == [alphaRef])
     }
+
+    @Test("SnippetColor parsing, single-color replacement, draft diffing, wire creation, repository query, and LibraryProjector")
+    func snippetColorEndToEndCoreContract() async throws {
+        #expect(SnippetColor.allCases == [.amber, .blue, .green, .purple, .rose])
+        #expect(SnippetColor.allTags == ["color/amber", "color/blue", "color/green", "color/purple", "color/rose"])
+        #expect(SnippetColor(tag: "color/amber") == .amber)
+        #expect(SnippetColor(tag: "#COLOR/BLUE") == .blue)
+        #expect(SnippetColor(tag: "  ##color/Rose  ") == .rose)
+        #expect(SnippetColor(tag: "amber") == nil)
+        #expect(SnippetColor(tag: "color/magenta") == nil)
+        #expect(SnippetColor(tag: "color") == nil)
+
+        #expect(SnippetColor.isColorNamespaceTag("color"))
+        #expect(SnippetColor.isColorNamespaceTag("#COLOR"))
+        #expect(SnippetColor.isColorNamespaceTag("#color/amber"))
+        #expect(SnippetColor.isColorNamespaceTag("color/unknown"))
+        #expect(!SnippetColor.isColorNamespaceTag("colors"))
+        #expect(!SnippetColor.isColorNamespaceTag("colorful/tag"))
+
+        #expect(SnippetColor.first(inTags: ["swift", "#color/green", "#color/rose"]) == .green)
+        #expect(SnippetColor.first(inTags: ["swift", "project/alpha"]) == nil)
+
+        let setPurple = SnippetColor.replacementTags(setting: .purple)
+        #expect(setPurple.addTags == ["color/purple"])
+        #expect(setPurple.removeTags == ["color/amber", "color/blue", "color/green", "color/rose"])
+        let clearColor = SnippetColor.replacementTags(setting: nil)
+        #expect(clearColor.addTags.isEmpty)
+        #expect(clearColor.removeTags == SnippetColor.allTags)
+
+        let now = Date(timeIntervalSince1970: 1_764_100_000)
+        let anchor = MessageAnchor(stepIndex: 12, turnIndex: 3, role: .assistant)
+        let exactBody = "  let exact = 42\n\n#color/fake stays verbatim\n"
+        let createdMultiColor = try MemosWireFormat.formatAgentCreatedContent(
+            verbatimText: exactBody,
+            sourcePlatform: "antigravity",
+            sourceTitle: "Antigravity Chat",
+            sourceURL: "conversation://sess-color-1",
+            capturedAt: now,
+            title: "Color Clip",
+            tags: ["project/alpha", "color/amber", "#color/blue", "swift"],
+            color: .rose,
+            messageAnchor: anchor
+        )
+        let headerTokens = MemosWireFormat.headerTokens(createdMultiColor).map(String.init)
+        #expect(headerTokens.filter { SnippetColor.isColorNamespaceTag($0) } == ["#color/rose"])
+        #expect(headerTokens.contains("#project/alpha"))
+        #expect(headerTokens.contains("#swift"))
+        #expect(createdMultiColor.contains("<!-- rewind-anchor:step=12;turn=3;role=assistant -->"))
+
+        let implicitMultiColor = try MemosWireFormat.formatAgentCreatedContent(
+            verbatimText: "body",
+            tags: ["color/amber", "#COLOR/GREEN", "notes"]
+        )
+        let implicitHeader = MemosWireFormat.headerTokens(implicitMultiColor).map(String.init)
+        #expect(implicitHeader.filter { SnippetColor.isColorNamespaceTag($0) } == ["#color/green"])
+
+        #expect(throws: RewindError.self) {
+            _ = try MemosWireFormat.formatAgentCreatedContent(
+                verbatimText: "body",
+                tags: ["color/magenta"]
+            )
+        }
+
+        let parsedRecord = try #require(
+            MemosWireFormat.parseSnippetRecord(
+                id: "rw-color-1",
+                rawContent: createdMultiColor,
+                createdAt: now,
+                dataOrigin: .remote
+            )
+        )
+        #expect(parsedRecord.color == .rose)
+        #expect(parsedRecord.messageAnchor == anchor)
+        #expect(parsedRecord.verbatimText == exactBody)
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let encodedData = try encoder.encode(parsedRecord)
+        let encodedJSON = try #require(JSONSerialization.jsonObject(with: encodedData) as? [String: Any])
+        #expect(encodedJSON["color"] as? String == "rose")
+        let roundTripped = try decoder.decode(SnippetRecord.self, from: encodedData)
+        #expect(roundTripped.color == .rose)
+        #expect(roundTripped.messageAnchor == anchor)
+
+        var legacyJSON = encodedJSON
+        legacyJSON.removeValue(forKey: "color")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyJSON)
+        let decodedLegacy = try decoder.decode(SnippetRecord.self, from: legacyData)
+        #expect(decodedLegacy.color == .rose)
+
+        let parsedCard = try #require(
+            MemosWireFormat.parseMemo(id: "rw-color-1", rawContent: createdMultiColor, createdAt: now, now: now)
+        )
+        #expect(parsedCard.color == .rose)
+        #expect(parsedCard.messageAnchor == anchor)
+
+        let cardDraft = SnippetMetadataDraft(card: parsedCard)
+        #expect(cardDraft.color == .rose)
+        #expect(try cardDraft.parsedCustomTags() == ["swift"])
+        #expect(!cardDraft.customTagsText.contains("color/rose"))
+        #expect(try cardDraft.diffPatch(against: cardDraft) == nil)
+
+        var changedColorDraft = cardDraft
+        changedColorDraft.color = .blue
+        let switchPatch = try #require(try changedColorDraft.diffPatch(against: cardDraft))
+        #expect(switchPatch.addTags == ["color/blue"])
+        #expect(switchPatch.removeTags == ["color/amber", "color/green", "color/purple", "color/rose"])
+
+        var clearedColorDraft = cardDraft
+        clearedColorDraft.color = nil
+        let clearPatch = try #require(try clearedColorDraft.diffPatch(against: cardDraft))
+        #expect(clearPatch.addTags.isEmpty)
+        #expect(clearPatch.removeTags == SnippetColor.allTags)
+
+        for badColorTag in ["#color/amber", "color/blue", "#color", "color/invalid"] {
+            var badDraft = cardDraft
+            badDraft.customTagsText = "swift \(badColorTag)"
+            do {
+                _ = try badDraft.parsedCustomTags()
+                Issue.record("Expected invalidMetadataUpdate for \(badColorTag)")
+            } catch let error as RewindError {
+                guard case .invalidMetadataUpdate = error else {
+                    Issue.record("Unexpected RewindError \(error) for \(badColorTag)")
+                    continue
+                }
+            }
+        }
+
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let repo = SnippetRepository(paths: paths, environment: [:])
+        let amberCreated = try await repo.createSnippet(
+            SnippetCreateInput(
+                text: exactBody,
+                title: "Amber Repo Clip",
+                tags: ["color/blue", "keep"],
+                color: .amber,
+                sourcePlatform: "antigravity",
+                sourceTitle: "AGY",
+                sourceURL: "conversation://repo-color-1",
+                messageAnchor: anchor
+            ),
+            now: now
+        )
+        #expect(amberCreated.color == .amber)
+        #expect(amberCreated.tags == ["keep", "color/amber"])
+        #expect(amberCreated.messageAnchor == anchor)
+        #expect(amberCreated.verbatimText == exactBody)
+
+        let greenCreated = try await repo.createSnippet(
+            SnippetCreateInput(
+                text: "Green clip body",
+                title: "Green Repo Clip",
+                color: .green
+            ),
+            now: now.addingTimeInterval(-10)
+        )
+        #expect(greenCreated.color == .green)
+
+        let amberList = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all, color: .amber), now: now)
+        #expect(amberList.snippets.map(\.id) == [amberCreated.id])
+        let roseList = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all, color: .rose), now: now)
+        #expect(roseList.snippets.isEmpty)
+
+        let projectRef = try #require(PlaceRef(tag: "project/alpha"))
+        let projection = LibraryProjector.project(
+            hotCards: [parsedCard],
+            libraryRecords: [amberCreated, greenCreated],
+            activePlaces: [PlaceRecord(ref: projectRef, title: "Alpha")],
+            scope: .all,
+            now: now
+        )
+        let projectedCardItem = try #require(projection.visibleItems.first(where: { $0.id == "rw-color-1" }))
+        #expect(projectedCardItem.color == .rose)
+        #expect(projectedCardItem.customTags == ["swift"])
+        let projectedAmberItem = try #require(projection.visibleItems.first(where: { $0.id == amberCreated.id }))
+        #expect(projectedAmberItem.color == .amber)
+        #expect(projectedAmberItem.customTags == ["keep"])
+        let itemDraft = SnippetMetadataDraft(item: projectedAmberItem)
+        #expect(itemDraft.color == .amber)
+        #expect(try itemDraft.parsedCustomTags() == ["keep"])
+
+        let clearedRaw = MemosWireFormat.updatingSnippetMetadata(
+            rawContent: createdMultiColor,
+            removeTags: SnippetColor.allTags
+        )
+        let clearedCard = try #require(
+            MemosWireFormat.parseMemo(id: "rw-color-1", rawContent: clearedRaw, createdAt: now, now: now)
+        )
+        #expect(clearedCard.color == nil)
+        let mergedClearedProjection = LibraryProjector.project(
+            hotCards: [clearedCard],
+            libraryRecords: [parsedRecord],
+            activePlaces: [PlaceRecord(ref: projectRef, title: "Alpha")],
+            scope: .all,
+            now: now
+        )
+        let clearedItem = try #require(mergedClearedProjection.visibleItems.first(where: { $0.id == "rw-color-1" }))
+        #expect(clearedItem.color == nil)
+        #expect(clearedItem.places == [projectRef])
+        #expect(clearedItem.customTags == ["swift"])
+    }
 }

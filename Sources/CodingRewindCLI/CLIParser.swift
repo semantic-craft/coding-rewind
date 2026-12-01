@@ -108,6 +108,32 @@ public enum SnippetFilterParser {
         return ref
     }
 
+    public static func parseColor(_ raw: String) throws -> SnippetColor {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let color = SnippetColor(rawValue: normalized) ?? SnippetColor(tag: normalized) {
+            return color
+        }
+        throw CLIValidationError(
+            "Invalid color '\(raw)'. Expected one of: \(SnippetColor.allCases.map(\.rawValue).joined(separator: ", "))."
+        )
+    }
+
+    public static func parseNonNegativeInt(_ raw: String, fieldName: String) throws -> Int {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed), parsed >= 0 else {
+            throw CLIValidationError("Invalid \(fieldName) '\(raw)'. Expected a non-negative integer.")
+        }
+        return parsed
+    }
+
+    public static func parseMessageRole(_ raw: String) throws -> MessageRole {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let role = MessageRole(rawValue: normalized) else {
+            throw CLIValidationError("Invalid role '\(raw)'. Expected one of: user, assistant.")
+        }
+        return role
+    }
+
     public static func parsePlatform(_ raw: String) throws -> String {
         let trimmed = try normalizeNonEmpty(raw, fieldName: "source platform")
         var cleaned = trimmed
@@ -162,12 +188,12 @@ public enum CLIParser {
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server
 
         USAGE:
-          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--limit <1..500>] [--json]
-          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--limit <1..500>] [--json]
+          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--limit <1..500>] [--json]
+          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--limit <1..500>] [--json]
           coding-rewind get <id> [--no-context | --with-context] [--json]
-          coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
+          coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
           coding-rewind create (--text <markdown> | --stdin) --git-file <repo-relative-path> [--git-lines <N|N-M>] [--git-root <directory>] [--git-commit <full-id>] [--json]
-          coding-rewind update <id> [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--add-tag <tag>...] [--remove-tag <tag>...] [--archive | --unarchive] [--json]
+          coding-rewind update <id> [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--add-tag <tag>...] [--remove-tag <tag>...] [--color <amber|blue|green|purple|rose> | --clear-color] [--archive | --unarchive] [--json]
           coding-rewind note <id> (--text <markdown> | --stdin) [--author <name>] [--json]
           coding-rewind archive <id> [--json]
           coding-rewind delete <id> [--json]
@@ -211,6 +237,10 @@ public enum CLIParser {
         "--context",
         "--keywords",
         "--tag",
+        "--color",
+        "--step-index",
+        "--turn-index",
+        "--role",
         "--source-title",
         "--source-url",
         "--git-file",
@@ -437,6 +467,10 @@ public enum CLIParser {
         var contextSummary: String?
         var keywords: [String] = []
         var tags: [String] = []
+        var color: SnippetColor?
+        var stepIndex: Int?
+        var turnIndex: Int?
+        var role: MessageRole?
         var sourcePlatform = "agent"
         var sourceTitle: String?
         var sourceURL: String?
@@ -468,6 +502,14 @@ public enum CLIParser {
                 keywords.append(contentsOf: SnippetFilterParser.parseCommaSeparatedKeywords(option.value ?? ""))
             case "--tag":
                 tags.append(try SnippetFilterParser.parseCustomTag(option.value ?? ""))
+            case "--color":
+                color = try SnippetFilterParser.parseColor(option.value ?? "")
+            case "--step-index":
+                stepIndex = try SnippetFilterParser.parseNonNegativeInt(option.value ?? "", fieldName: "--step-index")
+            case "--turn-index":
+                turnIndex = try SnippetFilterParser.parseNonNegativeInt(option.value ?? "", fieldName: "--turn-index")
+            case "--role":
+                role = try SnippetFilterParser.parseMessageRole(option.value ?? "")
             case "--source":
                 sourcePlatform = try SnippetFilterParser.parsePlatform(option.value ?? "")
             case "--source-title":
@@ -514,6 +556,9 @@ public enum CLIParser {
             )
         }
 
+        let anchorCandidate = MessageAnchor(stepIndex: stepIndex, turnIndex: turnIndex, role: role)
+        let messageAnchor: MessageAnchor? = anchorCandidate.isEmpty ? nil : anchorCandidate
+
         let input = SnippetCreateInput(
             text: initialText,
             title: title,
@@ -521,9 +566,11 @@ public enum CLIParser {
             contextSummary: contextSummary,
             keywords: keywords,
             tags: tags,
+            color: color,
             sourcePlatform: sourcePlatform,
             sourceTitle: sourceTitle,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            messageAnchor: messageAnchor
         )
         return (textSource, input, gitSource)
     }
@@ -537,6 +584,8 @@ public enum CLIParser {
         var keywords: [String]?
         var addTags: [String] = []
         var removeTags: [String] = []
+        var color: SnippetColor?
+        var sawClearColor = false
         var sawArchive = false
         var sawUnarchive = false
 
@@ -560,6 +609,13 @@ public enum CLIParser {
                 addTags.append(try SnippetFilterParser.parseCustomTag(option.value ?? ""))
             case "--remove-tag":
                 removeTags.append(try SnippetFilterParser.parseCustomTag(option.value ?? ""))
+            case "--color":
+                color = try SnippetFilterParser.parseColor(option.value ?? "")
+            case "--clear-color":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--clear-color' does not take a value.")
+                }
+                sawClearColor = true
             case "--archive":
                 guard option.value == nil else {
                     throw CLIValidationError("Option '--archive' does not take a value.")
@@ -575,8 +631,20 @@ public enum CLIParser {
             }
         }
 
+        if color != nil && sawClearColor {
+            throw CLIValidationError("Specify either '--color' or '--clear-color', not both.")
+        }
         if sawArchive && sawUnarchive {
             throw CLIValidationError("Specify either '--archive' or '--unarchive', not both.")
+        }
+        if let color {
+            addTags.removeAll(where: SnippetColor.isColorNamespaceTag)
+            let delta = SnippetColor.replacementTags(setting: color)
+            addTags.append(contentsOf: delta.addTags)
+            removeTags.append(contentsOf: delta.removeTags)
+        } else if sawClearColor {
+            addTags.removeAll(where: SnippetColor.isColorNamespaceTag)
+            removeTags.append(contentsOf: SnippetColor.allTags)
         }
         let archived: Bool? = sawArchive ? true : (sawUnarchive ? false : nil)
         let patch = SnippetMetadataPatch(
@@ -737,6 +805,7 @@ public enum CLIParser {
         var sourcePlatform: String?
         var place: PlaceRef?
         var unplaced = false
+        var color: SnippetColor?
         var limit = defaultLimit
 
         for option in options {
@@ -763,6 +832,8 @@ public enum CLIParser {
                     throw CLIValidationError("Option '--unplaced' does not take a value.")
                 }
                 unplaced = true
+            case "--color":
+                color = try SnippetFilterParser.parseColor(option.value ?? "")
             default:
                 throw CLIValidationError("Unknown option '\(option.name)'.")
             }
@@ -778,6 +849,7 @@ public enum CLIParser {
             searchText: searchText,
             place: place,
             unplaced: unplaced,
+            color: color,
             limit: limit
         )
     }

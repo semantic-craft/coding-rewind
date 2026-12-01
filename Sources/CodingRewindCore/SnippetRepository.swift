@@ -38,6 +38,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
     public let keywords: [String]
     public let tags: [String]
     public let places: [PlaceRef]
+    public let color: SnippetColor?
     public let sourceTitle: String
     public let sourceURL: String?
     public let verbatimText: String
@@ -58,6 +59,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         case keywords
         case tags
         case places
+        case color
         case sourceTitle
         case sourceURL
         case verbatimText
@@ -97,6 +99,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.keywords = keywords
         self.tags = tags
         self.places = PlaceRef.refs(inTags: tags)
+        self.color = SnippetColor.first(inTags: tags)
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
         self.verbatimText = verbatimText
@@ -119,6 +122,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.keywords = try container.decodeIfPresent([String].self, forKey: .keywords) ?? []
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         self.places = PlaceRef.refs(inTags: tags)
+        let decodedColor = try container.decodeIfPresent(SnippetColor.self, forKey: .color)
+        self.color = SnippetColor.first(inTags: tags) ?? decodedColor
         self.sourceTitle = try container.decode(String.self, forKey: .sourceTitle)
         self.sourceURL = try container.decodeIfPresent(String.self, forKey: .sourceURL)
         self.verbatimText = try container.decode(String.self, forKey: .verbatimText)
@@ -172,9 +177,11 @@ public struct SnippetCreateInput: Equatable, Sendable {
     public var contextSummary: String?
     public var keywords: [String]
     public var tags: [String]
+    public var color: SnippetColor?
     public var sourcePlatform: String
     public var sourceTitle: String?
     public var sourceURL: String?
+    public var messageAnchor: MessageAnchor?
 
     public init(
         text: String,
@@ -183,9 +190,11 @@ public struct SnippetCreateInput: Equatable, Sendable {
         contextSummary: String? = nil,
         keywords: [String] = [],
         tags: [String] = [],
+        color: SnippetColor? = nil,
         sourcePlatform: String = "agent",
         sourceTitle: String? = nil,
-        sourceURL: String? = nil
+        sourceURL: String? = nil,
+        messageAnchor: MessageAnchor? = nil
     ) {
         self.text = text
         self.title = title
@@ -193,9 +202,11 @@ public struct SnippetCreateInput: Equatable, Sendable {
         self.contextSummary = contextSummary
         self.keywords = keywords
         self.tags = tags
+        self.color = color
         self.sourcePlatform = sourcePlatform
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
+        self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
@@ -243,13 +254,15 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
     public var contextSummary: String
     public var keywordsText: String
     public var customTagsText: String
+    public var color: SnippetColor?
 
     public init(
         title: String = "",
         sessionTopic: String = "",
         contextSummary: String = "",
         keywords: [String] = [],
-        customTags: [String] = []
+        customTags: [String] = [],
+        color: SnippetColor? = nil
     ) {
         self.title = title
         self.sessionTopic = sessionTopic
@@ -260,19 +273,22 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
         for rawTag in customTags {
             guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag),
                   !Self.isPlaceNamespaceTag(cleaned),
+                  !SnippetColor.isColorNamespaceTag(cleaned),
                   seenTags.insert(cleaned.lowercased()).inserted else {
                 continue
             }
             filteredTags.append(cleaned)
         }
         self.customTagsText = filteredTags.joined(separator: " ")
+        self.color = color
     }
 
     public init(card: RewindCard) {
         let customTags = MemosWireFormat.headerTokens(card.rawContent).compactMap { token -> String? in
             guard token.hasPrefix("#"),
                   let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
-                  !Self.isPlaceNamespaceTag(cleaned) else {
+                  !Self.isPlaceNamespaceTag(cleaned),
+                  !SnippetColor.isColorNamespaceTag(cleaned) else {
                 return nil
             }
             return cleaned
@@ -282,7 +298,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             sessionTopic: card.sessionTopic ?? "",
             contextSummary: card.contextSummary ?? "",
             keywords: card.keywords,
-            customTags: customTags
+            customTags: customTags,
+            color: card.color
         )
     }
 
@@ -292,7 +309,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             sessionTopic: item.sessionTopic ?? "",
             contextSummary: item.contextSummary ?? "",
             keywords: item.keywords,
-            customTags: item.customTags
+            customTags: item.customTags,
+            color: item.color
         )
     }
 
@@ -313,6 +331,9 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             }
             if Self.isPlaceNamespaceTag(cleaned) {
                 throw RewindError.invalidMetadataUpdate("Place tag '#\(cleaned)' must be managed via Places, not custom tags.")
+            }
+            if SnippetColor.isColorNamespaceTag(cleaned) {
+                throw RewindError.invalidMetadataUpdate("Color tag '#\(cleaned)' must be managed via the color selector, not custom tags.")
             }
             if seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
@@ -335,8 +356,13 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
 
         let originalTagKeys = Set(originalTags.map { $0.lowercased() })
         let currentTagKeys = Set(currentTags.map { $0.lowercased() })
-        let addTags = currentTags.filter { !originalTagKeys.contains($0.lowercased()) }
-        let removeTags = originalTags.filter { !currentTagKeys.contains($0.lowercased()) }
+        var addTags = currentTags.filter { !originalTagKeys.contains($0.lowercased()) }
+        var removeTags = originalTags.filter { !currentTagKeys.contains($0.lowercased()) }
+        if color != original.color {
+            let colorDelta = SnippetColor.replacementTags(setting: color)
+            addTags.append(contentsOf: colorDelta.addTags)
+            removeTags.append(contentsOf: colorDelta.removeTags)
+        }
 
         let patch = SnippetMetadataPatch(
             title: currentTitle != originalTitle ? currentTitle : nil,
@@ -408,6 +434,7 @@ public struct SnippetQuery: Equatable, Sendable {
     public var searchText: String?
     public var place: PlaceRef?
     public var unplaced: Bool
+    public var color: SnippetColor?
     public var resultLimit: SnippetResultLimit
 
     public init(
@@ -417,6 +444,7 @@ public struct SnippetQuery: Equatable, Sendable {
         searchText: String? = nil,
         place: PlaceRef? = nil,
         unplaced: Bool = false,
+        color: SnippetColor? = nil,
         resultLimit: SnippetResultLimit = .clamped(50)
     ) {
         self.windowHours = windowHours
@@ -425,6 +453,7 @@ public struct SnippetQuery: Equatable, Sendable {
         self.searchText = searchText
         self.place = place
         self.unplaced = unplaced
+        self.color = color
         switch resultLimit {
         case .bounded(let count):
             self.resultLimit = .clamped(count)
@@ -440,6 +469,7 @@ public struct SnippetQuery: Equatable, Sendable {
         searchText: String? = nil,
         place: PlaceRef? = nil,
         unplaced: Bool = false,
+        color: SnippetColor? = nil,
         limit: Int
     ) {
         self.init(
@@ -449,6 +479,7 @@ public struct SnippetQuery: Equatable, Sendable {
             searchText: searchText,
             place: place,
             unplaced: unplaced,
+            color: color,
             resultLimit: .clamped(limit)
         )
     }
@@ -753,7 +784,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             sessionTopic: input.sessionTopic,
             contextSummary: input.contextSummary,
             keywords: input.keywords,
-            tags: input.tags
+            tags: input.tags,
+            color: input.color,
+            messageAnchor: input.messageAnchor
         )
 
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
@@ -1491,6 +1524,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 return false
             }
             if query.unplaced, !record.isUnplaced {
+                return false
+            }
+            if let color = query.color, record.color != color {
                 return false
             }
             if let needle {

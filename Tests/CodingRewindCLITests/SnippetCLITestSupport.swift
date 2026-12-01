@@ -49,6 +49,9 @@ actor FakeSnippetBackend: SnippetQuerying {
             if let src = query.sourcePlatform?.lowercased(), record.sourcePlatform.lowercased() != src {
                 return false
             }
+            if let color = query.color, record.color != color {
+                return false
+            }
             if let q = query.searchText?.lowercased(), !q.isEmpty {
                 let haystacks = [
                     record.title ?? "",
@@ -103,7 +106,9 @@ actor FakeSnippetBackend: SnippetQuerying {
             sessionTopic: input.sessionTopic,
             contextSummary: input.contextSummary,
             keywords: input.keywords,
-            tags: input.tags
+            tags: input.tags,
+            color: input.color,
+            messageAnchor: input.messageAnchor
         )
         let record = MemosWireFormat.parseSnippetRecord(
             id: id,
@@ -132,7 +137,8 @@ actor FakeSnippetBackend: SnippetQuerying {
             sessionTopic: existing.sessionTopic,
             contextSummary: existing.contextSummary,
             keywords: existing.keywords,
-            tags: existing.tags
+            tags: existing.tags,
+            messageAnchor: existing.messageAnchor
         )
         let baseRaw = existing.status == .synthesized
             ? MemosWireFormat.replacingWithSynthesizedTag(existingRaw)

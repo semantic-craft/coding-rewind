@@ -175,6 +175,21 @@ private struct LibraryInspectorHeaderSection: View {
                 LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
                 Text(item.sourceTitle).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 4)
+                if let color = item.color {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(color.displayColor)
+                            .frame(width: 7, height: 7)
+                        Text(AppStrings.snippetColorName(color, in: language))
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(color.displayColor.opacity(0.14)))
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("library.inspector.colorPill")
+                }
                 Text(AppStrings.snippetStatusBadge(item.status, in: language)).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {

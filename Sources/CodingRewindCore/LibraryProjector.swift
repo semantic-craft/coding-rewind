@@ -27,6 +27,7 @@ public enum LibraryProjector {
         var keywords: [String]
         var places: [PlaceRef]
         var customTags: [String]
+        var color: SnippetColor?
         var sourceTitle: String
         var sourceURL: String?
         var verbatimMarkdown: String
@@ -388,6 +389,9 @@ public enum LibraryProjector {
                 existing.contextSummary = card.contextSummary ?? existing.contextSummary
                 if !card.keywords.isEmpty { existing.keywords = card.keywords }
                 existing.places = card.places
+                if card.color != nil || card.rawContent.hasPrefix("#rewind/") {
+                    existing.color = card.color
+                }
                 if card.isOfflinePending || !cardCustomTags.isEmpty || card.rawContent.hasPrefix("#rewind/") {
                     existing.customTags = cardCustomTags
                 }
@@ -404,6 +408,7 @@ public enum LibraryProjector {
                     keywords: card.keywords,
                     places: card.places,
                     customTags: cardCustomTags,
+                    color: card.color,
                     sourceTitle: card.sourceTitle,
                     sourceURL: card.sourceURL,
                     verbatimMarkdown: card.verbatimText,
@@ -424,7 +429,7 @@ public enum LibraryProjector {
     private static func entry(from record: SnippetRecord) -> RawClipEntry {
         var customTags: [String] = []
         var seen: Set<String> = []
-        for tag in record.tags where PlaceRef(tag: tag) == nil {
+        for tag in record.tags where PlaceRef(tag: tag) == nil && !SnippetColor.isColorNamespaceTag(tag) {
             if seen.insert(tag.lowercased()).inserted {
                 customTags.append(tag)
             }
@@ -439,6 +444,7 @@ public enum LibraryProjector {
             keywords: record.keywords,
             places: record.places,
             customTags: customTags,
+            color: record.color,
             sourceTitle: record.sourceTitle,
             sourceURL: record.sourceURL,
             verbatimMarkdown: record.verbatimText,
@@ -463,6 +469,7 @@ public enum LibraryProjector {
         if merged.keywords.isEmpty { merged.keywords = existing.keywords }
         if merged.places.isEmpty { merged.places = existing.places }
         if merged.customTags.isEmpty { merged.customTags = existing.customTags }
+        if merged.color == nil { merged.color = existing.color }
         if merged.recordContext == nil { merged.recordContext = existing.recordContext }
         if merged.messageAnchor == nil { merged.messageAnchor = existing.messageAnchor }
         merged.recordNotes = LocalNotesStore.sortAndDeduplicate(existing.recordNotes + newer.recordNotes)
@@ -478,6 +485,7 @@ public enum LibraryProjector {
                !token.hasPrefix("#source/"),
                let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
                PlaceRef(tag: cleaned) == nil,
+               !SnippetColor.isColorNamespaceTag(cleaned),
                seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
             }
@@ -533,7 +541,8 @@ public enum LibraryProjector {
             createdAt: entry.createdAt,
             hasOriginal: entry.hasOriginal,
             messageAnchor: entry.messageAnchor ?? context?.messageAnchor,
-            metadataTitle: normalizedMetadataTitle
+            metadataTitle: normalizedMetadataTitle,
+            color: entry.color
         )
     }
 
@@ -752,7 +761,8 @@ public enum LibraryProjector {
             createdAt: item.createdAt,
             hasOriginal: item.hasOriginal,
             messageAnchor: item.messageAnchor,
-            metadataTitle: item.metadataTitle
+            metadataTitle: item.metadataTitle,
+            color: item.color
         )
     }
 

@@ -95,6 +95,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
     public let isCodeDominant: Bool
     public let places: [PlaceRef]
     public let customTags: [String]
+    public let color: SnippetColor?
     public let suggestedPlaces: [SuggestedPlaceCandidate]
     public let hitSlot: SearchHitSlot?
     public let status: SnippetStatus
@@ -128,7 +129,8 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         createdAt: Date,
         hasOriginal: Bool = false,
         messageAnchor: MessageAnchor? = nil,
-        metadataTitle: String? = nil
+        metadataTitle: String? = nil,
+        color: SnippetColor? = nil
     ) {
         self.id = id
         self.source = source
@@ -148,6 +150,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         self.isCodeDominant = isCodeDominant
         self.places = places
         self.customTags = customTags
+        self.color = color
         self.suggestedPlaces = suggestedPlaces
         self.hitSlot = hitSlot
         self.status = status
