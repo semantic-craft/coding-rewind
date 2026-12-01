@@ -235,6 +235,14 @@ private struct LibraryBentoCardView: View {
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 11).fill(isChecked ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor)))
+        .overlay(alignment: .leading) {
+            if let color = item.color {
+                Rectangle()
+                    .fill(color.displayColor)
+                    .frame(width: 3)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 11))
         .overlay {
             RoundedRectangle(cornerRadius: 11)
                 .strokeBorder(isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: isFocused ? 1.5 : 1)

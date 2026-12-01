@@ -1009,5 +1009,73 @@ extension AppShortcutsTests {
                 && !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
         })
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.editMetadata", in: harness.panel) == false)
+
+        #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-1", in: harness.panel))
+        #expect(try await waitForInspector {
+            harness.coordinator.inspectedCardID == "rw-meta-1"
+                && hasInspectorAXIdentifier("hud.inspector.editMetadata", in: harness.panel)
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        for color in SnippetColor.allCases {
+            #expect(hasInspectorAXIdentifier("hud.inspector.metadata.color.\(color.rawValue)", in: harness.panel))
+        }
+        #expect(!hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel))
+
+        #expect(setInspectorAXTextValue("#color/amber", identifier: "hud.inspector.metadata.tags", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+        #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
+        #expect(setInspectorAXTextValue("newtag", identifier: "hud.inspector.metadata.tags", in: harness.panel))
+        #expect(try await waitForInspector { !hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.purple", in: harness.panel))
+        #expect(try await waitForInspector {
+            hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
+                && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
+                && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == .purple
+        })
+        let purpleCard = try #require(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" }))
+        #expect(purpleCard.places == [alphaRef])
+        #expect(purpleCard.verbatimText == exactVerbatim)
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector {
+            hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.rose", in: harness.panel))
+        #expect(try await waitForInspector {
+            isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
+                && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == .rose
+        })
+        let roseCard = try #require(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" }))
+        #expect(!roseCard.rawContent.contains("#color/purple"))
+        #expect(roseCard.places == [alphaRef])
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector {
+            hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.clear", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
+                && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
+        })
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
+                && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == nil
+        })
+        let clearedCard = try #require(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" }))
+        #expect(clearedCard.places == [alphaRef])
+        #expect(clearedCard.verbatimText == exactVerbatim)
+        #expect(try SnippetMetadataDraft(card: clearedCard).parsedCustomTags() == ["newtag"])
     }
 }

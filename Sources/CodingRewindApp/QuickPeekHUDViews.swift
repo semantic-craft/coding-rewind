@@ -1079,6 +1079,14 @@ private struct HUDCardRowView: View {
         }
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 8).fill(backgroundColor))
+        .overlay(alignment: .leading) {
+            if let color = card.color {
+                Rectangle()
+                    .fill(color.displayColor)
+                    .frame(width: 3)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay {
             if isPendingDelete {
                 RoundedRectangle(cornerRadius: 8)

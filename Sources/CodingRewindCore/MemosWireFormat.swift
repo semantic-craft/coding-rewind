@@ -526,14 +526,29 @@ public enum MemosWireFormat {
         return result
     }
 
-    private static func deduplicateCustomTags(_ rawTags: [String]) -> [String] {
+    private static func deduplicateCustomTags(_ rawTags: [String], explicitColor: SnippetColor?) throws -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
+        var resolvedColor: SnippetColor? = explicitColor
         for rawTag in rawTags {
-            if let cleaned = sanitizeCustomTag(rawTag),
-               seen.insert(cleaned.lowercased()).inserted {
+            guard let cleaned = sanitizeCustomTag(rawTag) else {
+                throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
+            }
+            if SnippetColor.isColorNamespaceTag(cleaned) {
+                guard let parsedColor = SnippetColor(tag: cleaned) else {
+                    throw RewindError.invalidMetadataUpdate("Invalid color tag '\(rawTag)'.")
+                }
+                if explicitColor == nil {
+                    resolvedColor = parsedColor
+                }
+                continue
+            }
+            if seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
             }
+        }
+        if let resolvedColor {
+            result.append(resolvedColor.tag)
         }
         return result
     }
@@ -548,14 +563,13 @@ public enum MemosWireFormat {
         sessionTopic: String? = nil,
         contextSummary: String? = nil,
         keywords: [String] = [],
-        tags: [String] = []
+        tags: [String] = [],
+        color: SnippetColor? = nil,
+        messageAnchor: MessageAnchor? = nil
     ) throws -> String {
         let cleanedBody = verbatimText.replacingOccurrences(of: "\0", with: "")
         guard !cleanedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RewindError.emptySelection
-        }
-        for rawTag in tags where sanitizeCustomTag(rawTag) == nil {
-            throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
         }
 
         let safePlatform = sanitizePlatformToken(sourcePlatform, fallback: "agent")
@@ -564,7 +578,7 @@ public enum MemosWireFormat {
         let cleanSession = sanitizeSingleLineMetadata(sessionTopic)
         let cleanContext = sanitizeSingleLineMetadata(contextSummary)
         let cleanKeywords = sanitizeKeywords(keywords)
-        let customTags = deduplicateCustomTags(tags)
+        let customTags = try deduplicateCustomTags(tags, explicitColor: color)
 
         let hasMetadataHeaders = cleanTitle != nil
             || cleanSession != nil
@@ -593,7 +607,8 @@ public enum MemosWireFormat {
                 sourceTitle: trimmedSourceTitle,
                 sourcePlatform: safePlatform,
                 sourceURL: sourceURL,
-                capturedAt: capturedAt
+                capturedAt: capturedAt,
+                messageAnchor: messageAnchor
             )
         )
 

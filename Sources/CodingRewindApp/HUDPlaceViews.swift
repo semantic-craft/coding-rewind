@@ -116,6 +116,14 @@ struct HUDRecordRowView: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(alignment: .leading) {
+            if let color = record.color {
+                Rectangle()
+                    .fill(color.displayColor)
+                    .frame(width: 3)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay {
             if isFocused {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)

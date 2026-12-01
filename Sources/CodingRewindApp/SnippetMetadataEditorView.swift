@@ -104,6 +104,7 @@ struct SnippetMetadataEditorView: View {
                 field: .tags,
                 identifier: "\(accessibilityPrefix).tags"
             )
+            colorSelectorRow
 
             Text(AppStrings.metadataCustomTagsPlaceHint(in: language))
                 .font(.system(size: 10))
@@ -168,6 +169,55 @@ struct SnippetMetadataEditorView: View {
                 .onSubmit(submit)
                 .accessibilityLabel(label)
                 .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private var colorSelectorRow: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(AppStrings.metadataColorLabel(in: language))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 60, alignment: .leading)
+                .lineLimit(1)
+            HStack(spacing: 8) {
+                ForEach(SnippetColor.allCases, id: \.self) { color in
+                    let isSelected = draft.color == color
+                    Button {
+                        draft.color = isSelected ? nil : color
+                    } label: {
+                        Circle()
+                            .fill(color.displayColor)
+                            .frame(width: 14, height: 14)
+                            .overlay {
+                                if isSelected {
+                                    Circle()
+                                        .strokeBorder(Color.primary, lineWidth: 1.5)
+                                        .padding(-2.5)
+                                }
+                            }
+                            .frame(width: 20, height: 20)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDisabled)
+                    .accessibilityLabel(AppStrings.snippetColorName(color, in: language))
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    .accessibilityIdentifier("\(accessibilityPrefix).color.\(color.rawValue)")
+                    .help(AppStrings.snippetColorName(color, in: language))
+                }
+                if draft.color != nil {
+                    Button(AppStrings.metadataClearColorButton(in: language)) {
+                        draft.color = nil
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .disabled(isDisabled)
+                    .accessibilityLabel(AppStrings.metadataClearColorLabel(in: language))
+                    .accessibilityIdentifier("\(accessibilityPrefix).color.clear")
+                }
+            }
+            Spacer(minLength: 4)
         }
     }
 

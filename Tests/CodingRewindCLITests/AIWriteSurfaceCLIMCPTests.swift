@@ -406,4 +406,190 @@ struct AIWriteSurfaceCLIMCPTests {
         #expect(await backend.recordedArchiveIDs.isEmpty)
         #expect(await backend.recordedUpsertPlaces.isEmpty)
     }
+
+    @Test("CLIParser and CLIRunner support --color, --clear-color, --step-index, --turn-index, and --role across list, search, create, and update")
+    func cliColorAndAnchorFlagsParsingValidationAndEndToEnd() async throws {
+        #expect(try SnippetFilterParser.parseColor("amber") == .amber)
+        #expect(try SnippetFilterParser.parseColor("BLUE") == .blue)
+        #expect(try SnippetFilterParser.parseColor("#color/rose") == .rose)
+        #expect(try SnippetFilterParser.parseNonNegativeInt("0", fieldName: "--step-index") == 0)
+        #expect(try SnippetFilterParser.parseNonNegativeInt("12", fieldName: "--step-index") == 12)
+        #expect(try SnippetFilterParser.parseMessageRole("USER") == .user)
+        #expect(try SnippetFilterParser.parseMessageRole("assistant") == .assistant)
+
+        let listColor = try CLIParser.parse(arguments: ["coding-rewind", "list", "--color", "amber", "--json"])
+        #expect(listColor == .list(
+            query: SnippetQuery(windowHours: 72, status: .active, color: .amber, limit: 50),
+            dataDir: nil,
+            json: true
+        ))
+
+        let searchColor = try CLIParser.parse(arguments: ["coding-rewind", "search", "actor", "--color=green"])
+        #expect(searchColor == .search(
+            query: SnippetQuery(windowHours: 72, status: .active, searchText: "actor", color: .green, limit: 50),
+            dataDir: nil,
+            json: false
+        ))
+
+        let createAnchoredColor = try CLIParser.parse(arguments: [
+            "coding-rewind", "create",
+            "--text", "Anchored clip body",
+            "--color", "amber",
+            "--step-index", "12",
+            "--turn-index", "3",
+            "--role", "assistant",
+            "--source", "antigravity",
+            "--source-title", "AGY Chat",
+            "--source-url", "conversation://canvas-1",
+            "--json"
+        ])
+        #expect(createAnchoredColor == .create(
+            textSource: .inline("Anchored clip body"),
+            input: SnippetCreateInput(
+                text: "Anchored clip body",
+                color: .amber,
+                sourcePlatform: "antigravity",
+                sourceTitle: "AGY Chat",
+                sourceURL: "conversation://canvas-1",
+                messageAnchor: MessageAnchor(stepIndex: 12, turnIndex: 3, role: .assistant)
+            ),
+            dataDir: nil,
+            json: true
+        ))
+
+        let updateSetColor = try CLIParser.parse(arguments: [
+            "coding-rewind", "update", "rw-1", "--color", "purple", "--json"
+        ])
+        #expect(updateSetColor == .update(
+            id: "rw-1",
+            patch: SnippetMetadataPatch(
+                addTags: ["color/purple"],
+                removeTags: ["color/amber", "color/blue", "color/green", "color/rose"]
+            ),
+            dataDir: nil,
+            json: true
+        ))
+
+        let updateClearColor = try CLIParser.parse(arguments: [
+            "coding-rewind", "update", "rw-1", "--clear-color", "--json"
+        ])
+        #expect(updateClearColor == .update(
+            id: "rw-1",
+            patch: SnippetMetadataPatch(removeTags: SnippetColor.allTags),
+            dataDir: nil,
+            json: true
+        ))
+
+        for badArgs in [
+            ["coding-rewind", "list", "--color", "yellow"],
+            ["coding-rewind", "search", "q", "--color", ""],
+            ["coding-rewind", "create", "--text", "x", "--color", "invalid"],
+            ["coding-rewind", "create", "--text", "x", "--step-index", "-1"],
+            ["coding-rewind", "create", "--text", "x", "--step-index", "abc"],
+            ["coding-rewind", "create", "--text", "x", "--turn-index", "-2"],
+            ["coding-rewind", "create", "--text", "x", "--role", "system"],
+            ["coding-rewind", "update", "rw-1", "--color", "blue", "--clear-color"],
+            ["coding-rewind", "update", "rw-1", "--clear-color=true"],
+            ["coding-rewind", "update", "rw-1", "--color", "cyan"]
+        ] {
+            #expect(throws: CLIValidationError.self) {
+                _ = try CLIParser.parse(arguments: badArgs)
+            }
+        }
+
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = FakeSnippetBackend(records: SnippetCLIFixtures.makeSampleRecords())
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let createOut = OutputCollector()
+        let createExit = await CLIRunner.run(
+            arguments: [
+                "coding-rewind", "create",
+                "--text", "Canvas button clip",
+                "--title", "Canvas Highlight",
+                "--tag", "keep-tag",
+                "--color", "amber",
+                "--step-index", "12",
+                "--turn-index", "3",
+                "--role", "assistant",
+                "--source", "antigravity",
+                "--source-title", "AGY Session",
+                "--source-url", "conversation://canvas-99",
+                "--data-dir", dir.path,
+                "--json"
+            ],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: createOut.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(createExit == 0)
+        let created = try decoder.decode(SnippetRecord.self, from: Data(createOut.value().utf8))
+        #expect(created.color == .amber)
+        #expect(created.tags == ["keep-tag", "color/amber"])
+        #expect(created.messageAnchor == MessageAnchor(stepIndex: 12, turnIndex: 3, role: .assistant))
+        #expect(created.verbatimText == "Canvas button clip")
+
+        let listAmberOut = OutputCollector()
+        let listAmberExit = await CLIRunner.run(
+            arguments: ["coding-rewind", "list", "--color", "amber", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: listAmberOut.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(listAmberExit == 0)
+        let amberResults = try decoder.decode(SnippetQueryResult.self, from: Data(listAmberOut.value().utf8))
+        #expect(amberResults.snippets.map(\.id) == [created.id])
+
+        let listBlueOut = OutputCollector()
+        let listBlueExit = await CLIRunner.run(
+            arguments: ["coding-rewind", "list", "--color", "blue", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: listBlueOut.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(listBlueExit == 0)
+        let blueResults = try decoder.decode(SnippetQueryResult.self, from: Data(listBlueOut.value().utf8))
+        #expect(blueResults.snippets.isEmpty)
+
+        let updateColorOut = OutputCollector()
+        let updateColorExit = await CLIRunner.run(
+            arguments: ["coding-rewind", "update", created.id, "--color", "purple", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: updateColorOut.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(updateColorExit == 0)
+        let switched = try decoder.decode(SnippetRecord.self, from: Data(updateColorOut.value().utf8))
+        #expect(switched.color == .purple)
+        #expect(switched.tags.filter { SnippetColor.isColorNamespaceTag($0) } == ["color/purple"])
+        #expect(switched.tags.contains("keep-tag"))
+        #expect(switched.messageAnchor == MessageAnchor(stepIndex: 12, turnIndex: 3, role: .assistant))
+        #expect(SnippetFormatter.formatSnippetDetailMarkdown(switched).contains("- Color: purple"))
+
+        let clearColorOut = OutputCollector()
+        let clearColorExit = await CLIRunner.run(
+            arguments: ["coding-rewind", "update", created.id, "--clear-color", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: clearColorOut.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(clearColorExit == 0)
+        let cleared = try decoder.decode(SnippetRecord.self, from: Data(clearColorOut.value().utf8))
+        #expect(cleared.color == nil)
+        #expect(cleared.tags.filter { SnippetColor.isColorNamespaceTag($0) }.isEmpty)
+        #expect(cleared.tags.contains("keep-tag"))
+        #expect(!SnippetFormatter.formatSnippetDetailMarkdown(cleared).contains("- Color:"))
+    }
 }

@@ -17,5 +17,13 @@
     "project",
     "topic",
     "person"
+  ],
+  "colorTagPrefix": "color/",
+  "colors": [
+    "amber",
+    "blue",
+    "green",
+    "purple",
+    "rose"
   ]
 }

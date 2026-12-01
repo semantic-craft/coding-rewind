@@ -323,7 +323,7 @@ struct HUDCardInspectorView: View {
             }
         }
         .padding(9)
-        .frame(maxWidth: .infinity, maxHeight: isEditingMetadata ? 280 : 220, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: isEditingMetadata ? 304 : 220, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 9)
                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))

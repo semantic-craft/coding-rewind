@@ -212,6 +212,14 @@ private struct LibraryTimelineStepView: View {
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 10).fill(isChecked ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor)))
+                .overlay(alignment: .leading) {
+                    if let color = clip.color {
+                        Rectangle()
+                            .fill(color.displayColor)
+                            .frame(width: 3)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay {
                     RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: isFocused ? 1.5 : 1)

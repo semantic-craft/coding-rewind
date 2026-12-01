@@ -340,4 +340,40 @@ extension AppStrings {
         case .en: return "Save"
         }
     }
+
+    static func metadataColorLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "色标"
+        case .en: return "Color"
+        }
+    }
+
+    static func snippetColorName(_ color: SnippetColor, in language: AppLanguage) -> String {
+        switch (color, language) {
+        case (.amber, .zhHans): return "琥珀"
+        case (.amber, .en): return "Amber"
+        case (.blue, .zhHans): return "蓝"
+        case (.blue, .en): return "Blue"
+        case (.green, .zhHans): return "绿"
+        case (.green, .en): return "Green"
+        case (.purple, .zhHans): return "紫"
+        case (.purple, .en): return "Purple"
+        case (.rose, .zhHans): return "玫红"
+        case (.rose, .en): return "Rose"
+        }
+    }
+
+    static func metadataClearColorButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "清除"
+        case .en: return "Clear"
+        }
+    }
+
+    static func metadataClearColorLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "清除色标"
+        case .en: return "Clear color"
+        }
+    }
 }

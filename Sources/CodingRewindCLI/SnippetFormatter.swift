@@ -122,6 +122,9 @@ public enum SnippetFormatter {
         if !record.keywords.isEmpty {
             lines.append("- Keywords: \(record.keywords.joined(separator: ", "))")
         }
+        if let color = record.color {
+            lines.append("- Color: \(color.rawValue)")
+        }
         if !record.tags.isEmpty {
             lines.append("- Tags: \(record.tags.map { "#\($0)" }.joined(separator: " "))")
         }
