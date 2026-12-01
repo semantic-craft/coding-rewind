@@ -5,9 +5,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { startCdpHost } from '../lib/cdp-host.mjs';
 import {
@@ -22,6 +21,7 @@ import {
   normalizeSnippetColor,
   VALID_COLORS,
 } from '../lib/cli-bridge.mjs';
+import { loadInjectScriptSource } from '../lib/inject-bundle.mjs';
 import {
   createPaneSettingsStore,
   DEFAULT_PANE_SETTINGS,
@@ -30,9 +30,7 @@ import {
 import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
 import { startAntigravityPane } from '../main.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const injectPath = join(__dirname, '..', 'lib', 'inject-client.js');
-const injectSource = fs.readFileSync(injectPath, 'utf8');
+const injectSource = loadInjectScriptSource();
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 function makeTempDir(prefix = 'coding-rewind-p2-test-') {
