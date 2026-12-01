@@ -83,6 +83,7 @@ public final class QuickPeekHUDPanel: NSPanel {
             return
         }
         if coordinator.inspectedCardID != nil {
+            resignTextInputIfNeeded()
             coordinator.closeCardPreview()
             return
         }
@@ -135,6 +136,7 @@ public final class QuickPeekHUDPanel: NSPanel {
                 return true
             }
             if coordinator.inspectedCardID != nil {
+                resignTextInputIfNeeded()
                 coordinator.closeCardPreview()
                 return true
             }
@@ -260,7 +262,8 @@ public final class QuickPeekHUDPanel: NSPanel {
                 updater: updater,
                 onClose: { [weak self] in self?.orderOut(nil) },
                 onCommand: onCommand,
-                onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() }
+                onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() },
+                onRequestKeyFocus: { [weak self] in self?.makeKey() }
             )
         )
         hosting.sizingOptions = []
@@ -448,8 +451,10 @@ public struct QuickPeekHUDRootView: View {
     public let onClose: @MainActor () -> Void
     public let onCommand: @MainActor (AppCommand) -> Void
     private let onResignTextInput: @MainActor () -> Void
+    private let onRequestKeyFocus: @MainActor () -> Void
 
     @FocusState private var isSearchFocused: Bool
+    @State private var isEditingInspectorMetadata = false
 
     public init(
         coordinator: AppCoordinator,
@@ -457,7 +462,8 @@ public struct QuickPeekHUDRootView: View {
         updater: AppUpdater? = nil,
         onClose: @escaping @MainActor () -> Void,
         onCommand: @escaping @MainActor (AppCommand) -> Void,
-        onResignTextInput: @escaping @MainActor () -> Void = {}
+        onResignTextInput: @escaping @MainActor () -> Void = {},
+        onRequestKeyFocus: @escaping @MainActor () -> Void = {}
     ) {
         self.coordinator = coordinator
         self.shortcuts = shortcuts
@@ -465,6 +471,7 @@ public struct QuickPeekHUDRootView: View {
         self.onClose = onClose
         self.onCommand = onCommand
         self.onResignTextInput = onResignTextInput
+        self.onRequestKeyFocus = onRequestKeyFocus
     }
 
     private var lang: AppLanguage {
@@ -636,7 +643,23 @@ public struct QuickPeekHUDRootView: View {
                         onWakeDSH: { coordinator.wakeDSH() },
                         onCopySessionID: { coordinator.copySessionID($0) },
                         onRetry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
-                        onClose: { coordinator.closeCardPreview() }
+                        onClose: { coordinator.closeCardPreview() },
+                        isLocked: coordinator.isCardLocked(inspectedCard.id),
+                        onUpdateMetadata: { patch in
+                            let targetID = inspectedCard.id
+                            Task { @MainActor in
+                                _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
+                            }
+                        },
+                        onEditingMetadataChanged: { isEditing in
+                            guard isEditingInspectorMetadata != isEditing else { return }
+                            isEditingInspectorMetadata = isEditing
+                            if isEditing {
+                                onRequestKeyFocus()
+                            } else {
+                                onResignTextInput()
+                            }
+                        }
                     )
                     .id(inspectedCard.id)
                 }
@@ -782,7 +805,13 @@ public struct QuickPeekHUDRootView: View {
         .padding(.bottom, 10)
         .frame(minWidth: 440, minHeight: 480)
         .onKeyPress(.space) {
-            guard !isSearchFocused, coordinator.conversationDraft == nil, coordinator.placePicker == nil else { return .ignored }
+            guard !isSearchFocused,
+                  !isEditingInspectorMetadata,
+                  !(NSApp.keyWindow?.firstResponder is NSText),
+                  coordinator.conversationDraft == nil,
+                  coordinator.placePicker == nil else {
+                return .ignored
+            }
             coordinator.toggleFocusedCardCheck()
             return .handled
         }

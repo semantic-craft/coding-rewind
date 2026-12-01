@@ -213,4 +213,10 @@ extension AppStrings {
     static func libraryInspectorToggleHelp(in language: AppLanguage) -> String {
         language == .zhHans ? "显示或隐藏右侧脉络栏 (⌘I)" : "Toggle Inspector (⌘I)"
     }
+
+    static func libraryEditMetadataHelp(in language: AppLanguage) -> String {
+        language == .zhHans
+            ? "内联编辑标题、会话主题、摘要、关键词与自定义标签"
+            : "Edit title, session topic, summary, keywords, and custom tags"
+    }
 }

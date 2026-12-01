@@ -92,8 +92,8 @@ extension AppCoordinator {
             guard !refs.isEmpty else { return }
             let visibleBefore = advanceFocus ? libraryProjection.visibleItems.map(\.id) : []
             let revisionBefore = libraryRevision
-            await applyPlacePatch(SnippetMetadataPatch(addTags: refs.map(\.tag)), to: clipID)
-            guard libraryRevision != revisionBefore else { return }
+            let succeeded = await applyPlacePatch(SnippetMetadataPatch(addTags: refs.map(\.tag)), to: clipID)
+            guard succeeded, libraryRevision != revisionBefore else { return }
             triagedInSessionCount += 1
             if advanceFocus {
                 let visibleAfter = libraryProjection.visibleItems.map(\.id)
@@ -125,6 +125,9 @@ extension AppCoordinator {
 
         case .appendNote(let clipID, let text):
             await appendLibraryNote(clipID: clipID, text: text)
+
+        case .updateMetadata(let clipID, let patch):
+            _ = await updateSnippetMetadata(id: clipID, patch: patch)
 
         case .triggerSourceAction(let item):
             _ = await openSource(

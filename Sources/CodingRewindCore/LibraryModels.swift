@@ -88,6 +88,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
     public let contextSummary: String?
     public let keywords: [String]
     public let title: String
+    public let metadataTitle: String?
     public let precedingPromptEyebrow: String?
     public let verbatimMarkdown: String
     public let codePreviewLines: String
@@ -126,7 +127,8 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         isQueuedOffline: Bool,
         createdAt: Date,
         hasOriginal: Bool = false,
-        messageAnchor: MessageAnchor? = nil
+        messageAnchor: MessageAnchor? = nil,
+        metadataTitle: String? = nil
     ) {
         self.id = id
         self.source = source
@@ -139,6 +141,7 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         self.contextSummary = contextSummary
         self.keywords = keywords
         self.title = title
+        self.metadataTitle = metadataTitle
         self.precedingPromptEyebrow = precedingPromptEyebrow
         self.verbatimMarkdown = verbatimMarkdown
         self.codePreviewLines = codePreviewLines
@@ -239,6 +242,7 @@ public enum LibraryUserIntent: Equatable, Sendable {
     case unarchiveClips([String])
     case requestDelete([String], immediate: Bool)
     case appendNote(clipID: String, text: String)
+    case updateMetadata(clipID: String, patch: SnippetMetadataPatch)
     case triggerSourceAction(LibraryClipItem)
     case exportOriginal(clipID: String)
     case stageAndOpenHandoff(clipIDs: [String])

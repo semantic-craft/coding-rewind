@@ -9,10 +9,17 @@ import Testing
 
 private final class HUDInspectorMockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) throws -> (Int, Data)
+    typealias BodyHandler = @Sendable (URLRequest, Data) throws -> (Int, Data)
 
-    private static let handlers = OSAllocatedUnfairLock<[String: Handler]>(initialState: [:])
+    private static let handlers = OSAllocatedUnfairLock<[String: BodyHandler]>(initialState: [:])
 
     static func setHandler(suiteID: String, handler: @escaping Handler) {
+        handlers.withLock {
+            $0[suiteID] = { req, _ in try handler(req) }
+        }
+    }
+
+    static func setBodyHandler(suiteID: String, handler: @escaping BodyHandler) {
         handlers.withLock { $0[suiteID] = handler }
     }
 
@@ -36,8 +43,9 @@ private final class HUDInspectorMockURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
+        let bodyData = Self.readBody(from: request)
         do {
-            let (status, data) = try handler(request)
+            let (status, data) = try handler(request, bodyData)
             guard let response = HTTPURLResponse(
                 url: url,
                 statusCode: status,
@@ -56,6 +64,21 @@ private final class HUDInspectorMockURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    private static func readBody(from request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buf, maxLength: buf.count)
+            if count <= 0 { break }
+            out.append(buf, count: count)
+        }
+        return out
+    }
 }
 
 @MainActor
@@ -198,6 +221,71 @@ private func pressInspectorAXElement(identifier: String, in root: Any) -> Bool {
 }
 
 @MainActor
+private func isInspectorAXEnabled(identifier: String, in root: Any) -> Bool? {
+    var visited: Set<ObjectIdentifier> = []
+    guard let element = findInspectorAXElement(identifier: identifier, in: root, visited: &visited) else {
+        return nil
+    }
+    if let ax = element as? any NSAccessibilityProtocol {
+        return ax.isAccessibilityEnabled()
+    }
+    return (element as AnyObject).isAccessibilityEnabled?() ?? true
+}
+
+@MainActor
+@discardableResult
+private func setInspectorAXTextValue(_ value: String, identifier: String, in window: NSWindow) -> Bool {
+    var visited: Set<ObjectIdentifier> = []
+    guard let element = findInspectorAXElement(identifier: identifier, in: window, visited: &visited) else {
+        return false
+    }
+    if let field = element as? NSTextField {
+        _ = window.makeFirstResponder(field)
+        drainInspectorRunLoop(0.02)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.string = value
+            editor.didChangeText()
+            drainInspectorRunLoop(0.02)
+            return true
+        }
+        field.setAccessibilityValue(value)
+        drainInspectorRunLoop(0.02)
+        return true
+    }
+    if let ax = element as? any NSAccessibilityProtocol {
+        ax.setAccessibilityFocused(true)
+        drainInspectorRunLoop(0.02)
+        if let editor = window.firstResponder as? NSTextView {
+            editor.string = value
+            editor.didChangeText()
+            drainInspectorRunLoop(0.02)
+            return true
+        }
+        ax.setAccessibilityValue(value)
+        drainInspectorRunLoop(0.02)
+        return true
+    }
+    let focusSel = NSSelectorFromString("setAccessibilityFocused:")
+    if (element as AnyObject).responds(to: focusSel) {
+        _ = (element as AnyObject).perform(focusSel, with: NSNumber(value: true))
+        drainInspectorRunLoop(0.02)
+    }
+    if let editor = window.firstResponder as? NSTextView {
+        editor.string = value
+        editor.didChangeText()
+        drainInspectorRunLoop(0.02)
+        return true
+    }
+    let setSel = NSSelectorFromString("setAccessibilityValue:")
+    if (element as AnyObject).responds(to: setSel) {
+        _ = (element as AnyObject).perform(setSel, with: value)
+        drainInspectorRunLoop(0.02)
+        return true
+    }
+    return false
+}
+
+@MainActor
 private func firstInspectorEditableField(in view: NSView) -> NSTextField? {
     if let field = view as? NSTextField, field.isEditable {
         return field
@@ -267,7 +355,7 @@ private struct HUDInspectorHarness {
     let panel: QuickPeekHUDPanel
 
     @MainActor
-    static func make() throws -> HUDInspectorHarness {
+    static func make(lockedCardIDs: [String] = []) throws -> HUDInspectorHarness {
         _ = AppShortcutsTests.defaults
         let getEnhancedSelector = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
         let setEnhancedSelector = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
@@ -292,6 +380,10 @@ private struct HUDInspectorHarness {
             dataDirectoryURL: dir.appendingPathComponent("Data"),
             antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
         )
+        if !lockedCardIDs.isEmpty {
+            let store = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .antigravity)
+            _ = try store.submit(prompt: "Locked conversation", cardIDs: lockedCardIDs, markSynthesized: false)
+        }
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HUDInspectorMockURLProtocol.self]
@@ -774,5 +866,148 @@ extension AppShortcutsTests {
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdDelete) })
         try await settleInspectorLoop()
         #expect(harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-long-single"])
+    }
+
+    @Test func quickPeekHUDInspectorInlineMetadataEditValidationSaveResetAndLock() async throws {
+        let harness = try HUDInspectorHarness.make(lockedCardIDs: ["rw-meta-locked"])
+        defer { harness.tearDown() }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let alphaRef = try #require(PlaceRef(tag: "project/alpha"))
+        let exactVerbatim = "func keepExact() {\n    return\n}"
+        let editableContent = """
+        #rewind/ready #source/chatgpt #project/alpha #oldtag
+
+        > **Title:** HUD Initial Title
+        > **Session:** Initial Session
+        > **Context:** Initial Summary
+        > **Keywords:** alpha, beta
+        > **Source:** [ChatGPT](https://chatgpt.com/c/hud-meta-1) · \(nowISO)
+
+        \(exactVerbatim)
+        """
+        let lockedContent = """
+        #rewind/ready #source/chatgpt
+
+        > **Title:** HUD Locked Card
+        > **Source:** [ChatGPT](https://chatgpt.com/c/hud-meta-locked) · \(nowISO)
+
+        Locked excerpt
+        """
+
+        let memosState = OSAllocatedUnfairLock<[String: MemoWireDTO]>(initialState: [
+            "rw-meta-1": MemoWireDTO(name: "memos/rw-meta-1", content: editableContent, createTime: nowISO),
+            "rw-meta-locked": MemoWireDTO(
+                name: "memos/rw-meta-locked",
+                content: lockedContent,
+                createTime: MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-10))
+            )
+        ])
+
+        HUDInspectorMockURLProtocol.setBodyHandler(suiteID: harness.suiteID) { req, body in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.withoutEscapingSlashes]
+            if method == "GET" && path == "/api/memos" {
+                let list = memosState.withLock { Array($0.values) }
+                return (200, try enc.encode(["memos": list]))
+            }
+            if method == "GET" && path.hasSuffix("/comments") {
+                return (200, Data("{\"memos\":[]}".utf8))
+            }
+            if path.hasPrefix("/api/memos/") {
+                let id = String(path.dropFirst("/api/memos/".count))
+                if method == "GET", let dto = memosState.withLock({ $0[id] }) {
+                    return (200, try enc.encode(dto))
+                }
+                if method == "PATCH",
+                   let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   let content = obj["content"] as? String {
+                    let updated: MemoWireDTO? = memosState.withLock { store in
+                        guard let existing = store[id] else { return nil }
+                        let next = MemoWireDTO(name: existing.name, content: content, createTime: existing.createTime)
+                        store[id] = next
+                        return next
+                    }
+                    if let updated {
+                        return (200, try enc.encode(updated))
+                    }
+                }
+            }
+            return (404, Data())
+        }
+
+        await harness.coordinator.refresh()
+        autoreleasepool { harness.panel.presentAndFocus() }
+        try await settleInspectorLoop()
+
+        #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-1", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.editMetadata", in: harness.panel) })
+        #expect(isInspectorAXEnabled(identifier: "hud.inspector.editMetadata", in: harness.panel) == true)
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(hasInspectorAXIdentifier("hud.inspector.metadata.title", in: harness.panel))
+        #expect(hasInspectorAXIdentifier("hud.inspector.metadata.session", in: harness.panel))
+        #expect(hasInspectorAXIdentifier("hud.inspector.metadata.context", in: harness.panel))
+        #expect(hasInspectorAXIdentifier("hud.inspector.metadata.keywords", in: harness.panel))
+        #expect(hasInspectorAXIdentifier("hud.inspector.metadata.tags", in: harness.panel))
+        #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
+
+        #expect(setInspectorAXTextValue("#project/alpha", identifier: "hud.inspector.metadata.tags", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+        #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
+
+        #expect(setInspectorAXTextValue("HUD Edited Title", identifier: "hud.inspector.metadata.title", in: harness.panel))
+        let spaceWhileEditing = try makeInspectorKeyEvent(
+            windowNumber: harness.panel.windowNumber,
+            keyCode: 49,
+            characters: " "
+        )
+        autoreleasepool { harness.panel.sendEvent(spaceWhileEditing) }
+        #expect(!harness.coordinator.checkedCardIDs.contains("rw-meta-1"))
+
+        #expect(setInspectorAXTextValue("Edited Session", identifier: "hud.inspector.metadata.session", in: harness.panel))
+        #expect(setInspectorAXTextValue("Edited Summary", identifier: "hud.inspector.metadata.context", in: harness.panel))
+        #expect(setInspectorAXTextValue("swift, hud", identifier: "hud.inspector.metadata.keywords", in: harness.panel))
+        #expect(setInspectorAXTextValue("newtag", identifier: "hud.inspector.metadata.tags", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel)
+                && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
+        })
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
+        #expect(try await waitForInspector {
+            !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
+                && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.title == "HUD Edited Title"
+        })
+
+        let updatedCard = try #require(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" }))
+        #expect(updatedCard.title == "HUD Edited Title")
+        #expect(updatedCard.sessionTopic == "Edited Session")
+        #expect(updatedCard.contextSummary == "Edited Summary")
+        #expect(updatedCard.keywords == ["swift", "hud"])
+        #expect(updatedCard.places == [alphaRef])
+        #expect(updatedCard.verbatimText == exactVerbatim)
+        #expect(try SnippetMetadataDraft(card: updatedCard).parsedCustomTags() == ["newtag"])
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(setInspectorAXTextValue("Discarded Title", identifier: "hud.inspector.metadata.title", in: harness.panel))
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.cancel", in: harness.panel))
+        #expect(try await waitForInspector { !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.title == "HUD Edited Title")
+
+        #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
+        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+
+        #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-locked", in: harness.panel))
+        #expect(try await waitForInspector {
+            harness.coordinator.inspectedCardID == "rw-meta-locked"
+                && !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
+        })
+        #expect(isInspectorAXEnabled(identifier: "hud.inspector.editMetadata", in: harness.panel) == false)
     }
 }

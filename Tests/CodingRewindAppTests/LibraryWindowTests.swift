@@ -244,6 +244,124 @@ private func hasLibraryAXText(_ substring: String, in root: Any) -> Bool {
 }
 
 @MainActor
+private func libraryAXIdentifier(_ node: Any) -> String? {
+    if let element = node as? any NSAccessibilityProtocol {
+        return element.accessibilityIdentifier()
+    }
+    return (node as AnyObject).accessibilityIdentifier?()
+}
+
+@MainActor
+private func findLibraryAXElement(
+    identifier: String,
+    in root: Any,
+    visited: inout Set<ObjectIdentifier>
+) -> Any? {
+    autoreleasepool {
+        let object = root as AnyObject
+        if !visited.insert(ObjectIdentifier(object)).inserted {
+            return nil
+        }
+        if libraryAXIdentifier(root) == identifier {
+            return root
+        }
+        for child in libraryAXChildren(root) {
+            if let match = findLibraryAXElement(identifier: identifier, in: child, visited: &visited) {
+                return match
+            }
+        }
+        return nil
+    }
+}
+
+@MainActor
+private func hasLibraryAXIdentifier(_ identifier: String, in root: Any) -> Bool {
+    var visited: Set<ObjectIdentifier> = []
+    return findLibraryAXElement(identifier: identifier, in: root, visited: &visited) != nil
+}
+
+@MainActor
+@discardableResult
+private func pressLibraryAXElement(identifier: String, in root: Any) -> Bool {
+    var visited: Set<ObjectIdentifier> = []
+    guard let element = findLibraryAXElement(identifier: identifier, in: root, visited: &visited) else {
+        return false
+    }
+    if let button = element as? any NSAccessibilityButton {
+        return button.accessibilityPerformPress()
+    }
+    if let ax = element as? any NSAccessibilityProtocol {
+        return ax.accessibilityPerformPress()
+    }
+    return (element as AnyObject).accessibilityPerformPress?() == true
+}
+
+@MainActor
+private func isLibraryAXEnabled(identifier: String, in root: Any) -> Bool? {
+    var visited: Set<ObjectIdentifier> = []
+    guard let element = findLibraryAXElement(identifier: identifier, in: root, visited: &visited) else {
+        return nil
+    }
+    if let ax = element as? any NSAccessibilityProtocol {
+        return ax.isAccessibilityEnabled()
+    }
+    return (element as AnyObject).isAccessibilityEnabled?() ?? true
+}
+
+@MainActor
+@discardableResult
+private func setLibraryAXTextValue(_ value: String, identifier: String, in window: NSWindow) -> Bool {
+    var visited: Set<ObjectIdentifier> = []
+    guard let element = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) else {
+        return false
+    }
+    if let field = element as? NSTextField {
+        _ = window.makeFirstResponder(field)
+        drainLibraryRunLoop(0.02)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.string = value
+            editor.didChangeText()
+            drainLibraryRunLoop(0.02)
+            return true
+        }
+        field.setAccessibilityValue(value)
+        drainLibraryRunLoop(0.02)
+        return true
+    }
+    if let ax = element as? any NSAccessibilityProtocol {
+        ax.setAccessibilityFocused(true)
+        drainLibraryRunLoop(0.02)
+        if let editor = window.firstResponder as? NSTextView {
+            editor.string = value
+            editor.didChangeText()
+            drainLibraryRunLoop(0.02)
+            return true
+        }
+        ax.setAccessibilityValue(value)
+        drainLibraryRunLoop(0.02)
+        return true
+    }
+    let focusSel = NSSelectorFromString("setAccessibilityFocused:")
+    if (element as AnyObject).responds(to: focusSel) {
+        _ = (element as AnyObject).perform(focusSel, with: NSNumber(value: true))
+        drainLibraryRunLoop(0.02)
+    }
+    if let editor = window.firstResponder as? NSTextView {
+        editor.string = value
+        editor.didChangeText()
+        drainLibraryRunLoop(0.02)
+        return true
+    }
+    let setSel = NSSelectorFromString("setAccessibilityValue:")
+    if (element as AnyObject).responds(to: setSel) {
+        _ = (element as AnyObject).perform(setSel, with: value)
+        drainLibraryRunLoop(0.02)
+        return true
+    }
+    return false
+}
+
+@MainActor
 private func firstEditableLibraryField(in view: NSView) -> NSTextField? {
     if let field = view as? NSTextField, field.isEditable {
         return field
@@ -312,7 +430,8 @@ extension AppShortcutsTests {
 
         private func makeHarness(
             server: LibraryWindowMockServer,
-            language: AppLanguage = .zhHans
+            language: AppLanguage = .zhHans,
+            lockedCardIDs: [String] = []
         ) throws -> LibraryHarness {
             let getEnhancedSelector = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
             let setEnhancedSelector = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
@@ -342,6 +461,10 @@ extension AppShortcutsTests {
                 dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
                 antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
             )
+            if !lockedCardIDs.isEmpty {
+                let store = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .antigravity)
+                _ = try store.submit(prompt: "Locked library clip", cardIDs: lockedCardIDs, markSynthesized: false)
+            }
             let env: [String: String] = [
                 StoragePaths.qaEnvironmentKey: "1",
                 KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1",
@@ -754,6 +877,90 @@ extension AppShortcutsTests {
 
             NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApplication.shared)
             #expect(harness.controller.isContentMounted)
+        }
+
+        @Test("Library inspector renders metadata lines, toggles inline editor, saves via updateMetadata preserving Places, resets on clip switch, and respects lock")
+        func inspectorInlineMetadataEditSaveResetAndLock() async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(
+                server: seeded.server,
+                language: .en,
+                lockedCardIDs: ["clip-hot-gemini"]
+            )
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-old-ag"))
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.editMetadata", in: window)
+            })
+            #expect(isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == true)
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+            })
+            #expect(hasLibraryAXIdentifier("library.inspector.metadata.title", in: window))
+            #expect(hasLibraryAXIdentifier("library.inspector.metadata.session", in: window))
+            #expect(hasLibraryAXIdentifier("library.inspector.metadata.context", in: window))
+            #expect(hasLibraryAXIdentifier("library.inspector.metadata.keywords", in: window))
+            #expect(hasLibraryAXIdentifier("library.inspector.metadata.tags", in: window))
+            #expect(isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == false)
+
+            #expect(setLibraryAXTextValue("#rewind/ready", identifier: "library.inspector.metadata.tags", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata.error", in: window)
+            })
+            #expect(isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == false)
+
+            #expect(setLibraryAXTextValue("Library Updated Title", identifier: "library.inspector.metadata.title", in: window))
+            #expect(setLibraryAXTextValue("Design Review", identifier: "library.inspector.metadata.session", in: window))
+            #expect(setLibraryAXTextValue("Key library architecture note", identifier: "library.inspector.metadata.context", in: window))
+            #expect(setLibraryAXTextValue("library, inspector", identifier: "library.inspector.metadata.keywords", in: window))
+            #expect(setLibraryAXTextValue("architecture", identifier: "library.inspector.metadata.tags", in: window))
+            #expect(try await waitForLibraryCondition {
+                !hasLibraryAXIdentifier("library.inspector.metadata.error", in: window)
+                    && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
+            })
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
+            #expect(try await waitForLibraryCondition {
+                !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+                    && harness.coordinator.libraryProjection.inspectedItem?.metadataTitle == "Library Updated Title"
+            })
+
+            let updatedItem = try #require(harness.coordinator.libraryProjection.inspectedItem)
+            #expect(updatedItem.id == "clip-old-ag")
+            #expect(updatedItem.title == "Library Updated Title")
+            #expect(updatedItem.metadataTitle == "Library Updated Title")
+            #expect(updatedItem.sessionTopic == "Design Review")
+            #expect(updatedItem.contextSummary == "Key library architecture note")
+            #expect(updatedItem.keywords == ["library", "inspector"])
+            #expect(updatedItem.customTags == ["architecture"])
+            #expect(updatedItem.places == [seeded.projectRef])
+            #expect(updatedItem.verbatimMarkdown == "Older >72h Antigravity design note.")
+
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXText("Design Review", in: window)
+                    && hasLibraryAXText("Key library architecture note", in: window)
+                    && hasLibraryAXText("#architecture", in: window)
+            })
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-hot-gemini"))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.inspectedItem?.id == "clip-hot-gemini"
+                    && !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+            })
+            #expect(isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == false)
         }
     }
 }
