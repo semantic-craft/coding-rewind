@@ -33,6 +33,7 @@ def _http_request(
     token: str | None = None,
     payload: dict | None = None,
     timeout: float = 20.0,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict | str]:
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {"Accept": "application/json"}
@@ -40,6 +41,8 @@ def _http_request(
         headers["Authorization"] = f"Bearer {token}"
     if data is not None:
         headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -65,6 +68,35 @@ def _extract_memo_id(memo_payload: dict) -> str:
     if "/" not in name:
         raise AssertionError(f"Unexpected memo resource name: {name!r}")
     return name.split("/", 1)[1]
+
+
+def _resolve_e2e_cli_bin() -> Path | None:
+    if "CODING_REWIND_E2E_CLI_BIN" in os.environ:
+        raw = os.environ["CODING_REWIND_E2E_CLI_BIN"].strip()
+        if not raw:
+            return None
+        candidate = Path(raw)
+        return candidate if (candidate.is_file() and os.access(candidate, os.X_OK)) else None
+    default_bin = REPO_ROOT / ".build" / "debug" / "coding-rewind"
+    return default_bin if (default_bin.is_file() and os.access(default_bin, os.X_OK)) else None
+
+
+def _write_private_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 class _FakeOpenAIServer:
@@ -535,6 +567,363 @@ console.log(JSON.stringify({ first, second, outboxLength: outbox.length }));
             self.assertIn("Survives restart", comments["memos"][0]["content"])
         finally:
             srv2.stop()
+
+    def test_f_wave123_colors_anchors_enricher_and_pane_roundtrip(self) -> None:
+        run_tag = secrets.token_hex(4)
+        anchor_comment = "<!-- rewind-anchor:step=14;turn=3;role=assistant -->"
+        verbatim_body = (
+            "```text\n"
+            "Literal #color/rose and #rewind/pending must stay untouched.\n"
+            "\n"
+            "Second verbatim line for byte-identical check.\n"
+            "```"
+        )
+        target_client_id = f"rw-w123-{run_tag}"
+        source_line = (
+            f"> **Source:** [E2E Anchor Check](conversation://e2e-conv-1) · 2026-12-01T10:00:00Z {anchor_comment}"
+        )
+        memo_content = (
+            "#rewind/pending #rewind/has-ctx #source/antigravity #color/amber\n\n"
+            f"{source_line}\n\n"
+            f"{verbatim_body}"
+        )
+        st, target_memo = _http_request(
+            "POST",
+            f"{self.base_url}/api/memos?memoId={urllib.parse.quote(target_client_id)}",
+            token=self.token,
+            payload={"content": memo_content, "visibility": "PRIVATE"},
+        )
+        self.assertEqual(st, 200, target_memo)
+        self.assertIsInstance(target_memo, dict)
+        target_id = _extract_memo_id(target_memo)
+        self.addCleanup(self._delete_memo_best_effort, target_id)
+
+        encoded_target = urllib.parse.quote(target_id, safe="")
+        ctx_comment_id = f"{target_client_id}-ctx"
+        ctx_text = (
+            "<!-- rewind-context-v1 -->\n"
+            "Session Title: 锚点检测\n"
+            "Step Index: 14\n"
+            "Turn Index: 3\n"
+            "Message Role: assistant\n"
+            "Prompt: 验证锚点与色标在整理后保持不变"
+        )
+        cst, cbody = _http_request(
+            "POST",
+            f"{self.base_url}/api/memos/{encoded_target}/comments?commentId={urllib.parse.quote(ctx_comment_id)}",
+            token=self.token,
+            payload={"content": ctx_text, "visibility": "PRIVATE"},
+        )
+        self.assertEqual(cst, 200, cbody)
+
+        ai_key = f"fake-ai-w123-{secrets.token_hex(6)}"
+        ai_server = _FakeOpenAIServer(
+            expected_key=ai_key,
+            response_obj={
+                "title": "锚点与色标保留验证",
+                "session_topic": "锚点检测",
+                "context_summary": "验证整理流程保留色标、消息锚点与原始正文。",
+                "keywords": ["anchor", "color", "verbatim"],
+            },
+        ).start()
+        self.addCleanup(ai_server.stop)
+
+        created_ts = enricher.parse_iso_utc(target_memo.get("createTime")) or time.time()
+        svc = enricher.EnricherService(
+            memos_url=self.base_url,
+            memos_token=self.token,
+            ai_base_url=ai_server.url,
+            ai_api_key=ai_key,
+            ai_model="deepseek-flash",
+            ctx_wait_seconds=15.0,
+            clock=lambda: created_ts + 5.0,
+            summary_language="auto",
+        )
+        enriched_count = svc.reconcile_once()
+        self.assertGreaterEqual(enriched_count, 1)
+        self.assertEqual(len(ai_server.calls), 1)
+        self.assertTrue(
+            ai_server.calls[0]["messages"][0]["content"].startswith(enricher.SYSTEM_PROMPT),
+            "anchor headers should not pollute auto language detection into English",
+        )
+
+        gst, updated_memo = _http_request("GET", f"{self.base_url}/api/memos/{encoded_target}", token=self.token)
+        self.assertEqual(gst, 200, updated_memo)
+        self.assertIsInstance(updated_memo, dict)
+        updated_content = updated_memo["content"]
+        first_line = updated_content.splitlines()[0]
+        self.assertIn("#rewind/ready", first_line)
+        self.assertIn("#color/amber", first_line)
+        self.assertNotIn("#rewind/pending", first_line)
+        self.assertNotIn("#rewind/has-ctx", first_line)
+        self.assertNotIn("#color/rose", first_line)
+        source_lines = [line for line in updated_content.splitlines() if line.startswith("> **Source:**")]
+        self.assertEqual(len(source_lines), 1, updated_content)
+        self.assertIn(anchor_comment, source_lines[0])
+        self.assertTrue(
+            updated_content.endswith("\n\n" + verbatim_body),
+            f"verbatim body altered:\n{updated_content!r}",
+        )
+
+        cli_bin = _resolve_e2e_cli_bin()
+        if cli_bin is None:
+            print("[e2e] test_f Part 2 skipped: coding-rewind CLI binary unavailable", flush=True)
+            return
+        print(f"[e2e] test_f Part 2 running with cli={cli_bin}", flush=True)
+
+        work_dir = REPO_ROOT / ".build" / f"e2e-pane-{run_tag}"
+        data_dir = work_dir / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, work_dir, True)
+        config_path = data_dir / "config.json"
+        _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_write"})
+
+        cli_env = dict(os.environ)
+        cli_env.pop("CODING_REWIND_AI_ACCESS", None)
+        cli_env.pop("CODING_REWIND_KEYCHAIN_SERVICE", None)
+        cli_env["CODING_REWIND_DATA_DIR"] = str(data_dir)
+        cli_env["CODING_REWIND_MEMOS_URL"] = self.base_url
+        cli_env["CODING_REWIND_MEMOS_TOKEN"] = self.token
+        cli_env["CODING_REWIND_QA"] = "1"
+        cli_env["CODING_REWIND_DISABLE_KEYCHAIN_FALLBACK"] = "1"
+
+        pane_verbatim = (
+            "Pane E2E literal #color/green and #rewind/pending body.\n\n"
+            "```swift\n"
+            "let step = 14\n"
+            "\n"
+            "print(step)\n"
+            "```"
+        )
+        create_proc = subprocess.run(
+            [
+                str(cli_bin),
+                "create",
+                "--color",
+                "amber",
+                "--step-index",
+                "14",
+                "--turn-index",
+                "3",
+                "--role",
+                "assistant",
+                "--source",
+                "antigravity",
+                "--source-title",
+                "Pane E2E Conv",
+                "--source-url",
+                "conversation://e2e-pane-conv",
+                "--text",
+                pane_verbatim,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(
+            create_proc.returncode,
+            0,
+            f"coding-rewind create failed: stdout={create_proc.stdout} stderr={create_proc.stderr}",
+        )
+        created_record = json.loads(create_proc.stdout)
+        created_id = str(created_record.get("id") or "")
+        self.assertTrue(created_id, created_record)
+        self.addCleanup(self._delete_memo_best_effort, created_id)
+
+        encoded_created = urllib.parse.quote(created_id, safe="")
+        mst, created_memo = _http_request("GET", f"{self.base_url}/api/memos/{encoded_created}", token=self.token)
+        self.assertEqual(mst, 200, created_memo)
+        self.assertIsInstance(created_memo, dict)
+        created_content = created_memo["content"]
+        self.assertIn("#color/amber", created_content.splitlines()[0])
+        self.assertIn(anchor_comment, created_content)
+        self.assertTrue(
+            created_content.endswith("\n\n" + pane_verbatim),
+            f"created verbatim body mismatch:\n{created_content!r}",
+        )
+
+        pane_token = f"pane-e2e-{secrets.token_hex(12)}"
+        node_env = dict(cli_env)
+        node_env["CLI_BRIDGE_MODULE"] = str((REPO_ROOT / "antigravity-pane" / "lib" / "cli-bridge.mjs").resolve())
+        node_env["WEB_UI_MODULE"] = str((REPO_ROOT / "antigravity-pane" / "lib" / "web-ui.mjs").resolve())
+        node_env["E2E_CLI_BIN"] = str(cli_bin)
+        node_env["E2E_PANE_TOKEN"] = pane_token
+        node_script = """
+import { pathToFileURL } from "node:url";
+const { createCliBridge } = await import(pathToFileURL(process.env.CLI_BRIDGE_MODULE).href);
+const { startWebUi } = await import(pathToFileURL(process.env.WEB_UI_MODULE).href);
+const cliBridge = createCliBridge({
+  dataDir: process.env.CODING_REWIND_DATA_DIR,
+  cliBin: process.env.E2E_CLI_BIN,
+  env: process.env,
+});
+const webUi = await startWebUi({
+  port: 0,
+  token: process.env.E2E_PANE_TOKEN,
+  cliBridge,
+});
+try {
+  process.stdout.write(JSON.stringify({ port: webUi.port, url: webUi.url }) + "\\n");
+  await new Promise((resolve) => {
+    process.stdin.resume();
+    process.stdin.once("end", resolve);
+    process.stdin.once("close", resolve);
+  });
+} finally {
+  const closing = webUi.close();
+  if (typeof webUi.server?.closeAllConnections === "function") {
+    webUi.server.closeAllConnections();
+  }
+  await closing;
+}
+"""
+        pane_proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", node_script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=node_env,
+        )
+        pane_stderr = ""
+        try:
+            assert pane_proc.stdout is not None
+            ready_line = pane_proc.stdout.readline().strip()
+            if not ready_line:
+                pane_stderr = pane_proc.stderr.read() if pane_proc.stderr else ""
+                self.fail(f"antigravity-pane server exited before ready: stderr={pane_stderr}")
+            pane_info = json.loads(ready_line)
+            pane_url = str(pane_info["url"])
+            auth_headers = {"X-Sidecar-Token": pane_token}
+            write_headers = {
+                "X-Sidecar-Token": pane_token,
+                "Origin": pane_url,
+                "Sec-Fetch-Site": "same-origin",
+            }
+
+            lst_st, lst_body = _http_request(
+                "GET",
+                f"{pane_url}/api/snippets?scope=all&color=amber",
+                extra_headers=auth_headers,
+            )
+            self.assertEqual(lst_st, 200, lst_body)
+            self.assertIsInstance(lst_body, dict)
+            matched = [s for s in lst_body.get("snippets") or [] if s.get("id") == created_id]
+            self.assertEqual(len(matched), 1, lst_body)
+            found_snippet = matched[0]
+            self.assertEqual(found_snippet.get("color"), "amber")
+            found_anchor = found_snippet.get("messageAnchor") or {}
+            self.assertEqual(found_anchor.get("stepIndex"), 14)
+            self.assertEqual(found_anchor.get("turnIndex"), 3)
+            self.assertEqual(found_anchor.get("role"), "assistant")
+
+            pst, patch_body = _http_request(
+                "PATCH",
+                f"{pane_url}/api/snippets/{encoded_created}",
+                payload={"title": "Updated via Pane", "color": "purple"},
+                extra_headers=write_headers,
+            )
+            self.assertEqual(pst, 200, patch_body)
+            self.assertIsInstance(patch_body, dict)
+            self.assertTrue(patch_body.get("ok"), patch_body)
+
+            pmst, patched_memo = _http_request("GET", f"{self.base_url}/api/memos/{encoded_created}", token=self.token)
+            self.assertEqual(pmst, 200, patched_memo)
+            self.assertIsInstance(patched_memo, dict)
+            patched_content = patched_memo["content"]
+            patched_line1 = patched_content.splitlines()[0]
+            self.assertIn("#color/purple", patched_line1)
+            self.assertNotIn("#color/amber", patched_line1)
+            self.assertIn("> **Title:** Updated via Pane", patched_content)
+            self.assertIn(anchor_comment, patched_content)
+            self.assertTrue(
+                patched_content.endswith("\n\n" + pane_verbatim),
+                f"patched verbatim body altered:\n{patched_content!r}",
+            )
+
+            nst, note_body = _http_request(
+                "POST",
+                f"{pane_url}/api/snippets/{encoded_created}/notes",
+                payload={"text": "E2E pane note"},
+                extra_headers=write_headers,
+            )
+            self.assertEqual(nst, 200, note_body)
+            self.assertIsInstance(note_body, dict)
+            self.assertTrue(note_body.get("ok"), note_body)
+
+            gst2, detail_body = _http_request(
+                "GET",
+                f"{pane_url}/api/snippets/{encoded_created}",
+                extra_headers=auth_headers,
+            )
+            self.assertEqual(gst2, 200, detail_body)
+            self.assertIsInstance(detail_body, dict)
+            pane_notes = (detail_body.get("snippet") or {}).get("notes") or []
+            self.assertTrue(
+                any("E2E pane note" in str(n.get("content", "")) for n in pane_notes),
+                pane_notes,
+            )
+
+            cmst, comments_body = _http_request(
+                "GET",
+                f"{self.base_url}/api/memos/{encoded_created}/comments",
+                token=self.token,
+            )
+            self.assertEqual(cmst, 200, comments_body)
+            self.assertIsInstance(comments_body, dict)
+            comment_texts = [
+                str(m.get("content", ""))
+                for m in (comments_body.get("memos") or comments_body.get("comments") or [])
+            ]
+            self.assertTrue(
+                any("<!-- rewind-note-v1 -->" in c and "E2E pane note" in c for c in comment_texts),
+                comment_texts,
+            )
+
+            _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_only"})
+            rost, ro_body = _http_request(
+                "PATCH",
+                f"{pane_url}/api/snippets/{encoded_created}",
+                payload={"title": "Blocked While Read Only"},
+                extra_headers=write_headers,
+            )
+            self.assertEqual(rost, 403, ro_body)
+
+            _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_write"})
+            dst, del_body = _http_request(
+                "DELETE",
+                f"{pane_url}/api/snippets/{encoded_created}",
+                extra_headers=write_headers,
+            )
+            self.assertEqual(dst, 200, del_body)
+            self.assertIsInstance(del_body, dict)
+            self.assertTrue(del_body.get("ok"), del_body)
+
+            after_del_st, after_del_body = _http_request(
+                "GET",
+                f"{self.base_url}/api/memos/{encoded_created}",
+                token=self.token,
+            )
+            self.assertEqual(after_del_st, 404, after_del_body)
+        finally:
+            if pane_proc.stdin is not None:
+                try:
+                    pane_proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                pane_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pane_proc.kill()
+                pane_proc.wait(timeout=5)
+            if pane_proc.stderr is not None:
+                pane_stderr = pane_proc.stderr.read()
+                pane_proc.stderr.close()
+            if pane_proc.stdout is not None:
+                pane_proc.stdout.close()
+        self.assertEqual(pane_proc.returncode, 0, f"antigravity-pane exited {pane_proc.returncode}: {pane_stderr}")
 
 
 if __name__ == "__main__":

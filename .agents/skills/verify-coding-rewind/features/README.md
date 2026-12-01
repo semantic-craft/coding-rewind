@@ -38,7 +38,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
-- [Clip CLI CRUD and MCP](./clip-cli-crud-and-mcp.md) covers `coding-rewind` CLI create, list, note, archive, and `coding-rewind mcp` JSON-RPC tool discovery against real SQLite Memos storage.
+- [Clip CLI CRUD and MCP](./clip-cli-crud-and-mcp.md) covers `coding-rewind` CLI create (including `--color`, `--step-index`, `--turn-index`, `--role`), `list --color` filtering, `update --color` / `--clear-color`, `note`, `archive`, and `coding-rewind mcp` JSON-RPC tool discovery against real SQLite Memos storage.
 - [Enricher and Places E2E](./enricher-and-places-e2e.md) covers multi-page pagination, the 15-second context wait window, closed-vocabulary place filtering, verbatim body preservation, note/context isolation, and SQLite restart persistence.
 - [Web Clipper wire contract](./web-clipper-wire-contract.md) covers `memos_payload.mjs` upload, context comment attachment, legacy `/api/v1/memos` rejection, and idempotent `409` retries.
 - [Formal concurrency verification](./formal-concurrency-verification.md) covers exhaustive BFS verification of the 3 gated concurrency/crash-recovery state machines and all 10 historical bug replays.

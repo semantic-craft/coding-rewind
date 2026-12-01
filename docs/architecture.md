@@ -63,7 +63,7 @@
 
 - **两阶段划词探测与非激活暂存胶囊 `SelectionPopupController.swift`**，参照 MIT 项目 `GaimsDevSoftware/linuxpop` 与 `p0deje/Maccy`，仅针对白名单宿主 `com.google.antigravity`、`com.openai.codex` 与 `com.google.GeminiMacOS` 响应拖拽（距离不少于 6pt）、双击或 Shift 扩展选区手势（含 Shift 方向键扩选），浏览器与普通单次点击一律忽略。第一阶段探测完全只读，零剪贴板触碰且零 `CGEvent` 投递，排除编辑器、终端与输入框后在选区居中展示带 `.nonactivatingPanel` 的胶囊按钮（`com.google.antigravity` 与 `com.google.GeminiMacOS` 默认锚定于选区上方 8pt，靠近屏幕顶端时下翻；`com.openai.codex` 默认锚定于选区下方 8pt 以避让 ChatGPT 顶部原生选区栏，靠近屏幕底端时上翻），点击或按下捕获热键时原位反馈“暂存中…”与“已同步 / 待同步”并在 900 毫秒后自动收起，不额外抢焦或展开主 HUD；仅在配置缺失或报错时唤起非激活 HUD 给出提示。
 - **零污染选区捕获 `MacOSSelection.swift`**，参照 MIT 项目 `tisfeng/SelectedTextKit` 与 `p0deje/Maccy`，触发捕获（默认 `⌃⌥⇧⌘S`，即 `Hyper+S`）时先读取焦点元素或聊天页面 `AXWebArea` 的 `kAXSelectedTextAttribute`；仅在为空或受限时先异步等待所有物理修饰键释放（上限 1 秒），再备份当前 `NSPasteboard.general.pasteboardItems` 的全部类型字节与 `changeCount`，投递 `CGEvent` 模拟 `⌘C` 并在 200 毫秒上限内异步检查 `changeCount` 增长，退出时于 `defer` 无条件还原原剪贴板；若 `changeCount` 未变则判定无选区，绝不误存旧剪贴板。当前台应用为 `com.google.antigravity` 时，从选区所属 `AXWebArea` 的本机会话 URL（`http://127.0.0.1:<port>/c/<uuid>` 或 `https://127.0.0.1/c/<uuid>`）确认编号，再由 Core 读取对应 transcript；不能定位消息时不附带猜测的上下文，当前台为 Safari、Chrome、Arc 或 Brave 时提取活动标签页标题与链接。
-- **非激活毛玻璃浮窗 `QuickPeekHUDViews.swift`**，参照 `p0deje/Maccy` 使用带 `.nonactivatingPanel` 样式的 `NSPanel` 搭配 `.hudWindow` 材质 `NSVisualEffectView`，释放浮窗快捷键（默认 `⌃⌥R`）呼出近 72 小时热流卡片，支持关键词过滤、空格多选、`⌘I` 切换停靠式“脉络”预览抽屉（展示完整未截断选中原文、来源标题与时间、可一键复制的 `Session ID`、会话开场白 `Session Opening` 或网页开头导语 `Page Lead`、紧邻提问、近期轮次与 AI 笔记，按 `inFlightCaptureEntries -> OfflineOutbox -> LocalNotesStore + Memos /comments` 三层懒加载）、三级 `Esc` 收起（优先退出删前确认条，其次收起脉络抽屉，再关闭浮窗）以及区分 `待整理` 与 `已就绪` 状态徽标。外部跳转由显式 `SourceLocator` 建模：`http(s)` 网页展示“打开原网页”并核对 `NSWorkspace.shared.open` 返回值（失败弹出错误横幅），Antigravity 会话（`conversation://<uuid>`）在浮窗提供一键“复制会话 ID”与“唤醒 Antigravity”（同时保留 `⌘Return` 接聊提示词内 `[出处](conversation://<uuid>)` 原生可点击）。每张卡片常驻行内脉络、来源动作、归档与删除按钮及右键上下文菜单，勾选栏提供批量归档（`⌘E`）与删除（`⌘⌫` 弹出底部行内红色确认条，`⌥⌘⌫` 或按住 `Option` 点击直接删除）；刷新期间对正在删除中的卡片抑制重现，已成功删除卡片若远端列表暂存未清空则在本地过滤不复活。
+- **非激活毛玻璃浮窗、三栏资料库与行内编辑 `QuickPeekHUDViews.swift`、`SnippetMetadataEditorView.swift`**，参照 `p0deje/Maccy` 使用带 `.nonactivatingPanel` 样式的 `NSPanel` 搭配 `.hudWindow` 材质 `NSVisualEffectView`，释放浮窗快捷键（默认 `⌃⌥R`）呼出近 72 小时热流卡片，支持关键词过滤、5 色色标（`#color/<amber|blue|green|purple|rose>`）筛选与标注、空格多选、`⌘I` 切换停靠式“脉络”预览抽屉（展示完整未截断选中原文、来源标题与时间、可一键复制的 `Session ID`、会话开场白 `Session Opening` 或网页开头导语 `Page Lead`、紧邻提问、近期轮次与 AI 笔记，按 `inFlightCaptureEntries -> OfflineOutbox -> LocalNotesStore + Memos /comments` 三层懒加载）、三级 `Esc` 收起（优先退出删前确认条，其次收起脉络抽屉，再关闭浮窗）以及区分 `待整理` 与 `已就绪` 状态徽标。浮窗脉络抽屉与三栏资料库右侧检视栏共用 `SnippetMetadataEditorView` 进行行内元数据编辑（修改标题、会话、脉络摘要、关键词、自定义标签与 5 色色标，严守正文原文零篡改，并与并发位置编辑串行化防覆盖）。外部跳转由显式 `SourceLocator` 建模：`http(s)` 网页展示“打开原网页”并核对 `NSWorkspace.shared.open` 返回值（失败弹出错误横幅），Antigravity 会话（`conversation://<uuid>`）优先通过私有队列 `<dataDir>/antigravity-actions/` 请求 `coding-rewind/pane` 借助可选 CDP 桥接按 `MessageAnchor` 与文本指纹直达原消息，未就绪时诚实降级为一键“复制会话 ID”与“唤醒 Antigravity”（同时保留 `⌘Return` 接聊提示词内 `[出处](conversation://<uuid>)` 原生可点击）。每张卡片常驻行内脉络、来源动作、归档与删除按钮及右键上下文菜单，勾选栏提供批量归档（`⌘E`）与删除（`⌘⌫` 弹出底部行内红色确认条，`⌥⌘⌫` 或按住 `Option` 点击直接删除）；刷新期间对正在删除中的卡片抑制重现，已成功删除卡片若远端列表暂存未清空则在本地过滤不复活。
 - **全局快捷键 `AppShortcuts.swift`**，`ShortcutAction` 定义捕获（默认 `⌃⌥⇧⌘S`）与浮窗（默认 `⌃⌥R`）两个动作；启动时通过 `CodingRewind.captureSelectionShortcutSchemaVersion` 执行一次性 v2 迁移，仅将未自定义的旧版默认 `⌃⌥S` 平滑升级至 `⌃⌥⇧⌘S`，保留用户显式清空或自定义组合。`KeyboardShortcuts.Name` 是配置唯一来源，`AppShortcuts` 组织校验、真实注册状态与动作，主菜单、状态菜单、划词胶囊及 HUD 提示从同一配置派生。设置直接使用上游 Recorder，实时保存，清空保留禁用值，恢复默认仍走校验。系统快捷键、动作重键和当前主菜单冲突阻止保存；运行时注册失败保留配置，显示原始 OSStatus 并提供重试。仅实际生效的绑定显示菜单 keyEquivalent，录制期间暂停不显示失败。库内既有 Carbon 注册以独占选项申请，其他独占注册的冲突会返回失败；macOS 允许独占注册优先于其他应用的共享注册，无法枚举全部其他应用绑定。菜单跟踪按已接受的 keyDown 配对 keyUp，不受修饰键先释放影响。Carbon 注册与菜单跟踪负责事件，应用不另设监听器。`AppCoordinator` 在异步捕获期间拒绝重入，避免热键、菜单和按钮重复入队。
 - **可编辑接聊草稿框与宿主对话闭环**，勾选卡片按下 `⌘Return`（或点击“开始对话”），先在浮窗内打开可编辑多行草稿视图 `HUDConversationDraftView`（`Esc` 返回卡片列表），由 `ConversationPrompt` 预填包含每张卡片标识（中文 `- 卡片 ID：\`<id>\``、英文 `- Clip ID: \`<id>\``）、脉络抬头、原始选段及出处链接的共享 Markdown 提示词；当 `aiAccessMode == .readWrite` 时，末尾附带闭环说明，提示宿主 AI 在归纳推演后可凭卡片 ID 调用 `append_snippet_note` 将结论挂回原卡片，或调用 `create_snippet` 将新生成的提纲草稿暂存回 Coding Rewind（`aiAccessMode == .readOnly` 时省略该回写说明）。选中 Antigravity 时主操作（`⌘Return`）为 `复制并唤醒 Antigravity`，次要操作为 `直接新建对话`（经官方 sidecar 调用 `agentapi new-conversation`）；选中 DSH 时主操作（`⌘Return`）为 `填入 DSH 新会话`（经轻量 DSH Desktop 插件复用空白会话并以 `whenDraftExists: 'append'` 预填草稿不自动发送，自动归档勾选文案切换为「填入后归档」），次要操作保留 `复制并唤醒 DSH`（宿主未就绪报错时完整保留草稿不丢失）。`AppCoordinator` 唯一持有草稿、目标与归档意图；目标偏好保存到 `conversation-host.json`，默认 Antigravity（旧版 `"codex"` 在启动时自动迁移为 `"dsh"`）。已有任一宿主待确认或待归档请求时始终优先恢复它，只有确认宿主实际收件或预填后才允许自动归档。
 - **AI 接入与权限面板**，桌面端“设置 → AI 接入”展示本机 MCP 二进制状态、只读与读写切换开关（原子写入 `<dataDir>/config.json` 的 `ai_access_mode` 字段并保留 `memos_url`，默认 `"read_write"`；当环境变量 `CODING_REWIND_AI_ACCESS` 非空时覆盖磁盘配置、禁用界面开关并展示环境管理提示）以及一键复制标准零明文 `mcpServers` JSON 配置按钮（面向 Claude Desktop、Cursor、DSH、Antigravity 等宿主）。
@@ -81,10 +81,15 @@
 
 ### 4. Antigravity 2.x 官方插件与单二进制 CLI / MCP
 
-位于 `Sources/ConversationSidecar/`、`Sources/CodingRewindCLI/`、`Sources/CodingRewindCore/AntigravityIntegration.swift`、`Sources/CodingRewindCore/SnippetRepository.swift` 与 `Sources/CodingRewindCore/DeveloperCredentialsResolver.swift`：
+位于 `Sources/ConversationSidecar/`、`antigravity-pane/`、`Sources/CodingRewindCLI/`、`Sources/CodingRewindCore/AntigravityIntegration.swift`、`Sources/CodingRewindCore/AntigravityActionHandoff.swift`、`Sources/CodingRewindCore/SnippetRepository.swift` 与 `Sources/CodingRewindCore/DeveloperCredentialsResolver.swift`：
 
-- **按选区定位上下文 `AntigravityCaptureContext.swift`**，只读取已确认编号对应的 `~/.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript.jsonl`，在完整记录中查找唯一匹配消息。上下文截止所选消息，最多含该用户轮及前三轮。重复或无法匹配时保留原文与已确认会话链接，省略提问和上下文，不读取其他会话。旧的全局最新 Hook 快照不再参与捕获。
-- **固定二进制落点与插件布局**，参照 MIT 项目 `wxtsky/CodeIsland`，应用启动、插件安装与自动更新将 `coding-rewind-sidecar` 与 `coding-rewind` 拷入固定路径 `~/Library/Application Support/CodingRewind/bin/`（同时清理历史遗留旧脚本），向 `~/.gemini/config/plugins/coding-rewind/` 写入 `plugin.json`、sidecar 配置和说明全部 7 个领域 MCP 工具、只读权限边界及按卡片 ID 回写结论的 `skills/rewind/SKILL.md`。升级只撤下本插件生成的旧 Hook 处理器，保留其他处理器与已有用户数据。
+- **按选区定位上下文 `AntigravityCaptureContext.swift`**，只读取已确认编号对应的 `~/.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript.jsonl`，在完整记录中查找唯一匹配消息并提取 `MessageAnchor`（`stepIndex`、`turnIndex`、`role`）。上下文截止所选消息，最多含该用户轮及前三轮。重复或无法匹配时保留原文与已确认会话链接，省略提问和上下文，不读取其他会话。旧的全局最新 Hook 快照不再参与捕获。
+- **固定二进制落点、插件安装/卸载与运行时诊断**，参照 MIT 项目 `wxtsky/CodeIsland`，应用启动、插件安装与自动更新将 `coding-rewind-sidecar` 与 `coding-rewind` 拷入固定路径 `~/Library/Application Support/CodingRewind/bin/`（同时清理历史遗留旧脚本），并将 `antigravity-pane/` 原子暂存至 `<dataDir>/antigravity-pane/`（`0700` 目录、`0644` 文件，拒绝写入 `.build/` 临时目录与符号链接路径），向 `~/.gemini/config/plugins/coding-rewind/` 写入 `plugin.json`、`coding-rewind/launcher` 与 `coding-rewind/pane` 两个 sidecar 配置以及说明全部 7 个领域 MCP 工具、只读权限边界及按卡片 ID 回写结论的 `skills/rewind/SKILL.md`。升级只撤下本插件生成的旧 Hook 处理器，保留其他处理器与已有用户数据。`coding-rewind/pane` 要求 Node `>= 22.13`，`AntigravityIntegration.resolveNodeRuntime` 依次探测 `PATH`、`/opt/homebrew/bin/node`、`/usr/local/bin/node` 并在缺失时自动回退至 Antigravity 自带 `~/Library/Application Support/Antigravity/bin/agy-node`；桌面端“设置 → 插件与权限”提供 `AntigravityRuntimeDiagnostics`（展示 `Node` / `agy-node` 版本、DevTools 端口文件状态与可复制启动命令 `open -a Antigravity --args --remote-debugging-port=0`）以及 `AntigravityIntegration.uninstall`（移除插件目录、`coding-rewind/launcher` 与 `coding-rewind/pane` 注册、暂存的 `antigravity-pane/`、`handoff/` 与 `antigravity-actions/`，默认保留本地片段与配置）。
+- **官方 Aux Pane Sidecar、可选 CDP 桥接与私有交互队列（`antigravity-pane/`）**：
+  - `antigravity-pane/main.mjs` 以 `has_web_ui: true` 与 `SIDECAR_UI_ENTRYPOINT_AUX_PANE` 挂载于 Antigravity 侧边栏，所有读写均经 `lib/cli-bridge.mjs` 调用本机 `coding-rewind` CLI（含 `--color` / `--clear-color` / `--step-index` / `--turn-index` / `--role`），绝不直接读取 Memos 令牌；支持当前会话及全量片段浏览、5 色 `#color/*` 筛选、行内元数据编辑、归档与快速新建。
+  - 可选 CDP 桥接（`lib/cdp-host.mjs` + `lib/inject-client.js`）仅在 Antigravity 以 `--remote-debugging-port=0` 启动并生成有效 DevTools 端口文件时建立连接；未检测到调试端口时自动运行于仅浏览模式，不阻断侧边栏使用。
+  - 私有 `0600` 配置文件 `<dataDir>/antigravity-pane-settings.json`（由 `lib/pane-settings.mjs` 执行目录属主、权限与非符号链接校验后原子写入）保存画布暂存按钮偏好，默认 `canvasButtonsEnabled: false`（`showOnUser: true`、`showOnAssistant: true`、`defaultColor: "amber"`）。仅在用户于面板设置中主动开启后才向聊天画布注入消息暂存按钮，创建时一并附带消息锚点与所选默认色标。
+  - 私有动作队列 `<dataDir>/antigravity-actions/`（`AntigravityActionHandoff.swift` 与 `lib/action-queue.mjs`）采用短 TTL（默认 5 秒）的文件请求/回执契约承载 `jumpToSnippet`（携带 `sessionId`、`fingerprint` 及可选 `stepIndex`、`turnIndex`、`role`）与 `insertQuote`（携带 `text` 与可选 `sessionId`），在 CDP 不可用或请求超时时明确返回回退结果。
 - **单二进制 CLI 与内嵌领域 MCP**，`coding-rewind` 直接链接 `CodingRewindCore` 的 `SnippetRepository` 与 `DeveloperCredentialsResolver`，零外部第三方依赖同时提供 8 个终端子命令（`list`、`search`、`get`、`create`、`update`、`note`、`archive`、`delete`，支持 `--json`）与 `coding-rewind mcp` 标准 `stdio` JSON-RPC 2.0 服务。MCP 服务固定暴露 `list_snippets`、`search_snippets`、`get_snippet`、`archive_snippet`、`create_snippet`、`update_snippet_metadata`、`append_snippet_note` 七个领域工具（替代远端通用 41 个 Memos 工具与外部 Node 桥接进程；物理删除 `delete` 严格保留给终端 CLI 与桌面端人工操作，绝不向 Agent MCP 暴露）。每次 MCP 工具调用实时读取 `AIAccessMode`（无需重启 MCP 进程）：当处于 `read_only` 时，调用全部 4 个写入工具（`create_snippet`、`update_snippet_metadata`、`append_snippet_note`、`archive_snippet`）立即返回 `isError: true` 拒绝修改，3 个读取工具（`list_snippets`、`search_snippets`、`get_snippet`）保持可用。默认返回近 72 小时未归档片段，支持传入 `window: "all"`（或 `--window all` / `--window <N>h`）查询超过 72 小时的历史片段，传入 `status: "synthesized"` 或 `"all"` 查询已成文归档片段，并在未配置云端或断网时自动回退服务本机 `hot_cache.json`、`outbox.jsonl` 与 `local_notes.json`（`localOnly` / `offlineFallback`；离线状态下仅允许删除尚在本地 `outbox.jsonl` 的未上传暂存，拒绝删除已同步卡片）。通过 `~/.config/agent-mcp/servers.json` 或设置页一键复制配置指定 `command: "${HOME}/Library/Application Support/CodingRewind/bin/coding-rewind"` 与 `args: ["mcp"]` 即可跨宿主接入，任何 JSON 配置文件均不落盘明文令牌。
 
 ### 接聊请求与回执
@@ -126,28 +131,31 @@ Chrome 的书签动作只保存页面 URL 和标题。正文动作绑定用户�
 
 ### 1. 创建初始片段与 AI 直接暂存（`create_snippet`）
 
-客户端或 Agent 生成满足 `^[a-zA-Z0-9]([a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?$` 的幂等标识 `clientClipId`，调用 `POST /api/memos?memoId=<clientClipId>`，请求体 `visibility` 固定为 `PRIVATE`。来源平台标签集合为 `#source/<antigravity|dsh|chatgpt|claude|gemini|macos|web|agent>`，首行同时支持附加经清洗的自定义 `#<tag>` 标签。附带对话上下文时的初始 `content` 模板如下：
+客户端或 Agent 生成满足 `^[a-zA-Z0-9]([a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?$` 的幂等标识 `clientClipId`，调用 `POST /api/memos?memoId=<clientClipId>`，请求体 `visibility` 固定为 `PRIVATE`。来源平台标签集合为 `#source/<antigravity|dsh|chatgpt|claude|gemini|macos|web|agent>`，首行同时支持附加经清洗的自定义 `#<tag>` 标签，以及至多一个互斥的 5 色视觉色标 `#color/<amber|blue|green|purple|rose>`（单片段仅保留一种色标，与自定义标签、位置标签 `#project/*`/`#topic/*`/`#person/*` 及状态标签完全正交；写入新色标时自动替换已有 `#color/*`，`--clear-color` 清除全部 `#color/*`）。`> **Source:**` 行尾还支持可选的不可见消息锚点后缀 `<!-- rewind-anchor:step=<n>;turn=<n>;role=<user|assistant> -->`（`step`、`turn` 为非负整数，`role` 为 `user` 或 `assistant`，缺失字段省略且全空时不输出；在 Markdown 渲染视图下不可见，供客户端解析为 `MessageAnchor` 并在可选 CDP 桥接下精准定位原消息）。附带对话上下文时的初始 `content` 模板如下：
 
 ```markdown
-#rewind/pending #rewind/has-ctx #source/<antigravity|dsh|chatgpt|claude|gemini|macos|web|agent>
+#rewind/pending #rewind/has-ctx #source/<antigravity|dsh|chatgpt|claude|gemini|macos|web|agent> [#color/<amber|blue|green|purple|rose>]
 
-> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC>
+> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC> [<!-- rewind-anchor:step=<n>;turn=<n>;role=<user|assistant> -->]
 
 <verbatim_selected_markdown>
 ```
 
-采用默认设置且桌面普通应用或普通网页划选不含上下文时，主记录仍保留 `> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC>`，但省略 `#rewind/has-ctx` 标签，仅保留 `#rewind/pending` 与 `#source/<macos|web>`，且不发送空白上下文评论，避免触发增强器等待窗口。
+采用默认设置且桌面普通应用或普通网页划选不含上下文时，主记录仍保留 `> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC>`（按需携带可选锚点后缀），但省略 `#rewind/has-ctx` 标签，仅保留 `#rewind/pending` 与 `#source/<macos|web>`（及可选 `#color/*`），且不发送空白上下文评论，避免触发增强器等待窗口。
 
-当通过 `create_snippet`（或 `coding-rewind create`）暂存提纲、草稿或总结时，默认来源标签为 `#source/agent`（默认出处标题为 `AI Synthesis`）：若调用时已提供任一结构化抬头（`Title`、`Session`、`Context` 或非空 `Keywords`），首行直接写入 `#rewind/ready #source/<platform>`（及可选 `#<tag>`）并输出引用块抬头与 100% 原样正文；若未提供结构化抬头，则写入 `#rewind/pending #source/<platform>`（及可选 `#<tag>`）与 `> **Source:** ...`，交由云端增强器异步补齐。
+当通过 `create_snippet`（或 `coding-rewind create`）暂存提纲、草稿或总结时，默认来源标签为 `#source/agent`（默认出处标题为 `AI Synthesis`）：若调用时已提供任一结构化抬头（`Title`、`Session`、`Context` 或非空 `Keywords`），首行直接写入 `#rewind/ready #source/<platform>`（及可选 `#color/*`、`#<tag>`）并输出引用块抬头与 100% 原样正文；若未提供结构化抬头，则写入 `#rewind/pending #source/<platform>`（及可选 `#color/*`、`#<tag>`）与 `> **Source:** ...`，交由云端增强器异步补齐。`coding-rewind create` 同样支持 `--color` 及 `--step-index`、`--turn-index`、`--role` 写入对应首行色标与行尾隐藏锚点。
 
 ### 2. 挂载会话与页面导语上下文评论及 AI 笔记评论（`append_snippet_note`）
 
-若存在非空的会话 ID、会话首轮开场提问、普通网页导语、紧邻提问或近期对话轮次，客户端从创建响应 `name` 字段取出 `serverId`，调用 `POST /api/memos/<serverId>/comments?commentId=<clientClipId>-ctx` 写入 `PRIVATE` 评论（代码围栏感知解析，空字段与空小节省略，`### Session Opening` 与 `### Page Lead` 互斥）：
+若存在非空的会话 ID、消息锚点、会话首轮开场提问、普通网页导语、紧邻提问或近期对话轮次，客户端从创建响应 `name` 字段取出 `serverId`，调用 `POST /api/memos/<serverId>/comments?commentId=<clientClipId>-ctx` 写入 `PRIVATE` 评论（代码围栏感知解析，空字段与空小节省略，`Step Index:`、`Turn Index:`、`Message Role:` 为可选锚点头部，`### Session Opening` 与 `### Page Lead` 互斥）：
 
 ```markdown
 <!-- rewind-context-v1 -->
 Session Title: <sessionTitle>
 Session ID: <sessionID>
+Step Index: <n>
+Turn Index: <n>
+Message Role: <user|assistant>
 Prompt: <prompt>
 
 ### Session Opening
@@ -178,21 +186,21 @@ Author: <single_line_author>
 1. 若记录已含 `#rewind/ready` 或 `#rewind/synthesized`，直接跳过，保证重复投递零额外模型调用。
 2. 若记录含 `#rewind/has-ctx`，拉取 `/api/memos/<serverId>/comments` 查找含 `<!-- rewind-context-v1 -->` 的评论；若尚未到达且距创建时间不足 15 秒则暂缓等待下一轮，满 15 秒后以现有信息继续处理。
 3. 调用环境变量配置的 OpenAI 兼容 `chat/completions` 接口请求严格 JSON 结构 `title`、`session_topic`、`context_summary` 与 `keywords`。
-4. 通过 `PATCH /api/memos/<serverId>?updateMask=content` 原子替换顶部标签与引用头，100% 保持 `<verbatim_selected_markdown>` 原封不动：
+4. 通过 `PATCH /api/memos/<serverId>?updateMask=content` 原子替换顶部标签与引用头，原样保留首行既有的 `#color/<amber|blue|green|purple|rose>`、位置标签、自定义标签与 `#rewind/original` 以及 `> **Source:**` 行尾的 `<!-- rewind-anchor:... -->` 后缀，100% 保持 `<verbatim_selected_markdown>` 原封不动：
 
 ```markdown
-#rewind/ready #source/<platform>
+#rewind/ready #source/<platform> [#color/<amber|blue|green|purple|rose>]
 
 > **Title:** <title>
 > **Session:** <session_topic>
 > **Context:** <context_summary>
 > **Keywords:** <kw1>, <kw2>, <kw3>
-> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC>
+> **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC> [<!-- rewind-anchor:step=<n>;turn=<n>;role=<user|assistant> -->]
 
 <verbatim_selected_markdown>
 ```
 
-Agent 或终端执行 `update_snippet_metadata`（`coding-rewind update`）时遵循同一原文零篡改铁律：只允许重写首行标签（含状态标签归档/取消归档流转以及自定义 `#<tag>` 增删）与顶部引用块元数据（`Title`、`Session`、`Context`、`Keywords`），正文区域的 `<verbatim_selected_markdown>`（包括代码围栏、缩进空行与正文内出现的 `#tag` 文本）必须 100% 逐字节原样保留。
+Agent、终端、桌面 `SnippetMetadataEditorView` 或 Aux Pane 执行 `update_snippet_metadata`（`coding-rewind update`）时遵循同一原文零篡改铁律：只允许重写首行标签（含状态标签归档/取消归档流转、互斥单色 `#color/*` 替换或 `--clear-color` 清除，以及自定义 `#<tag>` 增删）与顶部引用块元数据（`Title`、`Session`、`Context`、`Keywords`），`> **Source:**` 及其行尾 `<!-- rewind-anchor:... -->` 后缀与正文区域的 `<verbatim_selected_markdown>`（包括代码围栏、缩进空行与正文内出现的 `#tag` 文本）必须 100% 逐字节原样保留。
 
 ### 4. 热流读取与成文归档
 

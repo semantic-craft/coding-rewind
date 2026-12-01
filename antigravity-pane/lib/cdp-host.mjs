@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { loadInjectScriptSource } from './inject-bundle.mjs';
 import { devToolsPortFile } from './paths.mjs';
 
-const DEFAULT_INJECT_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'inject-client.js');
 const BINDING_NAME = '__codingRewindHost';
 const MAX_PAYLOAD_BYTES = 262144;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -188,7 +186,7 @@ function closeClientSafely(client) {
 export function startCdpHost({
   version = '0.8.0',
   portFile,
-  injectScriptPath = DEFAULT_INJECT_SCRIPT,
+  injectScriptPath,
   onStatus = () => {},
   onRpc,
   connect = connectCdp,
@@ -215,7 +213,10 @@ export function startCdpHost({
   };
 
   const readWrappedSource = (origin) => {
-    const rawScript = readFileSync(injectScriptPath, 'utf8');
+    const rawScript =
+      typeof injectScriptPath === 'string' && injectScriptPath.trim()
+        ? readFileSync(injectScriptPath, 'utf8')
+        : loadInjectScriptSource();
     return buildInjectSource({ origin, version, rawScript });
   };
 

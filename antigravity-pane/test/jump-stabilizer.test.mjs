@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { loadInjectScriptSource } from '../lib/inject-bundle.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const injectPath = join(__dirname, '..', 'lib', 'inject-client.js');
-const injectSource = readFileSync(injectPath, 'utf8');
+const injectSource = loadInjectScriptSource();
 
 class MiniTextNode {
   constructor(value) {
