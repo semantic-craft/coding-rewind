@@ -374,7 +374,10 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     public var anchorFrame: NSRect? {
-        statusItem.button?.window?.frame
+        guard let button = statusItem.button, let window = button.window else { return nil }
+        let rectInWindow = button.convert(button.bounds, to: nil)
+        let rectOnScreen = window.convertToScreen(rectInWindow)
+        return rectOnScreen.width > 0 && rectOnScreen.height > 0 ? rectOnScreen : window.frame
     }
 
     public func refreshIcon() {
@@ -384,6 +387,7 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     func installTextTray(coordinator: AppCoordinator, appearance: AppAppearancePreferences) {
+        statusItem.button?.setAccessibilityExpanded(false)
         tray = StatusTextTray(
             coordinator: coordinator,
             appearance: appearance,
@@ -392,18 +396,43 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
                 guard let self, let button = self.statusItem.button else { return }
                 self.popUpMenu(from: button)
             },
-            onSaved: { [weak self] in self?.refreshIcon() }
+            onSaved: { [weak self] in self?.refreshIcon() },
+            onOpenChange: { [weak self] isOpen in
+                guard let self else { return }
+                self.statusItem.button?.setAccessibilityExpanded(isOpen)
+                if isOpen {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.statusItem.button?.highlight(self.tray?.isVisible == true)
+                    }
+                } else {
+                    self.statusItem.button?.highlight(false)
+                }
+            },
+            currentAnchorRect: { [weak self] in self?.anchorFrame }
         )
     }
 
-    private func showTray() {
-        guard let anchor = anchorFrame, let tray, !tray.isVisible else { return }
-        let point = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) })
-                ?? statusItem.button?.window?.screen ?? NSScreen.main else { return }
-        let screenAnchor = screen.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY))
-            ? anchor : NSRect(origin: point, size: .zero)
-        tray.show(anchor: screenAnchor, screen: screen, snapshot: snapshotProvider())
+    private func showTray(triggeredByPointer: Bool) {
+        guard let tray, !tray.isVisible else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let fallbackMenuBarHeight = StatusTrayDisplayGeometry.defaultMenuBarHeight(screens: screens)
+        let displays = screens.map {
+            StatusTrayDisplayGeometry(screen: $0, fallbackMenuBarHeight: fallbackMenuBarHeight)
+        }
+        let buttonScreen = statusItem.button?.window?.screen
+        let buttonDisplayIndex = buttonScreen.flatMap { screen in
+            screens.firstIndex { $0 === screen }
+        }
+        guard let anchorContext = StatusTrayAnchorResolver.resolve(
+            buttonScreenRect: anchorFrame,
+            buttonDisplayIndex: buttonDisplayIndex,
+            displays: displays,
+            mouseLocation: NSEvent.mouseLocation,
+            triggeredByPointer: triggeredByPointer
+        ) else { return }
+        tray.show(anchorContext: anchorContext, snapshot: snapshotProvider())
     }
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -413,12 +442,17 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
             || event?.type == .rightMouseUp
             || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
         let isOptionClick = event?.modifierFlags.contains(.option) == true
+        let triggeredByPointer = event?.type == .leftMouseDown || event?.type == .leftMouseUp
 
         if isRightClick || isOptionClick {
-            tray?.close()
+            tray?.requestDismiss(reason: .programmatic)
             onCommand(.toggleHUD)
         } else if let tray {
-            if tray.isVisible { tray.close() } else { showTray() }
+            if tray.isVisible {
+                tray.requestDismiss(reason: .triggerPress)
+            } else {
+                showTray(triggeredByPointer: triggeredByPointer)
+            }
         } else {
             popUpMenu(from: sender)
         }
