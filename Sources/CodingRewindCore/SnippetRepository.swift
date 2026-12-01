@@ -780,7 +780,10 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let effectiveContext = input.conversationContext.flatMap { $0.isEmpty ? nil : $0 }
         let contextComment = effectiveContext?.formattedCommentMarkdown()
         let explicitAnchor = input.messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
-        let effectiveAnchor = explicitAnchor ?? effectiveContext?.messageAnchor
+        let effectiveAnchor = Self.mergeMessageAnchor(
+            explicit: explicitAnchor,
+            context: effectiveContext?.messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
+        )
         let rawContent = try MemosWireFormat.formatAgentCreatedContent(
             verbatimText: input.text,
             sourcePlatform: input.sourcePlatform,
@@ -1597,6 +1600,29 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         case .unbounded:
             return sorted
         }
+    }
+
+    private static func mergeMessageAnchor(
+        explicit explicitAnchor: MessageAnchor?,
+        context contextAnchor: MessageAnchor?
+    ) -> MessageAnchor? {
+        guard let ctxAnchor = contextAnchor else {
+            return explicitAnchor
+        }
+        guard let explicitAnchor else {
+            return ctxAnchor
+        }
+        if let explicitStep = explicitAnchor.stepIndex,
+           let ctxStep = ctxAnchor.stepIndex,
+           explicitStep != ctxStep {
+            return ctxAnchor
+        }
+        let merged = MessageAnchor(
+            stepIndex: explicitAnchor.stepIndex ?? ctxAnchor.stepIndex,
+            turnIndex: explicitAnchor.turnIndex ?? ctxAnchor.turnIndex,
+            role: explicitAnchor.role ?? ctxAnchor.role
+        )
+        return merged.isEmpty ? nil : merged
     }
 
     private static func describeFallbackReason(_ error: any Error) -> String {

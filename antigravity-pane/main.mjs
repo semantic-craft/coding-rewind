@@ -344,20 +344,22 @@ export async function startAntigravityPane({
     throw err;
   }
 
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    if (webUi && typeof webUi.cancelPendingActions === 'function') {
-      webUi.cancelPendingActions('Pane shutting down');
-    }
-    await actionQueue.stop();
-    if (cdpHost) {
-      await cdpHost.stop();
-    }
-    if (webUi && typeof webUi.close === 'function') {
-      await webUi.close();
-    }
+  let shutdownPromise = null;
+  const shutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      if (webUi && typeof webUi.cancelPendingActions === 'function') {
+        webUi.cancelPendingActions('Pane shutting down');
+      }
+      await actionQueue.stop();
+      if (cdpHost) {
+        await cdpHost.stop();
+      }
+      if (webUi && typeof webUi.close === 'function') {
+        await webUi.close();
+      }
+    })();
+    return shutdownPromise;
   };
 
   return {

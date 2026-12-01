@@ -9,7 +9,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { writePrivateJsonAtomic } from '../lib/action-queue.mjs';
 import { createCliBridge } from '../lib/cli-bridge.mjs';
-import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
+import { renderAuxPaneHtml, snippetMatchesConversation, startWebUi } from '../lib/web-ui.mjs';
 import { startAntigravityPane } from '../main.mjs';
 
 const PANE_HELPERS_SOURCE = fs.readFileSync(
@@ -113,6 +113,7 @@ function createPaneClientHarness({
   sidecar,
   language = 'zh-CN',
   clipboardWriteText,
+  EventSourceCtor,
 } = {}) {
   const html = renderAuxPaneHtml({ version: '0.8.0', language });
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
@@ -283,6 +284,7 @@ function createPaneClientHarness({
   const clipboardWrites = [];
   const intervalCallbacks = [];
   const activeTimeouts = new Set();
+  const windowListeners = new Map();
 
   const sandbox = {
     document: doc,
@@ -299,6 +301,7 @@ function createPaneClientHarness({
       },
     },
     sidecar,
+    ...(typeof EventSourceCtor === 'function' ? { EventSource: EventSourceCtor } : {}),
     URL,
     URLSearchParams,
     AbortController,
@@ -319,7 +322,10 @@ function createPaneClientHarness({
     isFinite,
     encodeURIComponent,
     decodeURIComponent,
-    addEventListener: () => {},
+    addEventListener: (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
     setTimeout: (fn, ms) => {
       const id = setTimeout(() => {
         activeTimeouts.delete(id);
@@ -357,6 +363,11 @@ function createPaneClientHarness({
     fetchCalls,
     clipboardWrites,
     intervalCallbacks,
+    activeTimeouts,
+    dispatchWindowEvent(type) {
+      const list = windowListeners.get(type) || [];
+      for (const fn of [...list]) fn({ type });
+    },
     dispose() {
       for (const id of activeTimeouts) {
         clearTimeout(id);
@@ -1457,5 +1468,1012 @@ test('startAntigravityPane with enableCdp: false executes desktop jumpToSnippet 
     }
     await pane.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('N1 dispatchPaneAction delivers to a single SSE client, fails over on failure or disconnect, ignores stale dispatchId, and pane-client dedups by dispatchId', async () => {
+  const token = 'n1-single-target-token';
+  const ui = await startWebUi({ port: 0, token, host: null });
+  const openClients = [];
+
+  try {
+    const clientA = await openSseConnection(
+      `${ui.url}/api/events?token=${encodeURIComponent(token)}&toggleConversation=1&addArtifactComment=1`
+    );
+    openClients.push(clientA);
+    await waitMs(25);
+
+    const clientB = await openSseConnection(
+      `${ui.url}/api/events?token=${encodeURIComponent(token)}&toggleConversation=1&addArtifactComment=1`
+    );
+    openClients.push(clientB);
+    await waitMs(25);
+
+    const pendingFailover = ui.dispatchPaneAction(
+      { requestId: 'n1-req-1', action: 'jumpToSnippet', sessionId: 'conv-n1' },
+      { timeoutMs: 2500 }
+    );
+
+    assert.equal(
+      await waitUntil(() => clientB.frames.some((f) => f.event === 'pane.action'), 800),
+      true
+    );
+    await waitMs(40);
+    assert.equal(clientB.frames.filter((f) => f.event === 'pane.action').length, 1);
+    assert.equal(clientA.frames.filter((f) => f.event === 'pane.action').length, 0);
+
+    const firstPayload = JSON.parse(clientB.frames[0].data);
+    assert.equal(firstPayload.requestId, 'n1-req-1');
+    assert.equal(typeof firstPayload.dispatchId, 'string');
+    assert.ok(firstPayload.dispatchId.length > 0);
+
+    const staleRes = await fetch(`${ui.url}/api/action-result`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'n1-req-1',
+        dispatchId: 'wrong-dispatch-id',
+        ok: true,
+        strategy: 'sidecar:toggleConversation',
+      }),
+    });
+    assert.equal(staleRes.status, 200);
+    assert.equal((await staleRes.json()).matched, false);
+
+    const failFirstRes = await fetch(`${ui.url}/api/action-result`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'n1-req-1',
+        dispatchId: firstPayload.dispatchId,
+        ok: false,
+        error: 'first client failed',
+      }),
+    });
+    assert.equal(failFirstRes.status, 200);
+    assert.equal((await failFirstRes.json()).matched, true);
+
+    assert.equal(
+      await waitUntil(() => clientA.frames.some((f) => f.event === 'pane.action'), 800),
+      true
+    );
+    const secondPayload = JSON.parse(clientA.frames[0].data);
+    assert.equal(secondPayload.requestId, 'n1-req-1');
+    assert.equal(typeof secondPayload.dispatchId, 'string');
+    assert.notEqual(secondPayload.dispatchId, firstPayload.dispatchId);
+
+    const okSecondRes = await fetch(`${ui.url}/api/action-result`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'n1-req-1',
+        dispatchId: secondPayload.dispatchId,
+        ok: true,
+        strategy: 'sidecar:toggleConversation',
+      }),
+    });
+    assert.equal(okSecondRes.status, 200);
+    assert.equal((await okSecondRes.json()).matched, true);
+
+    const outcome1 = await pendingFailover;
+    assert.equal(outcome1.ok, true);
+    assert.equal(outcome1.strategy, 'sidecar:toggleConversation');
+
+    clientA.frames.length = 0;
+    clientB.frames.length = 0;
+
+    const pendingDisconnectFailover = ui.dispatchPaneAction(
+      { requestId: 'n1-req-2', action: 'jumpToSnippet', sessionId: 'conv-n1-disc' },
+      { timeoutMs: 2500 }
+    );
+    assert.equal(
+      await waitUntil(() => clientB.frames.some((f) => f.event === 'pane.action'), 800),
+      true
+    );
+    assert.equal(clientA.frames.filter((f) => f.event === 'pane.action').length, 0);
+
+    clientB.close();
+    assert.equal(
+      await waitUntil(() => clientA.frames.some((f) => f.event === 'pane.action'), 800),
+      true
+    );
+    const discPayload = JSON.parse(clientA.frames[0].data);
+    await fetch(`${ui.url}/api/action-result`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'n1-req-2',
+        dispatchId: discPayload.dispatchId,
+        ok: true,
+        strategy: 'sidecar:toggleConversation',
+      }),
+    });
+    const outcome2 = await pendingDisconnectFailover;
+    assert.equal(outcome2.ok, true);
+    assert.equal(outcome2.strategy, 'sidecar:toggleConversation');
+
+    const toggleCalls = [];
+    const postedActionResults = [];
+    let mockEs = null;
+    class MockEventSource {
+      constructor(url) {
+        this.url = url;
+        this.listeners = new Map();
+        this.closed = false;
+        mockEs = this;
+      }
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      }
+      emit(type, data) {
+        const list = this.listeners.get(type) || [];
+        for (const fn of list) fn({ data: JSON.stringify(data) });
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const env = createPaneClientHarness({
+      EventSourceCtor: MockEventSource,
+      sidecar: {
+        ui: {
+          toggleConversation(convId) {
+            toggleCalls.push(convId);
+            return true;
+          },
+        },
+      },
+      fetchImpl: async (url, opts) => {
+        if (url === '/api/action-result') {
+          postedActionResults.push(JSON.parse(opts.body));
+          return { ok: true, status: 200, json: async () => ({ ok: true, matched: true }) };
+        }
+        if (url === '/api/health') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, readOnly: false, cdp: { connected: false } }),
+          };
+        }
+        if (url === '/api/places') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+        }
+        if (url === '/api/settings') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              settings: {
+                canvasButtonsEnabled: false,
+                showOnUser: true,
+                showOnAssistant: true,
+                defaultColor: 'amber',
+              },
+            }),
+          };
+        }
+        if (url.startsWith('/api/snippets')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, snippets: [], counts: { current: 0, all: 0 } }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+    });
+
+    try {
+      assert.ok(mockEs);
+      mockEs.emit('pane.action', {
+        requestId: 'req-superseded',
+        dispatchId: 'disp-1',
+        action: 'jumpToSnippet',
+        sessionId: 'conv-sup-1',
+      });
+      mockEs.emit('pane.action', {
+        requestId: 'req-superseded',
+        dispatchId: 'disp-1',
+        action: 'jumpToSnippet',
+        sessionId: 'conv-sup-1',
+      });
+      mockEs.emit('pane.action', {
+        requestId: 'req-superseded',
+        dispatchId: 'disp-2',
+        action: 'jumpToSnippet',
+        sessionId: 'conv-sup-2',
+      });
+      assert.equal(await waitUntil(() => postedActionResults.length === 2, 500), true);
+      assert.deepEqual(toggleCalls, ['conv-sup-1', 'conv-sup-2']);
+      assert.equal(postedActionResults[0].requestId, 'req-superseded');
+      assert.equal(postedActionResults[0].dispatchId, 'disp-1');
+      assert.equal(postedActionResults[1].requestId, 'req-superseded');
+      assert.equal(postedActionResults[1].dispatchId, 'disp-2');
+    } finally {
+      env.dispose();
+    }
+  } finally {
+    for (const c of openClients) {
+      try {
+        c.close();
+      } catch {
+      }
+    }
+    await ui.close();
+  }
+});
+
+test('N2 cancelPendingActions stops accepting new dispatches immediately and concurrent pane.shutdown() awaits shared promise', async () => {
+  const token = 'n2-shutdown-token';
+  const ui = await startWebUi({ port: 0, token, host: null });
+  let sseClient = null;
+
+  try {
+    sseClient = await openSseConnection(
+      `${ui.url}/api/events?token=${encodeURIComponent(token)}&toggleConversation=1`
+    );
+    await waitMs(25);
+
+    ui.cancelPendingActions('Pane shutting down');
+
+    const startedAt = Date.now();
+    const res = await ui.dispatchPaneAction(
+      { requestId: 'n2-after-cancel', action: 'jumpToSnippet', sessionId: 'conv-late' },
+      { timeoutMs: 2500 }
+    );
+    const elapsed = Date.now() - startedAt;
+    assert.equal(res.ok, false);
+    assert.equal(res.unavailable, true);
+    assert.equal(res.error, 'Pane shutting down');
+    assert.ok(elapsed < 50, `Expected immediate resolution, took ${elapsed}ms`);
+  } finally {
+    if (sseClient) {
+      try {
+        sseClient.close();
+      } catch {
+      }
+    }
+    await ui.close();
+  }
+
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const cliBin = createFakeCliScript(dir, []);
+  const pane = await startAntigravityPane({
+    dataDir,
+    cliBin,
+    enableCdp: false,
+    webPort: 0,
+    webToken: 'n2-pane-token',
+    pollIntervalMs: 0,
+    actionPollIntervalMs: 50,
+  });
+
+  try {
+    let secondResolvedBeforeFirst = false;
+    const p1 = pane.shutdown();
+    const p2 = pane.shutdown();
+    assert.equal(p1, p2);
+    let p1Done = false;
+    p1.then(() => {
+      p1Done = true;
+    });
+    await p2.then(() => {
+      if (!p1Done) secondResolvedBeforeFirst = true;
+    });
+    await p1;
+    assert.equal(secondResolvedBeforeFirst, false);
+    assert.equal(pane.webUi.server.listening, false);
+  } finally {
+    await pane.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('N3 handoffPoller retries transient errors, invokes onTerminalFailure, and pane-client guards rapid out-of-order New Chat clicks', async () => {
+  const helpers = loadPaneHelpers();
+  const succeeded = [];
+  const terminalFailures = [];
+  let transientAttempts = 0;
+
+  const poller = helpers.createHandoffReceiptPoller({
+    intervalMs: 10,
+    maxAttempts: 10,
+    setTimer: setTimeout,
+    clearTimer: clearTimeout,
+    fetchReceipt: async () => {
+      transientAttempts += 1;
+      if (transientAttempts <= 2) {
+        throw new Error('transient network error');
+      }
+      return {
+        ok: true,
+        receipt: {
+          requestId: 'req-transient',
+          state: 'succeeded',
+          conversationId: 'conv-recovered',
+        },
+      };
+    },
+    onSucceeded: (convId) => succeeded.push(convId),
+    onTerminalFailure: (receipt) => terminalFailures.push(receipt),
+  });
+
+  poller.start('req-transient');
+  assert.equal(await waitUntil(() => succeeded.length === 1, 600), true);
+  assert.equal(transientAttempts, 3);
+  assert.deepEqual(succeeded, ['conv-recovered']);
+  assert.equal(terminalFailures.length, 0);
+  poller.stop();
+
+  for (const terminalState of ['rejected', 'expired', 'unknown']) {
+    const caught = [];
+    let polls = 0;
+    const termPoller = helpers.createHandoffReceiptPoller({
+      intervalMs: 10,
+      maxAttempts: 5,
+      setTimer: setTimeout,
+      clearTimer: clearTimeout,
+      fetchReceipt: async () => {
+        polls += 1;
+        return {
+          ok: true,
+          receipt: { requestId: `req-${terminalState}`, state: terminalState },
+        };
+      },
+      onSucceeded: () => assert.fail('Should not succeed on terminal failure'),
+      onTerminalFailure: (receipt) => caught.push(receipt),
+    });
+    termPoller.start(`req-${terminalState}`);
+    assert.equal(await waitUntil(() => caught.length === 1, 400), true);
+    await waitMs(30);
+    assert.equal(polls, 1);
+    assert.equal(caught[0].state, terminalState);
+    termPoller.stop();
+  }
+
+  const toggleCalls = [];
+  let resolveReqA = null;
+  let resolveReqB = null;
+  const reqIdA = '11111111-1111-4111-8111-111111111111';
+  const reqIdB = '22222222-2222-4222-8222-222222222222';
+  const reqIdC = '33333333-3333-4333-8333-333333333333';
+
+  const snippetsPayload = [
+    {
+      id: 'sn-a',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      title: 'Snippet A',
+      verbatimText: 'Body A',
+      createdAt: '2026-12-01T14:00:00Z',
+    },
+    {
+      id: 'sn-b',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      title: 'Snippet B',
+      verbatimText: 'Body B',
+      createdAt: '2026-12-01T13:00:00Z',
+    },
+    {
+      id: 'sn-c',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      title: 'Snippet C',
+      verbatimText: 'Body C',
+      createdAt: '2026-12-01T12:00:00Z',
+    },
+  ];
+
+  const env = createPaneClientHarness({
+    language: 'en',
+    sidecar: {
+      ui: {
+        toggleConversation(convId) {
+          toggleCalls.push(convId);
+          return true;
+        },
+      },
+    },
+    fetchImpl: async (url, opts) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, readOnly: false, cdp: { connected: false } }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, snippets: snippetsPayload, counts: { current: 0, all: 3 } }),
+        };
+      }
+      if (url === '/api/new-conversation') {
+        const body = JSON.parse(opts.body);
+        if (body.id === 'sn-a') {
+          return new Promise((resolve) => {
+            resolveReqA = resolve;
+          });
+        }
+        if (body.id === 'sn-b') {
+          return new Promise((resolve) => {
+            resolveReqB = resolve;
+          });
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, requestId: reqIdC }) };
+      }
+      if (url === `/api/handoff/${reqIdA}`) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            receipt: { requestId: reqIdA, state: 'succeeded', conversationId: 'conv-stale-a' },
+          }),
+        };
+      }
+      if (url === `/api/handoff/${reqIdB}`) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            receipt: { requestId: reqIdB, state: 'succeeded', conversationId: 'conv-winner-b' },
+          }),
+        };
+      }
+      if (url === `/api/handoff/${reqIdC}`) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            receipt: { requestId: reqIdC, state: 'rejected', error: 'quota' },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  try {
+    assert.equal(
+      await waitUntil(
+        () => findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-c').length === 1,
+        800
+      ),
+      true
+    );
+
+    const cardA = findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-a')[0];
+    const cardB = findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-b')[0];
+    const cardC = findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-c')[0];
+    const btnA = findElementsByAttr(cardA, 'data-action', 'new-chat')[0];
+    const btnB = findElementsByAttr(cardB, 'data-action', 'new-chat')[0];
+    const btnC = findElementsByAttr(cardC, 'data-action', 'new-chat')[0];
+
+    btnA.click();
+    assert.equal(await waitUntil(() => typeof resolveReqA === 'function', 300), true);
+    btnB.click();
+    assert.equal(await waitUntil(() => typeof resolveReqB === 'function', 300), true);
+
+    resolveReqB({ ok: true, status: 200, json: async () => ({ ok: true, requestId: reqIdB }) });
+    assert.equal(await waitUntil(() => toggleCalls.includes('conv-winner-b'), 1000), true);
+
+    resolveReqA({ ok: true, status: 200, json: async () => ({ ok: true, requestId: reqIdA }) });
+    await waitMs(350);
+    assert.deepEqual(toggleCalls, ['conv-winner-b']);
+
+    btnC.click();
+    assert.equal(
+      await waitUntil(() => env.byId.get('toast').textContent === 'Failed to start conversation', 1000),
+      true
+    );
+  } finally {
+    env.dispose();
+  }
+});
+
+test('N4 hardens workspace matching (CJK, NFD/NFC, ~/ anchor, explicit externalRef, URI parsing, Windows), sessionID platform guard, and artifact comments', async () => {
+  const helpers = loadPaneHelpers();
+
+  const placeContract = {
+    ref: { kind: 'project', slug: 'contract-02' },
+    title: '合同02',
+    aliases: [],
+    archived: false,
+  };
+  const placePaper = {
+    ref: { kind: 'project', slug: 'paper-02' },
+    title: '论文02',
+    aliases: [],
+    archived: false,
+  };
+  assert.equal(
+    helpers.matchWorkspaceToPlace(['file:///Users/dev/%E8%AE%BA%E6%96%8702'], [placeContract]),
+    null
+  );
+  const paperMatch = helpers.matchWorkspaceToPlace(
+    ['file:///Users/dev/%E8%AE%BA%E6%96%8702'],
+    [placeContract, placePaper]
+  );
+  assert.ok(paperMatch);
+  assert.equal(paperMatch.tag, 'project/paper-02');
+  const sepCjkMatch = helpers.matchWorkspaceToPlace(
+    ['file:///Users/dev/%E5%90%88%E5%90%8C%2002'],
+    [{ ref: { kind: 'project', slug: 'c2' }, title: '合同-02', aliases: [], archived: false }]
+  );
+  assert.ok(sepCjkMatch);
+  assert.equal(sepCjkMatch.tag, 'project/c2');
+
+  const nfcCafePlace = {
+    ref: { kind: 'project', slug: 'cafe-app' },
+    title: 'Caf\u00e9',
+    aliases: [],
+    archived: false,
+  };
+  const nfdMatch = helpers.matchWorkspaceToPlace(
+    ['file:///Users/dev/Cafe%CC%81'],
+    [nfcCafePlace]
+  );
+  assert.ok(nfdMatch);
+  assert.equal(nfdMatch.tag, 'project/cafe-app');
+  const nfdExtRefPlace = {
+    ref: { kind: 'project', slug: 'cafe-ext' },
+    title: 'Cafe Ext',
+    externalRef: '/Users/dev/Caf\u00e9',
+    aliases: [],
+    archived: false,
+  };
+  const nfdExtMatch = helpers.matchWorkspaceToPlace(
+    ['file:///Users/dev/Cafe%CC%81'],
+    [nfdExtRefPlace]
+  );
+  assert.ok(nfdExtMatch);
+  assert.equal(nfdExtMatch.tag, 'project/cafe-ext');
+
+  const homeSrcPlace = {
+    ref: { kind: 'project', slug: 'src-home' },
+    title: 'Home Src',
+    externalRef: '~/src',
+    aliases: [],
+    archived: false,
+  };
+  const homeMatch = helpers.matchWorkspaceToPlace(['file:///Users/dev/src'], [homeSrcPlace]);
+  assert.ok(homeMatch);
+  assert.equal(homeMatch.tag, 'project/src-home');
+  assert.equal(
+    helpers.matchWorkspaceToPlace(['file:///Users/dev/other-project/nested/src'], [homeSrcPlace]),
+    null
+  );
+
+  const clientYApp = {
+    ref: { kind: 'project', slug: 'app' },
+    title: 'app',
+    aliases: ['app'],
+    externalRef: 'file:///Users/dev/client-y/app',
+    archived: false,
+  };
+  assert.equal(
+    helpers.matchWorkspaceToPlace(['file:///Users/dev/client-x/app'], [clientYApp]),
+    null
+  );
+
+  const parsedMalformed = helpers.normalizeWorkspacePath(
+    'file:///Users/dev/100%ZZ/My%20App/sub/..?tab=1#section'
+  );
+  assert.ok(parsedMalformed);
+  assert.equal(parsedMalformed.path, '/Users/dev/100%ZZ/My App');
+  assert.equal(parsedMalformed.basename, 'My App');
+
+  const parsedEncodedSlash = helpers.normalizeWorkspacePath('file:///Users/dev/foo%2Fbar');
+  assert.ok(parsedEncodedSlash);
+  assert.equal(parsedEncodedSlash.basename, 'foo/bar');
+
+  const parsedWin = helpers.normalizeWorkspacePath('file:///C:/Users/dev/a/./b/../app?x=1#y');
+  assert.ok(parsedWin);
+  assert.equal(parsedWin.path, 'C:/Users/dev/a/app');
+  assert.equal(parsedWin.basename, 'app');
+  const winPlace = {
+    ref: { kind: 'project', slug: 'win-app' },
+    title: 'Win App',
+    externalRef: 'C:\\Users\\dev\\a\\app',
+    aliases: [],
+    archived: false,
+  };
+  const winMatch = helpers.matchWorkspaceToPlace(
+    ['file:///C:/Users/dev/a/./b/../app?x=1#y'],
+    [winPlace]
+  );
+  assert.ok(winMatch);
+  assert.equal(winMatch.tag, 'project/win-app');
+
+  assert.equal(
+    helpers.extractSessionIdFromSnippet({
+      sourcePlatform: 'dsh',
+      conversationContext: { sessionID: 'dsh-sess-1' },
+    }),
+    ''
+  );
+  assert.equal(
+    helpers.extractSessionIdFromSnippet({
+      sourcePlatform: 'chatgpt',
+      conversationContext: { sessionID: 'gpt-sess-2' },
+    }),
+    ''
+  );
+  assert.equal(
+    helpers.extractSessionIdFromSnippet({
+      sourcePlatform: 'antigravity',
+      conversationContext: { sessionID: 'agy-sess-3' },
+    }),
+    'agy-sess-3'
+  );
+  assert.equal(
+    helpers.extractSessionIdFromSnippet({
+      conversationContext: { sessionID: 'agy-sess-default' },
+    }),
+    'agy-sess-default'
+  );
+
+  const safeHttp = helpers.buildArtifactCommentPayload({
+    id: 'sn-1',
+    sourceURL: 'https://example.com/doc',
+    verbatimText: 'body',
+  });
+  assert.equal(safeHttp.uri, 'https://example.com/doc');
+  assert.equal(safeHttp.comment, 'Coding Rewind quote');
+
+  const blockedJs = helpers.buildArtifactCommentPayload({
+    id: 'sn-js',
+    sourceURL: 'javascript:alert(1)',
+    title: 'Fallback Title',
+    verbatimText: 'body',
+  });
+  assert.equal(blockedJs.uri, 'coding-rewind://snippet/sn-js');
+  assert.equal(blockedJs.comment, 'Fallback Title');
+
+  const blockedCtrl = helpers.buildArtifactCommentPayload({
+    id: 'sn-ctrl',
+    sourceURL: 'https://example.com/a\r\nb',
+    sourceTitle: 'Fallback Source Title',
+    verbatimText: 'body',
+  });
+  assert.equal(blockedCtrl.uri, 'coding-rewind://snippet/sn-ctrl');
+  assert.equal(blockedCtrl.comment, 'Fallback Source Title');
+
+  const execComments = [];
+  const execWin = {
+    parent: {},
+    sidecar: {
+      ui: {
+        addArtifactComment(payload) {
+          execComments.push(payload);
+          return true;
+        },
+      },
+    },
+  };
+  const execRes = await helpers.executePaneAction(execWin, {
+    requestId: 'req-q-1',
+    dispatchId: 'disp-q-1',
+    action: 'insertQuote',
+    text: 'Quoted line',
+  });
+  assert.equal(execRes.ok, true);
+  assert.equal(execRes.dispatchId, 'disp-q-1');
+  assert.equal(execComments.length, 1);
+  assert.equal(execComments[0].comment, 'Coding Rewind quote');
+  assert.equal(execComments[0].uri, 'coding-rewind://quote/req-q-1');
+});
+
+test('N5 validates handoff receipt requestId mismatch, case-insensitive conversation matching, same-site without Origin CSRF rejection, CDP not_found honesty, workspace scope switch, foreground protection, and beforeunload cleanup', async () => {
+  assert.equal(
+    snippetMatchesConversation(
+      { sourceURL: 'conversation://AABBCCDD-1111-4222-8333-444455556666' },
+      'aabbccdd-1111-4222-8333-444455556666'
+    ),
+    true
+  );
+  assert.equal(
+    snippetMatchesConversation(
+      { conversationContext: { sessionID: 'aabbccdd-1111-4222-8333-444455556666' } },
+      'AABBCCDD-1111-4222-8333-444455556666'
+    ),
+    true
+  );
+
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const cliBin = createFakeCliScript(dir, []);
+  const cliBridge = createCliBridge({ dataDir, cliBin });
+  const token = 'n5-security-token';
+  const ui = await startWebUi({ port: 0, token, dataDir, cliBridge, host: null });
+
+  try {
+    const reqId = '12121212-3434-4567-8901-abcdefabcdef';
+    const otherId = '99999999-3434-4567-8901-abcdefabcdef';
+    const handoffDir = join(dataDir, 'handoff');
+    const receiptsDir = join(handoffDir, 'receipts');
+    fs.mkdirSync(handoffDir, { mode: 0o700 });
+    fs.mkdirSync(receiptsDir, { mode: 0o700 });
+    writePrivateJsonAtomic(join(receiptsDir, `${reqId.toUpperCase()}.json`), {
+      requestId: otherId,
+      state: 'succeeded',
+      conversationId: 'conv-wrong',
+      updatedAt: 817000000,
+    });
+
+    const mismatchRes = await fetch(`${ui.url}/api/handoff/${reqId}`, {
+      headers: { 'X-Sidecar-Token': token },
+    });
+    assert.equal(mismatchRes.status, 502);
+    const mismatchJson = await mismatchRes.json();
+    assert.equal(mismatchJson.ok, false);
+    assert.equal(mismatchJson.receipt, undefined);
+
+    const sameSiteNoOriginRes = await fetch(`${ui.url}/api/settings`, {
+      method: 'POST',
+      headers: {
+        'X-Sidecar-Token': token,
+        'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-site',
+      },
+      body: JSON.stringify({ canvasButtonsEnabled: false }),
+    });
+    assert.equal(sameSiteNoOriginRes.status, 403);
+    assert.equal((await sameSiteNoOriginRes.json()).ok, false);
+  } finally {
+    await ui.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const toggleCalls = [];
+  let workspaceListener = null;
+  let workspaceUnsubscribed = false;
+  let mockEs = null;
+  let resolveSlowForeground = null;
+  let slowForegroundStarted = false;
+
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      this.closed = false;
+      mockEs = this;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, data) {
+      const list = this.listeners.get(type) || [];
+      for (const fn of list) fn({ data: JSON.stringify(data) });
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const snippetCdp = {
+    id: 'sn-cdp-not-found',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    sourceURL: 'conversation://conv-active-1',
+    title: 'CDP Not Found Card',
+    verbatimText: 'Body for not_found test',
+    createdAt: '2026-12-01T12:00:00Z',
+  };
+  const placesPayload = [
+    {
+      ref: { kind: 'project', slug: 'coding-rewind' },
+      title: 'Coding Rewind',
+      externalRef: '/Users/dev/coding-rewind',
+      archived: false,
+    },
+  ];
+
+  const env = createPaneClientHarness({
+    language: 'en',
+    EventSourceCtor: MockEventSource,
+    sidecar: {
+      getWorkspaceUris: async () => ['file:///Users/dev/coding-rewind'],
+      onWorkspaceChange(fn) {
+        workspaceListener = fn;
+        return () => {
+          workspaceUnsubscribed = true;
+          if (workspaceListener === fn) workspaceListener = null;
+        };
+      },
+      ui: {
+        toggleConversation(convId) {
+          toggleCalls.push(convId);
+          return true;
+        },
+      },
+    },
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: true },
+            activeConversationId: 'conv-active-1',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: placesPayload }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        const parsed = new URL(url, 'http://127.0.0.1');
+        if (parsed.searchParams.get('q') === 'slow-fg') {
+          slowForegroundStarted = true;
+          return new Promise((resolve) => {
+            resolveSlowForeground = resolve;
+          });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            snippets: [snippetCdp],
+            counts: { current: 1, all: 2 },
+          }),
+        };
+      }
+      if (url === '/api/jump') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: false,
+            jumped: false,
+            state: 'failed',
+            reason: 'not_found',
+            error: 'Message not found',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  try {
+    assert.equal(
+      await waitUntil(
+        () =>
+          findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-cdp-not-found').length === 1 &&
+          env.byId.get('workspacePlaceBtn').classList.contains('hidden') === false,
+        800
+      ),
+      true
+    );
+
+    assert.equal(env.byId.get('tabCurrent').classList.contains('active'), true);
+
+    const card = findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-cdp-not-found')[0];
+    const jumpBtn = findElementsByAttr(card, 'data-action', 'jump')[0];
+    assert.ok(jumpBtn);
+    jumpBtn.click();
+    assert.equal(
+      await waitUntil(
+        () => env.byId.get('toast').textContent === 'Window unavailable or message not found',
+        400
+      ),
+      true
+    );
+    assert.equal(toggleCalls.length, 0);
+
+    env.fetchCalls.length = 0;
+    env.byId.get('workspacePlaceBtn').click();
+    assert.equal(
+      await waitUntil(() => env.fetchCalls.some((c) => c.url.startsWith('/api/snippets')), 400),
+      true
+    );
+    assert.equal(env.byId.get('tabAll').classList.contains('active'), true);
+    assert.equal(env.byId.get('tabCurrent').classList.contains('active'), false);
+    const wsSnippetCall = env.fetchCalls.find((c) => c.url.startsWith('/api/snippets'));
+    const wsParams = new URL(wsSnippetCall.url, 'http://127.0.0.1').searchParams;
+    assert.equal(wsParams.get('scope'), 'all');
+    assert.equal(wsParams.get('place'), 'project/coding-rewind');
+
+    env.fetchCalls.length = 0;
+    const searchInput = env.byId.get('searchInput');
+    searchInput.value = 'slow-fg';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    assert.equal(await waitUntil(() => slowForegroundStarted, 600), true);
+
+    const healthBeforeBg = env.fetchCalls.filter((c) => c.url === '/api/health').length;
+    for (const entry of env.intervalCallbacks) {
+      if (!entry.cleared) entry.fn();
+    }
+    await waitMs(40);
+    assert.equal(env.fetchCalls.filter((c) => c.url === '/api/health').length, healthBeforeBg);
+
+    resolveSlowForeground({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        snippets: [
+          {
+            id: 'sn-slow-fg-result',
+            status: 'ready',
+            sourcePlatform: 'antigravity',
+            title: 'Slow Foreground Result',
+            verbatimText: 'Foreground survived background poll',
+            createdAt: '2026-12-01T15:00:00Z',
+          },
+        ],
+        counts: { current: 0, all: 1 },
+      }),
+    });
+    assert.equal(
+      await waitUntil(
+        () => findElementsByAttr(env.byId.get('snippetList'), 'data-snippet-id', 'sn-slow-fg-result').length === 1,
+        400
+      ),
+      true
+    );
+
+    mockEs.emit('snippets.changed', {});
+    searchInput.value = 'pending-debounce';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    assert.ok(env.activeTimeouts.size > 0);
+    assert.equal(env.intervalCallbacks.some((i) => !i.cleared), true);
+
+    env.dispatchWindowEvent('beforeunload');
+    assert.equal(env.intervalCallbacks.every((i) => i.cleared), true);
+    assert.equal(env.activeTimeouts.size, 0);
+    assert.equal(workspaceUnsubscribed, true);
+    assert.equal(mockEs.closed, true);
+  } finally {
+    env.dispose();
   }
 });

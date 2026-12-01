@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 @testable import CodingRewindCore
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import os
 import Testing
@@ -131,12 +136,24 @@ struct AntigravityContextAlignmentTests {
         let fromLowerURL = try #require(AntigravityConversationID(sourceURL: expectedBacklink))
         #expect(fromLowerURL == fromUpperRaw)
 
+        let fromTrailingSlashLower = try #require(AntigravityConversationID(sourceURL: "\(expectedBacklink)/"))
+        #expect(fromTrailingSlashLower == fromUpperRaw)
+        #expect(fromTrailingSlashLower.backlink == expectedBacklink)
+
+        let fromTrailingSlashUpper = try #require(AntigravityConversationID(sourceURL: "CONVERSATION://\(upperUUID)/"))
+        #expect(fromTrailingSlashUpper == fromUpperRaw)
+
         for invalidSourceURL in [
             "https://example.com/c/\(lowerUUID)",
             "https://127.0.0.1:49807/c/\(lowerUUID)",
             "dsh-session://\(lowerUUID)",
             "conversation://not-a-uuid",
+            "conversation://\(lowerUUID)/extra",
+            "conversation://\(lowerUUID)/extra/",
+            "conversation://\(lowerUUID)//",
+            "conversation:///\(lowerUUID)",
             "conversation://",
+            "conversation:///",
             ""
         ] {
             #expect(AntigravityConversationID(sourceURL: invalidSourceURL) == nil)
@@ -429,5 +446,312 @@ struct AntigravityContextAlignmentTests {
         #expect(offlineComment.hasPrefix(MemosWireFormat.contextCommentMarker))
         #expect(offlineComment.contains("Session Opening"))
         #expect(offlineComment.contains("Second question"))
+    }
+
+    @Test("AntigravityCaptureContext rejects symlinked transcript, symlinked parent dir, hardlinked file, and FIFO")
+    func rejectUnsafeTranscriptFilesAndSymlinks() async throws {
+        let root = try makeTempDir("unsafe-transcript")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let externalDir = root.appendingPathComponent("external", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        let externalFile = externalDir.appendingPathComponent("secret.jsonl")
+        let validLines = [
+            #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Secret prompt"}"#,
+            #"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Secret reply text."}"#
+        ].joined(separator: "\n") + "\n"
+        try AtomicFile.writeUTF8(validLines, to: externalFile)
+
+        let resolver = AntigravityCaptureContext(homeDirectory: root)
+
+        let symlinkUUID = "11111111-2222-3333-4444-555555555555"
+        let symlinkConvID = try #require(AntigravityConversationID(conversationID: symlinkUUID))
+        let symlinkLogsDir = root.appendingPathComponent(
+            ".gemini/antigravity/brain/\(symlinkUUID)/.system_generated/logs",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: symlinkLogsDir, withIntermediateDirectories: true)
+        let symlinkTranscript = symlinkLogsDir.appendingPathComponent("transcript.jsonl")
+        try FileManager.default.createSymbolicLink(at: symlinkTranscript, withDestinationURL: externalFile)
+        #expect(
+            await resolver.resolve(
+                conversationID: symlinkConvID,
+                selectedText: "Secret reply text.",
+                sessionTitle: "Symlink File"
+            ) == nil
+        )
+
+        let symlinkDirUUID = "22222222-2222-3333-4444-555555555555"
+        let symlinkDirConvID = try #require(AntigravityConversationID(conversationID: symlinkDirUUID))
+        let externalLogs = externalDir.appendingPathComponent("ext-logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalLogs, withIntermediateDirectories: true)
+        try AtomicFile.writeUTF8(validLines, to: externalLogs.appendingPathComponent("transcript.jsonl"))
+        let sysGenDir = root.appendingPathComponent(
+            ".gemini/antigravity/brain/\(symlinkDirUUID)/.system_generated",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: sysGenDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: sysGenDir.appendingPathComponent("logs"),
+            withDestinationURL: externalLogs
+        )
+        #expect(
+            await resolver.resolve(
+                conversationID: symlinkDirConvID,
+                selectedText: "Secret reply text.",
+                sessionTitle: "Symlink Dir"
+            ) == nil
+        )
+
+        let hardlinkUUID = "33333333-2222-3333-4444-555555555555"
+        let hardlinkConvID = try #require(AntigravityConversationID(conversationID: hardlinkUUID))
+        let hardlinkLogsDir = root.appendingPathComponent(
+            ".gemini/antigravity/brain/\(hardlinkUUID)/.system_generated/logs",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: hardlinkLogsDir, withIntermediateDirectories: true)
+        let hardlinkTranscript = hardlinkLogsDir.appendingPathComponent("transcript.jsonl")
+        try FileManager.default.linkItem(at: externalFile, to: hardlinkTranscript)
+        #expect(
+            await resolver.resolve(
+                conversationID: hardlinkConvID,
+                selectedText: "Secret reply text.",
+                sessionTitle: "Hardlink"
+            ) == nil
+        )
+
+        let fifoUUID = "44444444-2222-3333-4444-555555555555"
+        let fifoConvID = try #require(AntigravityConversationID(conversationID: fifoUUID))
+        let fifoLogsDir = root.appendingPathComponent(
+            ".gemini/antigravity/brain/\(fifoUUID)/.system_generated/logs",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: fifoLogsDir, withIntermediateDirectories: true)
+        let fifoPath = fifoLogsDir.appendingPathComponent("transcript.jsonl").path
+        #expect(mkfifo(fifoPath, 0o600) == 0)
+        #expect(
+            await resolver.resolve(
+                conversationID: fifoConvID,
+                selectedText: "Secret reply text.",
+                sessionTitle: "FIFO"
+            ) == nil
+        )
+    }
+
+    @Test("AntigravityCaptureContext resolves shared step_index, rendered Markdown, multi-paragraph, and host-truncated replies")
+    func resolveMultiCandidateMarkdownMultiParagraphAndTruncated() async throws {
+        let root = try makeTempDir("resolve-s2")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resolver = AntigravityCaptureContext(homeDirectory: root)
+
+        let sharedUserAssistantUUID = "55555555-6666-7777-8888-999999999991"
+        let sharedUserAssistantID = try #require(AntigravityConversationID(conversationID: sharedUserAssistantUUID))
+        let sharedUserAssistantTranscript = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(sharedUserAssistantUUID)/.system_generated/logs/transcript.jsonl")
+        try AtomicFile.writeUTF8(
+            [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":1,"content":"Earlier prompt"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":2,"content":"Shared reply text."}"#,
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":4,"content":"Step four user prompt"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":4,"content":"Shared reply text."}"#
+            ].joined(separator: "\n") + "\n",
+            to: sharedUserAssistantTranscript
+        )
+        let resolvedUserAssistant = try #require(
+            await resolver.resolve(
+                conversationID: sharedUserAssistantID,
+                selectedText: "Shared reply text.",
+                sessionTitle: "Shared User+Assistant",
+                preferredStepIndex: 4,
+                preferredRole: nil
+            )
+        )
+        #expect(resolvedUserAssistant.prompt == "Step four user prompt")
+        #expect(resolvedUserAssistant.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+
+        let sharedAssistantsUUID = "55555555-6666-7777-8888-999999999992"
+        let sharedAssistantsID = try #require(AntigravityConversationID(conversationID: sharedAssistantsUUID))
+        let sharedAssistantsTranscript = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(sharedAssistantsUUID)/.system_generated/logs/transcript.jsonl")
+        try AtomicFile.writeUTF8(
+            [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":3,"content":"Retry question"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":4,"content":"Preliminary note before tool call."}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":4,"content":"Final answer on step four."}"#
+            ].joined(separator: "\n") + "\n",
+            to: sharedAssistantsTranscript
+        )
+        let resolvedSecondAssistant = try #require(
+            await resolver.resolve(
+                conversationID: sharedAssistantsID,
+                selectedText: "Final answer on step four.",
+                sessionTitle: "Two Assistants Same Step",
+                preferredStepIndex: 4,
+                preferredRole: .assistant
+            )
+        )
+        #expect(resolvedSecondAssistant.prompt == "Retry question")
+        #expect(resolvedSecondAssistant.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 0, role: .assistant))
+        #expect(resolvedSecondAssistant.recentTurns.last?.text == "Final answer on step four.")
+
+        let markdownUUID = "55555555-6666-7777-8888-999999999993"
+        let markdownID = try #require(AntigravityConversationID(conversationID: markdownUUID))
+        let markdownTranscript = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(markdownUUID)/.system_generated/logs/transcript.jsonl")
+        try AtomicFile.writeUTF8(
+            [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"First retry question"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Use **exponential backoff** with `jitter`."}"#,
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":3,"content":"Second retry question"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":4,"content":"Use **exponential backoff** with `jitter`."}"#
+            ].joined(separator: "\n") + "\n",
+            to: markdownTranscript
+        )
+        let resolvedMarkdown = try #require(
+            await resolver.resolve(
+                conversationID: markdownID,
+                selectedText: "Use exponential backoff with jitter.",
+                sessionTitle: "Duplicate Markdown",
+                preferredStepIndex: 4,
+                preferredRole: .assistant
+            )
+        )
+        #expect(resolvedMarkdown.prompt == "Second retry question")
+        #expect(resolvedMarkdown.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+
+        let multiParaUUID = "55555555-6666-7777-8888-999999999994"
+        let multiParaID = try #require(AntigravityConversationID(conversationID: multiParaUUID))
+        let multiParaTranscript = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(multiParaUUID)/.system_generated/logs/transcript.jsonl")
+        try AtomicFile.writeUTF8(
+            [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Explain layout"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":2,"content":"Paragraph one.\n\nParagraph two."}"#,
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":3,"content":"Explain again"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":5,"content":"**Paragraph one.**\n\nParagraph two."}"#
+            ].joined(separator: "\n") + "\n",
+            to: multiParaTranscript
+        )
+        let resolvedMultiPara = try #require(
+            await resolver.resolve(
+                conversationID: multiParaID,
+                selectedText: "Paragraph one.\nParagraph two.",
+                sessionTitle: "Multi Paragraph",
+                preferredStepIndex: 2,
+                preferredRole: .assistant
+            )
+        )
+        #expect(resolvedMultiPara.prompt == "Explain layout")
+        #expect(resolvedMultiPara.messageAnchor == MessageAnchor(stepIndex: 2, turnIndex: 0, role: .assistant))
+
+        let resolvedMarkdownMultiPara = try #require(
+            await resolver.resolve(
+                conversationID: multiParaID,
+                selectedText: "Paragraph one.\nParagraph two.",
+                sessionTitle: "Markdown Multi Paragraph",
+                preferredStepIndex: 5,
+                preferredRole: .assistant
+            )
+        )
+        #expect(resolvedMarkdownMultiPara.prompt == "Explain again")
+        #expect(resolvedMarkdownMultiPara.messageAnchor == MessageAnchor(stepIndex: 5, turnIndex: 1, role: .assistant))
+
+        let truncatedUUID = "55555555-6666-7777-8888-999999999995"
+        let truncatedID = try #require(AntigravityConversationID(conversationID: truncatedUUID))
+        let truncatedTranscript = root
+            .appendingPathComponent(".gemini/antigravity/brain/\(truncatedUUID)/.system_generated/logs/transcript.jsonl")
+        try AtomicFile.writeUTF8(
+            [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Give full checklist"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":6,"truncated_fields":["content"],"content":"First step is to enable **exponential backoff** and bound retries..."}"#
+            ].joined(separator: "\n") + "\n",
+            to: truncatedTranscript
+        )
+        let fullDOMReply = "First step is to enable exponential backoff and bound retries across every caller.\nSecond step is to add jitter and circuit breaking."
+        let resolvedTruncated = try #require(
+            await resolver.resolve(
+                conversationID: truncatedID,
+                selectedText: fullDOMReply,
+                sessionTitle: "Truncated Reply",
+                preferredStepIndex: 6,
+                preferredRole: .assistant
+            )
+        )
+        #expect(resolvedTruncated.prompt == "Give full checklist")
+        #expect(resolvedTruncated.messageAnchor == MessageAnchor(stepIndex: 6, turnIndex: 0, role: .assistant))
+
+        let unrelatedOnTruncated = await resolver.resolve(
+            conversationID: truncatedID,
+            selectedText: "Completely unrelated DOM paragraph that never appeared in the truncated message.",
+            sessionTitle: "Truncated Reply",
+            preferredStepIndex: 6,
+            preferredRole: .assistant
+        )
+        #expect(unrelatedOnTruncated == nil)
+    }
+
+    @Test("SnippetRepository.createSnippet merges partial explicit anchor with context and resolves mismatched fallback step")
+    func repositoryCreateSnippetMergesMessageAnchorConsistently() async throws {
+        let dir = try makeTempDir("repo-anchor-merge")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = Date(timeIntervalSince1970: 1_763_400_200)
+        let uuid = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+        let context = CaptureContext(
+            sessionTitle: "Anchor Merge Chat",
+            sessionID: uuid,
+            lead: .sessionOpening("Opening"),
+            prompt: "Follow-up",
+            recentTurns: [
+                ConversationTurn(role: "User", text: "Follow-up"),
+                ConversationTurn(role: "Assistant", text: "Unique answer")
+            ],
+            messageAnchor: MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant)
+        )
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let repo = SnippetRepository(
+            paths: paths,
+            environment: [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            client: makeClient()
+        )
+
+        let partialExplicit = try await repo.createSnippet(
+            SnippetCreateInput(
+                text: "Unique answer",
+                sourcePlatform: "antigravity",
+                sourceTitle: "Anchor Merge Chat",
+                sourceURL: "conversation://\(uuid)",
+                messageAnchor: MessageAnchor(role: .assistant),
+                conversationContext: context
+            ),
+            now: now
+        )
+        #expect(partialExplicit.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+
+        let mismatchedExplicit = try await repo.createSnippet(
+            SnippetCreateInput(
+                text: "Unique answer",
+                sourcePlatform: "antigravity",
+                sourceTitle: "Anchor Merge Chat",
+                sourceURL: "conversation://\(uuid)",
+                messageAnchor: MessageAnchor(stepIndex: 999, turnIndex: 7, role: .user),
+                conversationContext: context
+            ),
+            now: now.addingTimeInterval(5)
+        )
+        #expect(mismatchedExplicit.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+
+        let entries = OfflineOutbox(fileURL: paths.outboxFileURL).loadEntries()
+        #expect(entries.count == 2)
+        for entry in entries {
+            #expect(entry.memoContent.contains("<!-- rewind-anchor:step=4;turn=1;role=assistant -->"))
+        }
     }
 }

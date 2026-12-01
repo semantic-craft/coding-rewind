@@ -65,11 +65,16 @@ function isAuthorized(req, url, token, allowUnauthenticated) {
 
 function isSameOriginWriteAllowed(req, actualPort) {
   const secFetchSite = req.headers['sec-fetch-site'];
-  if (typeof secFetchSite === 'string' && secFetchSite.trim().toLowerCase() === 'cross-site') {
+  const normFetchSite = typeof secFetchSite === 'string' ? secFetchSite.trim().toLowerCase() : '';
+  if (normFetchSite === 'cross-site') {
     return false;
   }
   const origin = req.headers.origin;
-  if (typeof origin === 'string' && origin.trim()) {
+  const hasOrigin = typeof origin === 'string' && origin.trim().length > 0;
+  if (normFetchSite === 'same-site' && !hasOrigin) {
+    return false;
+  }
+  if (hasOrigin) {
     const normalized = origin.trim().toLowerCase();
     const allowed = new Set([
       `http://127.0.0.1:${actualPort}`,
@@ -179,6 +184,12 @@ function readHandoffReceiptFile(baseDataDir, rawRequestId) {
     }
     if (!readRes.value || typeof readRes.value !== 'object' || Array.isArray(readRes.value)) {
       throw makeHttpError(502, 'Invalid handoff receipt payload');
+    }
+    if (
+      typeof readRes.value.requestId !== 'string' ||
+      readRes.value.requestId.trim().toUpperCase() !== upper
+    ) {
+      throw makeHttpError(502, 'Handoff receipt requestId mismatch');
     }
     return { ok: true, receipt: readRes.value };
   }
@@ -331,13 +342,15 @@ function escapeHtmlAttr(str) {
 
 export function snippetMatchesConversation(snippet, conversationId) {
   if (!snippet || !conversationId) return false;
+  const convLower = String(conversationId).trim().toLowerCase();
+  if (!convLower) return false;
   const fromUrl = parseAntigravitySessionId(snippet.sourceURL);
-  if (fromUrl && fromUrl === conversationId) return true;
+  if (fromUrl && fromUrl.toLowerCase() === convLower) return true;
   const fromContext =
     typeof snippet.conversationContext?.sessionID === 'string'
       ? snippet.conversationContext.sessionID.trim()
       : '';
-  return Boolean(fromContext && fromContext === conversationId);
+  return Boolean(fromContext && fromContext.toLowerCase() === convLower);
 }
 
 export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}) {
@@ -478,6 +491,8 @@ export async function startWebUi({
   const effectiveManualCommand = manualCommand || manualLaunchCommand();
   const preloadPath = findPreloadJs(env);
   let actualPort = effectivePort;
+  let nextSseClientId = 0;
+  let acceptingActions = true;
   const sseClients = new Set();
   const pendingPaneActions = new Map();
 
@@ -489,25 +504,42 @@ export async function startWebUi({
     }
   };
 
-  const hasCapableSseClient = (capability) => {
+  const getCapableSseClients = (capability) => {
     pruneDeadSseClients();
-    for (const client of sseClients) {
-      if (client.capabilities && client.capabilities[capability] === true) {
-        return true;
-      }
-    }
-    return false;
+    return Array.from(sseClients)
+      .reverse()
+      .filter((client) => Boolean(client.capabilities && client.capabilities[capability] === true));
   };
 
-  const settleOrphanedPendingActions = () => {
-    for (const entry of Array.from(pendingPaneActions.values())) {
-      if (!hasCapableSseClient(entry.requiredCap)) {
-        entry.finish({
-          ok: false,
-          unavailable: true,
-          error: 'No connected Antigravity window or sidecar UI',
-        });
+  const sendEventToClient = (client, eventName, payload = {}) => {
+    const name = String(eventName || '').replace(/[\r\n]/g, '').trim();
+    if (!name || !client || !client.res || client.res.writableEnded || client.res.destroyed) {
+      sseClients.delete(client);
+      return false;
+    }
+    let serialized = '{}';
+    try {
+      serialized = JSON.stringify(payload ?? {});
+    } catch {
+      serialized = '{}';
+    }
+    const frame = `event: ${name}\ndata: ${serialized}\n\n`;
+    try {
+      client.res.write(frame);
+      return true;
+    } catch {
+      sseClients.delete(client);
+      try {
+        client.res.destroy();
+      } catch {
       }
+      return false;
+    }
+  };
+
+  const handleSseClientDisconnect = (clientId) => {
+    for (const entry of Array.from(pendingPaneActions.values())) {
+      entry.onClientDisconnect(clientId);
     }
   };
 
@@ -544,7 +576,10 @@ export async function startWebUi({
     return delivered;
   };
 
-  const cancelPendingActions = (reason = 'Web UI server closed') => {
+  const cancelPendingActions = (reason = 'Web UI server closed', { stopAccepting = true } = {}) => {
+    if (stopAccepting) {
+      acceptingActions = false;
+    }
     for (const entry of Array.from(pendingPaneActions.values())) {
       entry.finish({
         ok: false,
@@ -555,6 +590,13 @@ export async function startWebUi({
   };
 
   const dispatchPaneAction = (actionReq, { timeoutMs = DEFAULT_PANE_ACTION_TIMEOUT_MS } = {}) => {
+    if (!acceptingActions) {
+      return Promise.resolve({
+        ok: false,
+        unavailable: true,
+        error: 'Pane shutting down',
+      });
+    }
     if (!actionReq || typeof actionReq !== 'object' || Array.isArray(actionReq)) {
       return Promise.resolve({ ok: false, error: 'Invalid pane action request' });
     }
@@ -602,7 +644,7 @@ export async function startWebUi({
       return Promise.resolve({ ok: false, error: `Unsupported pane action: ${action}` });
     }
 
-    if (!hasCapableSseClient(requiredCap)) {
+    if (getCapableSseClients(requiredCap).length === 0) {
       return Promise.resolve({
         ok: false,
         unavailable: true,
@@ -626,13 +668,65 @@ export async function startWebUi({
 
     return new Promise((resolvePromise) => {
       let settled = false;
+      const triedClientIds = new Set();
+      let activeClientId = null;
+      let activeDispatchId = null;
+      let lastFailure = null;
+      let entry = null;
+
       const finish = (outcome) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        pendingPaneActions.delete(requestId);
+        if (pendingPaneActions.get(requestId) === entry) {
+          pendingPaneActions.delete(requestId);
+        }
         resolvePromise(outcome);
       };
+
+      const tryNextClient = () => {
+        if (settled) return;
+        if (!acceptingActions) {
+          finish({
+            ok: false,
+            unavailable: true,
+            error: 'Pane shutting down',
+          });
+          return;
+        }
+        const candidates = getCapableSseClients(requiredCap).filter(
+          (client) => !triedClientIds.has(client.id)
+        );
+        for (const candidate of candidates) {
+          triedClientIds.add(candidate.id);
+          const dispatchId = crypto.randomUUID();
+          const delivered = sendEventToClient(candidate, 'pane.action', {
+            ...payload,
+            dispatchId,
+          });
+          if (delivered) {
+            activeClientId = candidate.id;
+            activeDispatchId = dispatchId;
+            return;
+          }
+        }
+        activeClientId = null;
+        activeDispatchId = null;
+        if (lastFailure) {
+          finish({
+            ok: false,
+            ...(lastFailure.unavailable ? { unavailable: true } : {}),
+            error: lastFailure.error,
+          });
+        } else {
+          finish({
+            ok: false,
+            unavailable: true,
+            error: 'No connected Antigravity window or sidecar UI',
+          });
+        }
+      };
+
       const timer = setTimeout(() => {
         finish({
           ok: false,
@@ -643,20 +737,42 @@ export async function startWebUi({
       if (typeof timer.unref === 'function') {
         timer.unref();
       }
-      pendingPaneActions.set(requestId, { finish, requiredCap });
 
-      const delivered = broadcast(
-        'pane.action',
-        payload,
-        (client) => Boolean(client.capabilities && client.capabilities[requiredCap] === true)
-      );
-      if (delivered === 0) {
-        finish({
-          ok: false,
-          unavailable: true,
-          error: 'No connected Antigravity window or sidecar UI',
-        });
-      }
+      entry = {
+        finish,
+        requiredCap,
+        handleResult: ({ dispatchId, ok, strategy, error, unavailable }) => {
+          if (settled) return false;
+          if (dispatchId && dispatchId !== activeDispatchId) {
+            return false;
+          }
+          if (ok) {
+            finish({
+              ok: true,
+              ...(strategy ? { strategy } : {}),
+            });
+            return true;
+          }
+          lastFailure = {
+            error: error || 'Sidecar UI action failed',
+            unavailable: unavailable === true,
+          };
+          activeClientId = null;
+          activeDispatchId = null;
+          tryNextClient();
+          return true;
+        },
+        onClientDisconnect: (clientId) => {
+          if (settled) return;
+          if (activeClientId === clientId) {
+            activeClientId = null;
+            activeDispatchId = null;
+            tryNextClient();
+          }
+        },
+      };
+      pendingPaneActions.set(requestId, entry);
+      tryNextClient();
     });
   };
 
@@ -848,6 +964,7 @@ export async function startWebUi({
             res.flushHeaders();
           }
           const client = {
+            id: `sse-${++nextSseClientId}`,
             res,
             capabilities: {
               toggleConversation: isTruthyParam(url.searchParams.get('toggleConversation')),
@@ -857,7 +974,7 @@ export async function startWebUi({
           sseClients.add(client);
           const removeClient = () => {
             if (sseClients.delete(client)) {
-              settleOrphanedPendingActions();
+              handleSseClientDisconnect(client.id);
             }
           };
           req.on('close', removeClient);
@@ -1280,6 +1397,10 @@ export async function startWebUi({
             sendJson(res, 200, { ok: true, matched: false });
             return;
           }
+          const dispatchId =
+            typeof body.dispatchId === 'string' && body.dispatchId.trim()
+              ? body.dispatchId.trim()
+              : '';
           const ok = body.ok === true;
           const strategy =
             typeof body.strategy === 'string' && body.strategy.trim()
@@ -1289,13 +1410,14 @@ export async function startWebUi({
             typeof body.error === 'string' && body.error.trim()
               ? body.error.trim()
               : (ok ? undefined : 'Sidecar UI action failed');
-          entry.finish({
+          const matched = entry.handleResult({
+            dispatchId,
             ok,
-            ...(strategy ? { strategy } : {}),
-            ...(error ? { error } : {}),
-            ...(body.unavailable === true ? { unavailable: true } : {}),
+            strategy,
+            error,
+            unavailable: body.unavailable === true,
           });
-          sendJson(res, 200, { ok: true, matched: true });
+          sendJson(res, 200, { ok: true, matched });
           return;
         }
 

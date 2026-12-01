@@ -78,6 +78,7 @@ struct CLIAntigravityContextTests {
         #expect(record.sourceURL == "conversation://\(uuid)")
         #expect(record.verbatimText == verbatim)
         #expect(record.messageAnchor?.stepIndex == 4)
+        #expect(record.messageAnchor?.turnIndex == 1)
         #expect(record.messageAnchor?.role == .assistant)
 
         let paths = try StoragePaths(dataDirectoryURL: dataDir)
@@ -86,7 +87,7 @@ struct CLIAntigravityContextTests {
         #expect(tokens.contains("#source/antigravity"))
         #expect(tokens.contains("#rewind/pending"))
         #expect(tokens.contains("#rewind/has-ctx"))
-        #expect(entry.memoContent.contains("<!-- rewind-anchor:step=4;role=assistant -->"))
+        #expect(entry.memoContent.contains("<!-- rewind-anchor:step=4;turn=1;role=assistant -->"))
         #expect(entry.memoContent.hasSuffix("\n\n\(verbatim)"))
 
         let comment = try #require(entry.commentContent)
@@ -203,7 +204,7 @@ struct CLIAntigravityContextTests {
         #expect(tokens.contains("#source/antigravity"))
         #expect(tokens.contains("#rewind/pending"))
         #expect(tokens.contains("#rewind/has-ctx"))
-        #expect(memoContent.contains("<!-- rewind-anchor:step=4;role=assistant -->"))
+        #expect(memoContent.contains("<!-- rewind-anchor:step=4;turn=1;role=assistant -->"))
         #expect(memoContent.hasSuffix("\n\n\(verbatim)"))
 
         #expect(state.commentID == "\(record.id)-ctx")
@@ -270,5 +271,217 @@ struct CLIAntigravityContextTests {
         #expect(!tokens.contains("#rewind/has-ctx"))
         #expect(entry.memoContent.contains("<!-- rewind-anchor:step=4;role=assistant -->"))
         #expect(entry.commentContent == nil)
+    }
+
+    @Test("CLIRunner create merges partial --role anchor and corrects bogus --step-index fallback to match attached context")
+    func cliCreateMergesPartialAndFallbackAnchors() async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fakeHome = dir.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+
+        let uuid = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+        let verbatim = "Unique backoff reply on step four."
+        try writeTranscript(
+            fakeHome: fakeHome,
+            uuid: uuid,
+            lines: [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Opening question"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Initial reply."}"#,
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":3,"content":"Second question"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":4,"content":"Unique backoff reply on step four."}"#
+            ]
+        )
+
+        let partialDataDir = dir.appendingPathComponent("data-partial", isDirectory: true)
+        try FileManager.default.createDirectory(at: partialDataDir, withIntermediateDirectories: true)
+        let partialStdout = OutputCollector()
+        let partialStderr = OutputCollector()
+        let partialCode = await CLIRunner.run(
+            arguments: [
+                "coding-rewind", "create",
+                "--text", verbatim,
+                "--source", "antigravity",
+                "--source-title", "Partial Anchor Chat",
+                "--source-url", "conversation://\(uuid)",
+                "--role", "assistant",
+                "--data-dir", partialDataDir.path,
+                "--json"
+            ],
+            environment: [
+                "HOME": fakeHome.path,
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: { partialStdout.append($0) },
+            writeStderr: { partialStderr.append($0) }
+        )
+        #expect(partialCode == 0, "\(partialStderr.value())")
+        #expect(partialStderr.value().isEmpty)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let partialRecord = try decoder.decode(SnippetRecord.self, from: Data(partialStdout.value().utf8))
+        #expect(partialRecord.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+        let partialEntry = try #require(
+            OfflineOutbox(fileURL: try StoragePaths(dataDirectoryURL: partialDataDir).outboxFileURL).loadEntries().first
+        )
+        #expect(partialEntry.memoContent.contains("<!-- rewind-anchor:step=4;turn=1;role=assistant -->"))
+        #expect(partialEntry.commentContent?.contains("Step Index: 4") == true)
+
+        let fallbackDataDir = dir.appendingPathComponent("data-fallback", isDirectory: true)
+        try FileManager.default.createDirectory(at: fallbackDataDir, withIntermediateDirectories: true)
+        let fallbackStdout = OutputCollector()
+        let fallbackStderr = OutputCollector()
+        let fallbackCode = await CLIRunner.run(
+            arguments: [
+                "coding-rewind", "create",
+                "--text", verbatim,
+                "--source", "antigravity",
+                "--source-title", "Fallback Anchor Chat",
+                "--source-url", "conversation://\(uuid)",
+                "--step-index", "999",
+                "--role", "assistant",
+                "--data-dir", fallbackDataDir.path,
+                "--json"
+            ],
+            environment: [
+                "HOME": fakeHome.path,
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: { fallbackStdout.append($0) },
+            writeStderr: { fallbackStderr.append($0) }
+        )
+        #expect(fallbackCode == 0, "\(fallbackStderr.value())")
+        #expect(fallbackStderr.value().isEmpty)
+
+        let fallbackRecord = try decoder.decode(SnippetRecord.self, from: Data(fallbackStdout.value().utf8))
+        #expect(fallbackRecord.messageAnchor == MessageAnchor(stepIndex: 4, turnIndex: 1, role: .assistant))
+        let fallbackEntry = try #require(
+            OfflineOutbox(fileURL: try StoragePaths(dataDirectoryURL: fallbackDataDir).outboxFileURL).loadEntries().first
+        )
+        #expect(fallbackEntry.memoContent.contains("<!-- rewind-anchor:step=4;turn=1;role=assistant -->"))
+        #expect(!fallbackEntry.memoContent.contains("step=999"))
+        #expect(fallbackEntry.commentContent?.contains("Step Index: 4") == true)
+    }
+
+    @Test("CLIRunner create accepts trailing slash on conversation source URL and isolates QA mode when HOME is absent or empty")
+    func cliCreateTrailingSlashAndQAHomeIsolation() async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fakeHome = dir.appendingPathComponent("home", isDirectory: true)
+        let dataDir = dir.appendingPathComponent("data-slash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+        let uuid = "88888888-9999-aaaa-bbbb-cccccccccccc"
+        let verbatim = "Trailing slash conversation excerpt."
+        try writeTranscript(
+            fakeHome: fakeHome,
+            uuid: uuid,
+            lines: [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"Trailing slash prompt"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":1,"content":"Trailing slash conversation excerpt."}"#
+            ]
+        )
+
+        let stdout = OutputCollector()
+        let stderr = OutputCollector()
+        let exitCode = await CLIRunner.run(
+            arguments: [
+                "coding-rewind", "create",
+                "--text", verbatim,
+                "--source", "antigravity",
+                "--source-title", "Slash Chat",
+                "--source-url", "conversation://\(uuid)/",
+                "--data-dir", dataDir.path,
+                "--json"
+            ],
+            environment: [
+                "HOME": fakeHome.path,
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: { stdout.append($0) },
+            writeStderr: { stderr.append($0) }
+        )
+        #expect(exitCode == 0, "\(stderr.value())")
+        #expect(stderr.value().isEmpty)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let slashRecord = try decoder.decode(SnippetRecord.self, from: Data(stdout.value().utf8))
+        #expect(slashRecord.conversationContext != nil)
+        #expect(slashRecord.messageAnchor == MessageAnchor(stepIndex: 1, turnIndex: 0, role: .assistant))
+        let slashEntry = try #require(
+            OfflineOutbox(fileURL: try StoragePaths(dataDirectoryURL: dataDir).outboxFileURL).loadEntries().first
+        )
+        #expect(firstLineTokens(slashEntry.memoContent).contains("#rewind/has-ctx"))
+        #expect(slashEntry.commentContent?.contains("Trailing slash prompt") == true)
+
+        #expect(
+            CLIRunner.resolveAntigravityHomeDirectory(
+                environment: [StoragePaths.qaEnvironmentKey: "1"],
+                fallbackHomeDirectory: fakeHome
+            ) == nil
+        )
+        #expect(
+            CLIRunner.resolveAntigravityHomeDirectory(
+                environment: [StoragePaths.qaEnvironmentKey: "1", "HOME": ""],
+                fallbackHomeDirectory: fakeHome
+            ) == nil
+        )
+        #expect(
+            CLIRunner.resolveAntigravityHomeDirectory(
+                environment: [StoragePaths.qaEnvironmentKey: "1", "HOME": "relative/path"],
+                fallbackHomeDirectory: fakeHome
+            ) == nil
+        )
+        #expect(
+            CLIRunner.resolveAntigravityHomeDirectory(
+                environment: ["HOME": ""],
+                fallbackHomeDirectory: fakeHome
+            ) == fakeHome
+        )
+
+        let qaNoHomeDataDir = dir.appendingPathComponent("data-qa-empty-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: qaNoHomeDataDir, withIntermediateDirectories: true)
+        let qaStdout = OutputCollector()
+        let qaStderr = OutputCollector()
+        let qaCode = await CLIRunner.run(
+            arguments: [
+                "coding-rewind", "create",
+                "--text", verbatim,
+                "--source", "antigravity",
+                "--source-title", "QA Empty Home",
+                "--source-url", "conversation://\(uuid)",
+                "--data-dir", qaNoHomeDataDir.path,
+                "--json"
+            ],
+            environment: [
+                "HOME": "",
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: { qaStdout.append($0) },
+            writeStderr: { qaStderr.append($0) }
+        )
+        #expect(qaCode == 0, "\(qaStderr.value())")
+        #expect(qaStderr.value().isEmpty)
+
+        let qaRecord = try decoder.decode(SnippetRecord.self, from: Data(qaStdout.value().utf8))
+        #expect(qaRecord.conversationContext == nil)
+        let qaEntry = try #require(
+            OfflineOutbox(fileURL: try StoragePaths(dataDirectoryURL: qaNoHomeDataDir).outboxFileURL).loadEntries().first
+        )
+        #expect(!firstLineTokens(qaEntry.memoContent).contains("#rewind/has-ctx"))
+        #expect(qaEntry.commentContent == nil)
     }
 }

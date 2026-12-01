@@ -533,6 +533,17 @@
     ]);
   }
 
+  var ALLOWED_ARTIFACT_URI_SCHEME_RE = /^(?:https?|conversation|dsh-session|file|coding-rewind):/i;
+
+  function normalizeNfc(value) {
+    var str = String(value || '');
+    return typeof str.normalize === 'function' ? str.normalize('NFC') : str;
+  }
+
+  function hasNonAsciiChar(value) {
+    return /[^\x00-\x7f]/.test(String(value || ''));
+  }
+
   function extractSessionIdFromSnippet(snippet) {
     if (!snippet || typeof snippet !== 'object') return '';
     if (typeof snippet.sourceURL === 'string') {
@@ -543,6 +554,12 @@
         }
         return '';
       }
+    }
+    var platform = typeof snippet.sourcePlatform === 'string'
+      ? snippet.sourcePlatform.trim().toLowerCase()
+      : '';
+    if (platform && platform !== 'antigravity') {
+      return '';
     }
     var ctx = snippet.conversationContext;
     if (ctx && typeof ctx === 'object' && typeof ctx.sessionID === 'string') {
@@ -560,11 +577,58 @@
   }
 
   function normalizeSlugToken(raw) {
-    return String(raw || '')
+    return normalizeNfc(raw)
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '');
+  }
+
+  function normalizeUnicodeToken(raw) {
+    return normalizeNfc(raw)
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_.-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  function normalizePathSegments(rawPath, decodeSegments) {
+    var cleaned = String(rawPath || '').replace(/\\/g, '/');
+    var hasLeadingSlash = cleaned.charAt(0) === '/';
+    var rawSegments = cleaned.split('/');
+    var decodedSegments = [];
+    for (var i = 0; i < rawSegments.length; i += 1) {
+      var part = rawSegments[i];
+      if (!part) continue;
+      decodedSegments.push(decodeSegments ? safeDecodeUriSegment(part) : part);
+    }
+    if (hasLeadingSlash && decodedSegments.length > 0 && /^[A-Za-z]:$/.test(decodedSegments[0])) {
+      hasLeadingSlash = false;
+    }
+    var isWindowsDrive =
+      !hasLeadingSlash && decodedSegments.length > 0 && /^[A-Za-z]:$/.test(decodedSegments[0]);
+    var resolved = [];
+    for (var j = 0; j < decodedSegments.length; j += 1) {
+      var seg = normalizeNfc(decodedSegments[j]);
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (resolved.length > (isWindowsDrive ? 1 : 0)) {
+          resolved.pop();
+        }
+        continue;
+      }
+      resolved.push(seg);
+    }
+    var fullPath = (hasLeadingSlash ? '/' : '') + resolved.join('/');
+    if (isWindowsDrive && resolved.length === 1) {
+      fullPath = resolved[0] + '/';
+    }
+    fullPath = normalizeNfc(fullPath);
+    var basename = resolved.length > (isWindowsDrive ? 1 : 0) ? resolved[resolved.length - 1] : '';
+    return {
+      path: fullPath,
+      basename: basename
+    };
   }
 
   function normalizeWorkspacePath(raw) {
@@ -575,29 +639,30 @@
       str = String(raw.uri || raw.path || '').trim();
     }
     if (!str) return null;
-    if (/^file:\/\//i.test(str)) {
+    var isFileUri = /^file:\/\//i.test(str);
+    if (isFileUri) {
+      str = str.replace(/[?#][\s\S]*$/, '');
       str = str.replace(/^file:\/\/localhost(?=\/)/i, '').replace(/^file:\/\//i, '');
-      str = safeDecodeUriSegment(str);
-    }
-    str = str.replace(/\\/g, '/');
-    if (str.length > 1) {
-      str = str.replace(/\/+$/, '');
     }
     if (!str) return null;
-    var segments = str.split('/').filter(Boolean);
-    var basename = segments.length > 0 ? segments[segments.length - 1] : '';
+    var parsed = normalizePathSegments(str, isFileUri);
+    if (!parsed.path) return null;
     return {
-      path: str,
-      lowerPath: str.toLowerCase(),
-      basename: basename,
-      lowerBase: basename.toLowerCase(),
-      slugBase: normalizeSlugToken(basename)
+      path: parsed.path,
+      lowerPath: parsed.path.toLowerCase(),
+      basename: parsed.basename,
+      lowerBase: parsed.basename.toLowerCase(),
+      slugBase: normalizeSlugToken(parsed.basename)
     };
+  }
+
+  function hasExplicitExternalRef(place) {
+    return Boolean(place && typeof place.externalRef === 'string' && place.externalRef.trim());
   }
 
   function externalRefMatchesWorkspace(externalRef, ws) {
     if (typeof externalRef !== 'string') return false;
-    var raw = externalRef.trim();
+    var raw = normalizeNfc(externalRef.trim());
     if (!raw) return false;
     if (/^file:\/\//i.test(raw)) {
       var fromFile = normalizeWorkspacePath(raw);
@@ -608,19 +673,34 @@
       norm = norm.replace(/\/+$/, '');
     }
     if (norm.indexOf('~/') === 0) {
-      var homeSuffix = norm.slice(1).toLowerCase();
-      return Boolean(homeSuffix.length > 1 && ws.lowerPath.slice(-homeSuffix.length) === homeSuffix);
+      var rawRelParts = norm.slice(2).split('/');
+      var homeSegs = [];
+      for (var h = 0; h < rawRelParts.length; h += 1) {
+        var hPart = normalizeNfc(rawRelParts[h]);
+        if (!hPart || hPart === '.') continue;
+        if (hPart === '..') {
+          if (homeSegs.length === 0) return false;
+          homeSegs.pop();
+          continue;
+        }
+        homeSegs.push(hPart);
+      }
+      if (homeSegs.length === 0) return false;
+      var homeSuffix = '/' + homeSegs.join('/').toLowerCase();
+      var homeRootMatch = /^(?:\/(?:users|home)\/[^/]+|[a-z]:\/users\/[^/]+)(\/.*)$/i.exec(ws.lowerPath);
+      return Boolean(homeRootMatch && homeRootMatch[1] === homeSuffix);
     }
-    if (norm.charAt(0) === '/') {
-      return norm.toLowerCase() === ws.lowerPath;
+    if (norm.charAt(0) === '/' || /^[A-Za-z]:\//.test(norm)) {
+      var fromAbs = normalizeWorkspacePath(norm);
+      return Boolean(fromAbs && fromAbs.lowerPath === ws.lowerPath);
     }
     var repoTail = norm;
     if (/^(?:https?|ssh):\/\//i.test(repoTail)) {
-      repoTail = repoTail.replace(/^(?:https?|ssh):\/\/[^/]+\/?/i, '');
+      repoTail = repoTail.replace(/[?#][\s\S]*$/, '').replace(/^(?:https?|ssh):\/\/[^/]+\/?/i, '');
     } else if (/^[^/\s]+@[^:\s]+:/.test(repoTail)) {
       repoTail = repoTail.replace(/^[^/\s]+@[^:\s]+:/, '');
     }
-    repoTail = repoTail.replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    repoTail = normalizeNfc(repoTail).replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '').toLowerCase();
     if (repoTail.indexOf('/') > 0) {
       var suffix = '/' + repoTail;
       return ws.lowerPath === suffix || ws.lowerPath.slice(-suffix.length) === suffix;
@@ -630,9 +710,15 @@
 
   function candidateMatchesBasename(candidate, ws) {
     if (typeof candidate !== 'string') return false;
-    var trimmed = candidate.trim();
+    var trimmed = normalizeNfc(candidate).trim();
     if (!trimmed) return false;
-    if (trimmed.toLowerCase() === ws.lowerBase) return true;
+    var lowerCand = trimmed.toLowerCase();
+    if (lowerCand === ws.lowerBase) return true;
+    if (hasNonAsciiChar(lowerCand) || hasNonAsciiChar(ws.lowerBase)) {
+      var uCand = normalizeUnicodeToken(lowerCand);
+      var uBase = normalizeUnicodeToken(ws.lowerBase);
+      return Boolean(uCand && uBase && uCand === uBase);
+    }
     var candSlug = normalizeSlugToken(trimmed);
     return Boolean(candSlug && ws.slugBase && candSlug === ws.slugBase);
   }
@@ -680,6 +766,7 @@
       if (!curWs2.lowerBase) continue;
       for (var b = 0; b < activePlaces.length; b += 1) {
         var entry = activePlaces[b];
+        if (hasExplicitExternalRef(entry.place)) continue;
         var slug =
           entry.place.ref && typeof entry.place.ref.slug === 'string'
             ? entry.place.ref.slug
@@ -690,6 +777,7 @@
       }
       for (var c = 0; c < activePlaces.length; c += 1) {
         var entry2 = activePlaces[c];
+        if (hasExplicitExternalRef(entry2.place)) continue;
         if (Array.isArray(entry2.place.aliases)) {
           for (var al = 0; al < entry2.place.aliases.length; al += 1) {
             if (candidateMatchesBasename(entry2.place.aliases[al], curWs2)) {
@@ -706,6 +794,21 @@
     return null;
   }
 
+  function sanitizeArtifactUri(rawUri, snippet) {
+    var candidate = typeof rawUri === 'string' ? rawUri.trim() : '';
+    if (
+      candidate &&
+      !/[\x00-\x1f\x7f]/.test(candidate) &&
+      ALLOWED_ARTIFACT_URI_SCHEME_RE.test(candidate)
+    ) {
+      return candidate;
+    }
+    if (snippet && snippet.id) {
+      return 'coding-rewind://snippet/' + encodeURIComponent(String(snippet.id));
+    }
+    return 'coding-rewind://quote/snippet';
+  }
+
   function buildArtifactCommentPayload(snippet, fallbackText) {
     var s = snippet && typeof snippet === 'object' ? snippet : null;
     var selection = '';
@@ -714,22 +817,16 @@
     } else if (typeof fallbackText === 'string') {
       selection = fallbackText;
     }
-    var uri = '';
-    if (s && typeof s.sourceURL === 'string' && s.sourceURL.trim()) {
-      uri = s.sourceURL.trim();
-    } else if (s && s.id) {
-      uri = 'rewind:snippet/' + encodeURIComponent(String(s.id));
-    } else {
-      uri = 'rewind:quote/snippet';
-    }
+    var uri = sanitizeArtifactUri(s && s.sourceURL, s);
     var pageTitle =
       (s && typeof s.title === 'string' && s.title.trim()) ||
       (s && typeof s.sourceTitle === 'string' && s.sourceTitle.trim()) ||
       'Coding Rewind';
     var comment =
-      s && typeof s.contextSummary === 'string' && s.contextSummary.trim()
-        ? s.contextSummary.trim()
-        : '';
+      (s && typeof s.contextSummary === 'string' && s.contextSummary.trim()) ||
+      (s && typeof s.title === 'string' && s.title.trim()) ||
+      (s && typeof s.sourceTitle === 'string' && s.sourceTitle.trim()) ||
+      'Coding Rewind quote';
     return makePlainResult([
       ['uri', uri],
       ['comment', comment],
@@ -793,45 +890,49 @@
 
   function executePaneAction(win, payload) {
     var requestId = payload && typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+    var dispatchId = payload && typeof payload.dispatchId === 'string' ? payload.dispatchId.trim() : '';
+    var withIds = function (obj) {
+      var out = Object.assign({ requestId: requestId }, obj);
+      if (dispatchId) out.dispatchId = dispatchId;
+      return out;
+    };
     var caps = detectSidecarCapabilities(win);
     if (payload && payload.action === 'jumpToSnippet') {
       var sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
       if (!sid || !caps.hasToggleConversation) {
-        return Promise.resolve({
-          requestId: requestId,
+        return Promise.resolve(withIds({
           ok: false,
           unavailable: true,
           error: 'toggleConversation unavailable'
-        });
+        }));
       }
       return invokeSidecarToggleConversation(win, sid).then(function (ok) {
         return ok
-          ? { requestId: requestId, ok: true, strategy: 'sidecar:toggleConversation' }
-          : { requestId: requestId, ok: false, error: 'toggleConversation failed' };
+          ? withIds({ ok: true, strategy: 'sidecar:toggleConversation' })
+          : withIds({ ok: false, error: 'toggleConversation failed' });
       });
     }
     if (payload && payload.action === 'insertQuote') {
       var text = typeof payload.text === 'string' ? payload.text : '';
       if (!text.trim() || !caps.hasAddArtifactComment) {
-        return Promise.resolve({
-          requestId: requestId,
+        return Promise.resolve(withIds({
           ok: false,
           unavailable: true,
           error: 'addArtifactComment unavailable'
-        });
+        }));
       }
       return invokeSidecarAddArtifactComment(win, {
-        uri: 'rewind:quote/' + encodeURIComponent(requestId),
-        comment: '',
+        uri: 'coding-rewind://quote/' + encodeURIComponent(requestId),
+        comment: 'Coding Rewind quote',
         selection: text,
         pageTitle: 'Coding Rewind'
       }).then(function (ok) {
         return ok
-          ? { requestId: requestId, ok: true, strategy: 'sidecar:addArtifactComment' }
-          : { requestId: requestId, ok: false, error: 'addArtifactComment failed' };
+          ? withIds({ ok: true, strategy: 'sidecar:addArtifactComment' })
+          : withIds({ ok: false, error: 'addArtifactComment failed' });
       });
     }
-    return Promise.resolve({ requestId: requestId, ok: false, error: 'Unsupported action' });
+    return Promise.resolve(withIds({ ok: false, error: 'Unsupported action' }));
   }
 
   function createHandoffReceiptPoller(opts) {
@@ -860,7 +961,14 @@
           timer = null;
           if (activeSeq !== seq) return;
           attempts += 1;
-          opts.fetchReceipt(requestId).then(function (data) {
+          var reqPromise;
+          try {
+            reqPromise = Promise.resolve(opts.fetchReceipt(requestId));
+          } catch (_) {
+            scheduleNext();
+            return;
+          }
+          reqPromise.then(function (data) {
             if (activeSeq !== seq) return;
             var receipt = data && data.receipt && typeof data.receipt === 'object' ? data.receipt : null;
             if (receipt) {
@@ -870,10 +978,24 @@
                 if (convId) opts.onSucceeded(convId);
                 return;
               }
-              if (receipt.state !== 'dispatching' && receipt.state !== 'pending') return;
+              if (receipt.state === 'rejected' || receipt.state === 'expired' || receipt.state === 'unknown') {
+                if (typeof opts.onTerminalFailure === 'function') {
+                  opts.onTerminalFailure(receipt);
+                }
+                return;
+              }
+              if (receipt.state !== 'dispatching' && receipt.state !== 'pending') {
+                if (typeof opts.onTerminalFailure === 'function') {
+                  opts.onTerminalFailure(receipt);
+                }
+                return;
+              }
             }
             scheduleNext();
-          }).catch(function () {});
+          }).catch(function () {
+            if (activeSeq !== seq) return;
+            scheduleNext();
+          });
         }, intervalMs);
       };
       scheduleNext();
@@ -909,6 +1031,7 @@
     buildFilterQueryString: buildFilterQueryString,
     detectSidecarCapabilities: detectSidecarCapabilities,
     extractSessionIdFromSnippet: extractSessionIdFromSnippet,
+    normalizeWorkspacePath: normalizeWorkspacePath,
     matchWorkspaceToPlace: matchWorkspaceToPlace,
     buildArtifactCommentPayload: buildArtifactCommentPayload,
     invokeSidecarToggleConversation: invokeSidecarToggleConversation,

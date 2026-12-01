@@ -47,6 +47,10 @@ package enum ConversationContextSlicer {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
+    package static func collapseWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     package static func stripMarkdownSyntax(_ text: String) -> String {
         let lines = normalizeLineEndings(text).split(separator: "\n", omittingEmptySubsequences: false)
         var cleanedLines: [String] = []
@@ -256,6 +260,34 @@ package enum ConversationContextSlicer {
         return result
     }
 
+    private static func matchesExplicitAnchor(selection: String, message: Message) -> Bool {
+        if message.matchText.range(of: selection, options: .literal) != nil {
+            return true
+        }
+        let strippedMessage = stripMarkdownSyntax(message.matchText)
+        let strippedSelection = stripMarkdownSyntax(selection)
+        if !strippedSelection.isEmpty,
+           strippedMessage.range(of: strippedSelection, options: .literal) != nil {
+            return true
+        }
+        let collapsedMessage = collapseWhitespace(strippedMessage)
+        let collapsedSelection = collapseWhitespace(strippedSelection)
+        if !collapsedSelection.isEmpty,
+           collapsedMessage.range(of: collapsedSelection, options: .literal) != nil {
+            return true
+        }
+        if message.truncatedByHost, !collapsedMessage.isEmpty, !collapsedSelection.isEmpty {
+            if collapsedSelection.range(of: collapsedMessage, options: .literal) != nil {
+                return true
+            }
+            let prefix = collapsedMessage.prefix(min(collapsedMessage.count, 32))
+            if !prefix.isEmpty, collapsedSelection.range(of: prefix, options: .literal) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
     package static func resolveAnchor(
         selectedText: String,
         in messages: [Message],
@@ -267,7 +299,7 @@ package enum ConversationContextSlicer {
         switch mode {
         case .explicitIndex(let index):
             guard messages.indices.contains(index),
-                  messages[index].matchText.range(of: selection, options: .literal) != nil else {
+                  matchesExplicitAnchor(selection: selection, message: messages[index]) else {
                 return nil
             }
             return index
