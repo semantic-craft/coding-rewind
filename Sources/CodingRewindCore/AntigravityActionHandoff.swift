@@ -16,6 +16,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
     public let fingerprint: String?
     public let stepIndex: Int?
     public let turnIndex: Int?
+    public let role: String?
     public let text: String?
     public let createdAtMs: Int64
     public let expiresAtMs: Int64
@@ -28,6 +29,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
         fingerprint: String? = nil,
         stepIndex: Int? = nil,
         turnIndex: Int? = nil,
+        role: String? = nil,
         text: String? = nil,
         createdAtMs: Int64,
         expiresAtMs: Int64
@@ -39,6 +41,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
         self.fingerprint = fingerprint
         self.stepIndex = stepIndex
         self.turnIndex = turnIndex
+        self.role = role
         self.text = text
         self.createdAtMs = createdAtMs
         self.expiresAtMs = expiresAtMs
@@ -58,6 +61,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
         fingerprint: String? = nil,
         stepIndex: Int? = nil,
         turnIndex: Int? = nil,
+        role: String? = nil,
         lifetime: TimeInterval = 5,
         now: Date = Date()
     ) -> AntigravityActionRequest {
@@ -67,6 +71,13 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
             .replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedFingerprint = fingerprint.map(normalizedFingerprint)
+        let cleanedRole = role.flatMap { raw -> String? in
+            let normalized = raw
+                .replacingOccurrences(of: "\0", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return MessageRole(rawValue: normalized)?.rawValue
+        }
         return AntigravityActionRequest(
             version: 1,
             requestId: UUID().uuidString.lowercased(),
@@ -75,6 +86,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
             fingerprint: (cleanedFingerprint?.isEmpty == false) ? cleanedFingerprint : nil,
             stepIndex: stepIndex,
             turnIndex: turnIndex,
+            role: cleanedRole,
             text: nil,
             createdAtMs: createdMs,
             expiresAtMs: expiresMs
@@ -100,6 +112,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
             fingerprint: nil,
             stepIndex: nil,
             turnIndex: nil,
+            role: nil,
             text: text.replacingOccurrences(of: "\0", with: ""),
             createdAtMs: createdMs,
             expiresAtMs: expiresMs
@@ -427,11 +440,13 @@ public struct AntigravityActionStore: Sendable {
         case .jumpToSnippet:
             if request.sessionId?.utf8.contains(0) == true
                 || request.fingerprint?.utf8.contains(0) == true
+                || request.role?.utf8.contains(0) == true
                 || request.text?.utf8.contains(0) == true {
                 return false
             }
             if let step = request.stepIndex, step < 0 { return false }
             if let turn = request.turnIndex, turn < 0 { return false }
+            if let role = request.role, MessageRole(rawValue: role) == nil { return false }
             let hasSession = !(request.sessionId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let hasFingerprint = !(request.fingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             return hasSession || hasFingerprint || request.stepIndex != nil || request.turnIndex != nil

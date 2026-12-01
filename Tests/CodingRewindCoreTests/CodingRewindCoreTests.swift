@@ -1075,6 +1075,8 @@ struct CodingRewindCoreTests {
         <!-- rewind-context-v1 -->
         Session Title: Conversation A
         Session ID: \(id)
+        Turn Index: 4
+        Message Role: assistant
         Prompt: Question 5
 
         ### Session Opening

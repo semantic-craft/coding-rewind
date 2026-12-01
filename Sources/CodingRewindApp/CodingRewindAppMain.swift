@@ -524,6 +524,11 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             if settingsWindowController?.window?.isVisible != true {
                 presentHUDNonActivating()
             }
+        case .uninstallAntigravityPlugin:
+            coordinator?.uninstallAntigravityPlugin()
+            statusItemController?.refreshIcon()
+        case .refreshAntigravityDiagnostics:
+            coordinator?.refreshAntigravityDiagnostics()
         case .installOrRepairDSHPlugin:
             installDSHPlugin()
         case .requestAccessibility:

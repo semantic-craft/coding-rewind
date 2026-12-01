@@ -46,6 +46,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
     public let conversationContext: CaptureContext?
     public let notes: [SnippetNote]
     public let hasOriginal: Bool
+    public let messageAnchor: MessageAnchor?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -65,6 +66,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         case conversationContext
         case notes
         case hasOriginal
+        case messageAnchor
     }
 
     public init(
@@ -83,7 +85,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         conversationContext: CaptureContext? = nil,
         tags: [String] = [],
         notes: [SnippetNote] = [],
-        hasOriginal: Bool = false
+        hasOriginal: Bool = false,
+        messageAnchor: MessageAnchor? = nil
     ) {
         self.id = id
         self.status = status
@@ -102,6 +105,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.conversationContext = conversationContext
         self.notes = notes
         self.hasOriginal = hasOriginal
+        self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     public init(from decoder: Decoder) throws {
@@ -123,6 +127,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.conversationContext = try container.decodeIfPresent(CaptureContext.self, forKey: .conversationContext)
         self.notes = try container.decodeIfPresent([SnippetNote].self, forKey: .notes) ?? []
         self.hasOriginal = try container.decodeIfPresent(Bool.self, forKey: .hasOriginal) ?? false
+        let decodedAnchor = try container.decodeIfPresent(MessageAnchor.self, forKey: .messageAnchor)
+        self.messageAnchor = decodedAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     public var isUnplaced: Bool {
@@ -153,7 +159,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
             conversationContext: conversationContext,
             tags: tags,
             notes: notes,
-            hasOriginal: hasOriginal
+            hasOriginal: hasOriginal,
+            messageAnchor: messageAnchor ?? conversationContext?.messageAnchor
         )
     }
 }

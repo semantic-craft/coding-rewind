@@ -57,7 +57,7 @@ _CONTEXT_SECTION_SPLIT_RE = re.compile(
     r"(?m)^(?=### (?:Session Opening|Page Lead|Prompt|Recent Turns)\b)"
 )
 _CONTEXT_LABEL_RE = re.compile(
-    r"(?m)^(?:Session ID:[^\n]*|Session Title:|Prompt:|### (?:Session Opening|Page Lead|Prompt|Recent Turns)\b|User:|Assistant:)[ \t]*"
+    r"(?m)^(?:Session ID:[^\n]*|Session Title:|Step Index:[^\n]*|Turn Index:[^\n]*|Message Role:[^\n]*|Prompt:|### (?:Session Opening|Page Lead|Prompt|Recent Turns)\b|User:|Assistant:)[ \t]*"
 )
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_WORD_RE = re.compile(r"[A-Za-z]{3,}")

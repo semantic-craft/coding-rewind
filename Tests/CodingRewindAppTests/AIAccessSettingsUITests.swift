@@ -319,4 +319,157 @@ extension AppShortcutsTests {
         #expect(panel.isVisible)
         #expect(coord.cards.contains { $0.id == created.id })
     }
+
+    @Test("Integrations settings displays runtime and CDP diagnostics, copies launch command, rechecks, and uninstalls Antigravity plugin")
+    func integrationsSettingsDiagnosticsAndUninstallWiring() async throws {
+        let getEnhanced = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
+        let setEnhanced = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
+        let wasEnhanced = (NSApplication.shared.responds(to: getEnhanced)
+            ? (NSApplication.shared.perform(getEnhanced)?.takeUnretainedValue() as? NSNumber)?.boolValue
+            : nil) ?? false
+        if NSApplication.shared.responds(to: setEnhanced) {
+            _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: true))
+        }
+
+        let dir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".test-data/ag-settings-diag-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let fakeBin = dir.appendingPathComponent("fake-bin")
+        try AtomicFile.writeUTF8("#!/bin/sh\nexit 0\n", to: fakeBin, permissions: 0o755)
+        try paths.saveMemosURLString("https://memos.example.com")
+
+        let diagnosticsBox = OSAllocatedUnfairLock<AntigravityRuntimeDiagnostics>(
+            initialState: AntigravityRuntimeDiagnostics(
+                nodeRuntime: NodeRuntimeInfo(
+                    executableURL: URL(fileURLWithPath: "/Users/test/Library/Application Support/Antigravity/bin/agy-node"),
+                    version: "v22.14.0",
+                    source: .antigravityBundledAgyNode
+                ),
+                nodeRequirementSatisfied: true,
+                devToolsPortFileURL: dir.appendingPathComponent("DevToolsActivePort"),
+                devToolsPortDetected: false,
+                manualLaunchCommand: AntigravityIntegration.manualCDPStartupCommand
+            )
+        )
+
+        let env = [StoragePaths.qaEnvironmentKey: "1", KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"]
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: env,
+            capturer: AIAccessUnusedCapturer(),
+            language: .zhHans,
+            antigravityDiagnosticsProvider: { _ in
+                diagnosticsBox.withLock { $0 }
+            }
+        )
+        coord.installOrRepairPlugin(sourceCLIBinaryURL: fakeBin, sourceSidecarURL: fakeBin)
+        #expect(coord.isAntigravityPluginInstalled)
+
+        let appearance = AppAppearancePreferences(
+            defaults: Self.defaults,
+            applyPolicy: { _ in true },
+            preferredLanguagesProvider: { ["zh-Hans-CN"] }
+        )
+        appearance.setLanguagePreference(.zhHans)
+        let delegate = CodingRewindAppDelegate()
+        delegate.coordinator = coord
+        let shortcuts = AppShortcuts(language: .zhHans) { delegate.perform($0) }
+        let nav = SettingsNavigationModel(selectedPage: .integrations)
+        var copiedPayloads: [String] = []
+        var dispatchedCommands: [AppCommand] = []
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SettingsRootView(
+            coordinator: coord,
+            appearance: appearance,
+            shortcuts: shortcuts,
+            permissionState: AccessibilityPermissionState { true },
+            navigationModel: nav,
+            onCopyText: { copiedPayloads.append($0) },
+            onCommand: { command in
+                dispatchedCommands.append(command)
+                delegate.perform(command)
+            },
+            onClose: { window.orderOut(nil) }
+        ))
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            shortcuts.stop()
+            if NSApplication.shared.responds(to: setEnhanced) {
+                _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: wasEnhanced))
+            }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        drainAIAccessRunLoop(0.06)
+
+        #expect(hasAIAXText("agy-node v22.14.0", in: window))
+        #expect(hasAIAXText("仅浏览模式（未检测到调试端口）", in: window))
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityCopyLaunchCommand" }, in: window))
+        drainAIAccessRunLoop(0.05)
+        #expect(copiedPayloads == [AntigravityIntegration.manualCDPStartupCommand])
+
+        diagnosticsBox.withLock {
+            $0 = AntigravityRuntimeDiagnostics(
+                nodeRuntime: NodeRuntimeInfo(
+                    executableURL: URL(fileURLWithPath: "/opt/homebrew/bin/node"),
+                    version: "v24.0.0",
+                    source: .systemNode
+                ),
+                nodeRequirementSatisfied: true,
+                devToolsPortFileURL: dir.appendingPathComponent("DevToolsActivePort"),
+                devToolsPortDetected: true,
+                manualLaunchCommand: AntigravityIntegration.manualCDPStartupCommand
+            )
+        }
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityRecheckDiagnostics" }, in: window))
+        drainAIAccessRunLoop(0.05)
+        #expect(dispatchedCommands.contains(.refreshAntigravityDiagnostics))
+        #expect(hasAIAXText("Node v24.0.0", in: window))
+        #expect(hasAIAXText("调试端口已就绪", in: window))
+
+        appearance.setLanguagePreference(.en)
+        coord.setLanguage(.en)
+        drainAIAccessRunLoop(0.05)
+        #expect(hasAIAXText("Debug port ready", in: window))
+
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityUninstall" }, in: window))
+        drainAIAccessRunLoop(0.06)
+        #expect(dispatchedCommands.contains(.uninstallAntigravityPlugin))
+        #expect(!coord.isAntigravityPluginInstalled)
+        #expect(paths.readConfiguredMemosURLString(environment: [:]) == "https://memos.example.com")
+        #expect(!pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityUninstall" }, in: window))
+
+        let missingDiag = AntigravityRuntimeDiagnostics(
+            nodeRuntime: nil,
+            nodeRequirementSatisfied: false,
+            devToolsPortFileURL: dir.appendingPathComponent("DevToolsActivePort"),
+            devToolsPortDetected: false,
+            manualLaunchCommand: AntigravityIntegration.manualCDPStartupCommand
+        )
+        for lang in AppLanguage.allCases {
+            for text in [
+                AppStrings.uninstallPluginShortButton(in: lang),
+                AppStrings.antigravityRuntimeDiagnosticsRowTitle(in: lang),
+                AppStrings.copyCDPLaunchCommandButton(in: lang),
+                AppStrings.recheckDiagnosticsButton(in: lang),
+                AppStrings.antigravityNodeRuntimeSummary(missingDiag, in: lang),
+                AppStrings.antigravityCDPPortSummary(missingDiag, in: lang),
+                L10n.banner(.pluginUninstalled, in: lang)
+            ] {
+                #expect(!text.isEmpty)
+                #expect(!text.contains("—"))
+            }
+        }
+    }
 }

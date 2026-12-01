@@ -256,6 +256,7 @@ public final class AppCoordinator {
     private let dshBinaryURLProvider: @Sendable () -> URL?
     private let dshActionRunner: @Sendable (String) async -> Bool
     private let antigravityActionRunner: @Sendable (AntigravityActionRequest) async -> AntigravityActionReceipt.State
+    private let antigravityDiagnosticsProvider: (@Sendable ([String: String]) -> AntigravityRuntimeDiagnostics)?
     public var capturer: any SelectionCapturing
 
     public private(set) var isCapturingSelection = false
@@ -340,6 +341,7 @@ public final class AppCoordinator {
     public var isErrorBanner: Bool = false
     public var pluginStatusText: String = ""
     public var dshPluginStatusText: String = ""
+    public var antigravityDiagnostics: AntigravityRuntimeDiagnostics?
 
     public var onOpenURL: (@MainActor (URL) -> Bool)?
     @ObservationIgnored private var isExportingOriginal = false
@@ -360,6 +362,7 @@ public final class AppCoordinator {
         dshReadinessCheck: (@MainActor () -> Bool)? = nil,
         dshActionRunner: (@Sendable (String) async -> Bool)? = nil,
         antigravityActionRunner: (@Sendable (AntigravityActionRequest) async -> AntigravityActionReceipt.State)? = nil,
+        antigravityDiagnosticsProvider: (@Sendable ([String: String]) -> AntigravityRuntimeDiagnostics)? = nil,
         capturePreferences: @escaping @MainActor () -> CapturePreferences = { CapturePreferences() }
     ) throws {
         self.paths = paths
@@ -384,6 +387,7 @@ public final class AppCoordinator {
             let client = AntigravityActionClient(dataDirectoryURL: actionDataDirectoryURL)
             return await client.perform(request)
         }
+        self.antigravityDiagnosticsProvider = antigravityDiagnosticsProvider
         let antigravityStore = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .antigravity)
         let dshStore = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: .dsh)
         self.hostChannels = [
@@ -902,7 +906,8 @@ public final class AppCoordinator {
                 capturedAt: capturedAt,
                 hasContext: hasContext,
                 hasOriginal: original != nil,
-                preferences: preferences
+                preferences: preferences,
+                messageAnchor: context?.messageAnchor
             )
             let commentContent = hasContext ? context?.formattedCommentMarkdown() : nil
             let entry = OutboxEntry(
@@ -1842,7 +1847,9 @@ public final class AppCoordinator {
                         dataOrigin: record.dataOrigin,
                         conversationContext: record.conversationContext,
                         tags: record.tags,
-                        notes: record.notes
+                        notes: record.notes,
+                        hasOriginal: record.hasOriginal,
+                        messageAnchor: record.messageAnchor
                     )
                 }
                 if removedIDs.contains(record.id) && !self.archivedClipIDs.contains(record.id) {
@@ -1932,12 +1939,21 @@ public final class AppCoordinator {
     public func openSource(for card: RewindCard) async -> Bool {
         await openSource(
             locator: card.sourceLocator,
-            fingerprint: AntigravityActionRequest.normalizedFingerprint(card.verbatimText)
+            fingerprint: AntigravityActionRequest.normalizedFingerprint(card.verbatimText),
+            stepIndex: card.messageAnchor?.stepIndex,
+            turnIndex: card.messageAnchor?.turnIndex,
+            role: card.messageAnchor?.role
         )
     }
 
     @discardableResult
-    public func openSource(locator: SourceLocator?, fingerprint: String? = nil) async -> Bool {
+    public func openSource(
+        locator: SourceLocator?,
+        fingerprint: String? = nil,
+        stepIndex: Int? = nil,
+        turnIndex: Int? = nil,
+        role: MessageRole? = nil
+    ) async -> Bool {
         guard let locator else { return false }
         switch locator {
         case .web(let url, _):
@@ -1947,7 +1963,10 @@ public final class AppCoordinator {
             let cleanedFingerprint = (normalized?.isEmpty == false) ? normalized : nil
             let request = AntigravityActionRequest.jumpToSnippet(
                 sessionId: sessionID,
-                fingerprint: cleanedFingerprint
+                fingerprint: cleanedFingerprint,
+                stepIndex: stepIndex,
+                turnIndex: turnIndex,
+                role: role?.rawValue
             )
             let state = await antigravityActionRunner(request)
             if state == .succeeded {
@@ -2353,10 +2372,27 @@ public final class AppCoordinator {
         )
     }
 
+    public var isAntigravityPluginInstalled: Bool {
+        _ = mcpBinaryStateRevision
+        return AntigravityIntegration.hasInstalledArtifacts(
+            dataDirectoryURL: paths.dataDirectoryURL,
+            configDirectoryURL: paths.antigravityConfigDirectoryURL
+        )
+    }
+
+    public func refreshAntigravityDiagnostics() {
+        if let provider = antigravityDiagnosticsProvider {
+            antigravityDiagnostics = provider(environment)
+        } else {
+            antigravityDiagnostics = AntigravityIntegration.inspectRuntimeDiagnostics(environment: environment)
+        }
+    }
+
     public func refreshAllSettingsState() {
         aiAccessMode = paths.resolveAIAccessMode(environment: environment)
         refreshPluginStatus()
         refreshDSHPluginStatus()
+        refreshAntigravityDiagnostics()
     }
 
     public func refreshDSHPluginStatus() {
@@ -2435,12 +2471,38 @@ public final class AppCoordinator {
                 pluginStatusText = L10n.pluginNeedsRepairSummary(firstReason: reasons.first, in: language)
                 setBanner(.pluginNeedsRepair(reasons.first), isError: false)
             }
+            refreshAntigravityDiagnostics()
         } catch {
             let notice: BannerNotice
             if let rewindError = error as? RewindError {
                 notice = .pluginInstallFailedRewind(rewindError)
             } else {
                 notice = .pluginInstallFailedMessage(error.localizedDescription)
+            }
+            lastPluginInstallFailureNotice = notice
+            pluginStatusText = L10n.banner(notice, in: language)
+            setBanner(notice, isError: true)
+        }
+    }
+
+    public func uninstallAntigravityPlugin(purgeData: Bool = false) {
+        defer { mcpBinaryStateRevision &+= 1 }
+        do {
+            try AntigravityIntegration.uninstall(
+                dataDirectoryURL: paths.dataDirectoryURL,
+                configDirectoryURL: paths.antigravityConfigDirectoryURL,
+                purgeData: purgeData
+            )
+            lastPluginInstallFailureNotice = nil
+            refreshPluginStatus()
+            refreshAntigravityDiagnostics()
+            setBanner(.pluginUninstalled, isError: false)
+        } catch {
+            let notice: BannerNotice
+            if let rewindError = error as? RewindError {
+                notice = .pluginUninstallFailedRewind(rewindError)
+            } else {
+                notice = .pluginUninstallFailedMessage(error.localizedDescription)
             }
             lastPluginInstallFailureNotice = notice
             pluginStatusText = L10n.banner(notice, in: language)

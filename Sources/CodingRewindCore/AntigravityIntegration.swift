@@ -4,13 +4,253 @@
 import Darwin
 import Foundation
 
+public struct NodeRuntimeInfo: Equatable, Sendable {
+    public enum Source: String, Equatable, Sendable {
+        case systemNode
+        case antigravityBundledAgyNode
+    }
+
+    public let executableURL: URL
+    public let version: String
+    public let source: Source
+
+    public init(executableURL: URL, version: String, source: Source) {
+        self.executableURL = executableURL
+        self.version = version
+        self.source = source
+    }
+}
+
+public struct AntigravityRuntimeDiagnostics: Equatable, Sendable {
+    public let nodeRuntime: NodeRuntimeInfo?
+    public let nodeRequirementSatisfied: Bool
+    public let devToolsPortFileURL: URL
+    public let devToolsPortDetected: Bool
+    public let manualLaunchCommand: String
+
+    public init(
+        nodeRuntime: NodeRuntimeInfo?,
+        nodeRequirementSatisfied: Bool,
+        devToolsPortFileURL: URL,
+        devToolsPortDetected: Bool,
+        manualLaunchCommand: String
+    ) {
+        self.nodeRuntime = nodeRuntime
+        self.nodeRequirementSatisfied = nodeRequirementSatisfied
+        self.devToolsPortFileURL = devToolsPortFileURL
+        self.devToolsPortDetected = devToolsPortDetected
+        self.manualLaunchCommand = manualLaunchCommand
+    }
+}
+
 public enum AntigravityIntegration {
     public static let pluginName = "coding-rewind"
     public static let pluginVersion = "0.8.0"
+    public static let minimumNodeVersion: (major: Int, minor: Int) = (major: 22, minor: 13)
+    public static let manualCDPStartupCommand = "open -a Antigravity --args --remote-debugging-port=0"
 
     public enum Status: Equatable, Sendable {
         case installed(pluginDirectoryURL: URL)
         case needsInstallOrRepair(reasons: [String])
+    }
+
+    public static func isSupportedNodeVersion(_ raw: String) -> Bool {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        let coreVersion = trimmed.prefix { $0 != "-" && $0 != "+" }
+        let parts = coreVersion.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2 && parts.count <= 3 else { return false }
+        for part in parts {
+            guard !part.isEmpty,
+                  part.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }) else {
+                return false
+            }
+        }
+        guard let major = Int(parts[0]), let minor = Int(parts[1]) else {
+            return false
+        }
+        if major > minimumNodeVersion.major {
+            return true
+        }
+        return major == minimumNodeVersion.major && minor >= minimumNodeVersion.minor
+    }
+
+    public static func resolveNodeRuntime(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        versionRunner: ((URL) -> String?)? = nil
+    ) -> NodeRuntimeInfo? {
+        inspectNodeCandidates(
+            environment: environment,
+            homeDirectoryURL: homeDirectoryURL,
+            versionRunner: versionRunner
+        ).supported
+    }
+
+    public static func inspectRuntimeDiagnostics(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser,
+        versionRunner: ((URL) -> String?)? = nil
+    ) -> AntigravityRuntimeDiagnostics {
+        let inspected = inspectNodeCandidates(
+            environment: environment,
+            homeDirectoryURL: homeDirectoryURL,
+            versionRunner: versionRunner
+        )
+        let portFileURL = devToolsPortFileURL(
+            environment: environment,
+            homeDirectoryURL: homeDirectoryURL
+        )
+        return AntigravityRuntimeDiagnostics(
+            nodeRuntime: inspected.supported ?? inspected.firstDetected,
+            nodeRequirementSatisfied: inspected.supported != nil,
+            devToolsPortFileURL: portFileURL,
+            devToolsPortDetected: hasValidDevToolsPortFile(at: portFileURL),
+            manualLaunchCommand: manualCDPStartupCommand
+        )
+    }
+
+    private static func inspectNodeCandidates(
+        environment: [String: String],
+        homeDirectoryURL: URL,
+        versionRunner: ((URL) -> String?)?
+    ) -> (supported: NodeRuntimeInfo?, firstDetected: NodeRuntimeInfo?) {
+        let fm = FileManager.default
+        let runner = versionRunner ?? readNodeVersion(at:)
+        var candidates: [(url: URL, source: NodeRuntimeInfo.Source)] = []
+        var seenPaths: Set<String> = []
+
+        func appendCandidate(_ url: URL, source: NodeRuntimeInfo.Source) {
+            let standardized = url.standardizedFileURL
+            if seenPaths.insert(standardized.path).inserted {
+                candidates.append((standardized, source))
+            }
+        }
+
+        if let rawPath = environment["PATH"], !rawPath.isEmpty {
+            for rawDir in rawPath.split(separator: ":") {
+                let dir = String(rawDir).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !dir.isEmpty else { continue }
+                let expanded = (dir as NSString).expandingTildeInPath
+                let candidate = URL(fileURLWithPath: expanded, isDirectory: true)
+                    .appendingPathComponent("node", isDirectory: false)
+                appendCandidate(candidate, source: .systemNode)
+            }
+        }
+        appendCandidate(URL(fileURLWithPath: "/opt/homebrew/bin/node", isDirectory: false), source: .systemNode)
+        appendCandidate(URL(fileURLWithPath: "/usr/local/bin/node", isDirectory: false), source: .systemNode)
+        appendCandidate(
+            homeDirectoryURL.standardizedFileURL
+                .appendingPathComponent("Library/Application Support/Antigravity/bin/agy-node", isDirectory: false),
+            source: .antigravityBundledAgyNode
+        )
+
+        var firstDetected: NodeRuntimeInfo?
+        for candidate in candidates {
+            guard fm.isExecutableFile(atPath: candidate.url.path),
+                  let rawVersion = runner(candidate.url) else {
+                continue
+            }
+            let cleanedVersion = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanedVersion.isEmpty else { continue }
+            let info = NodeRuntimeInfo(
+                executableURL: candidate.url,
+                version: cleanedVersion,
+                source: candidate.source
+            )
+            if firstDetected == nil {
+                firstDetected = info
+            }
+            if isSupportedNodeVersion(cleanedVersion) {
+                return (info, firstDetected)
+            }
+        }
+        return (nil, firstDetected)
+    }
+
+    private static func readNodeVersion(at executableURL: URL) -> String? {
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = ["--version"]
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let deadline = Date().addingTimeInterval(2.0)
+        while process.isRunning && Date() < deadline {
+            usleep(10_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+            return nil
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            return nil
+        }
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
+    }
+
+    private static func devToolsPortFileURL(
+        environment: [String: String],
+        homeDirectoryURL: URL
+    ) -> URL {
+        for key in ["ANTIGRAVITY_CDP_PORT_FILE", "AGY_BROWSER_ACTIVE_PORT_FILE"] {
+            if let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                let expanded = (raw as NSString).expandingTildeInPath
+                return URL(fileURLWithPath: expanded, isDirectory: false).standardizedFileURL
+            }
+        }
+        if let rawUserDataDir = environment["ANTIGRAVITY_USER_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawUserDataDir.isEmpty {
+            let expanded = (rawUserDataDir as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true)
+                .appendingPathComponent("DevToolsActivePort", isDirectory: false)
+                .standardizedFileURL
+        }
+        return homeDirectoryURL.standardizedFileURL
+            .appendingPathComponent("Library/Application Support/Antigravity/DevToolsActivePort", isDirectory: false)
+    }
+
+    private static func hasValidDevToolsPortFile(at url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return false
+        }
+        let firstLine = text.split(whereSeparator: \.isNewline).first
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        guard !firstLine.isEmpty,
+              firstLine.unicodeScalars.allSatisfy({ $0.value >= 0x30 && $0.value <= 0x39 }),
+              let port = Int(firstLine),
+              port > 0 && port <= 65535 else {
+            return false
+        }
+        return true
+    }
+
+    private static func isAllowedPaneNodeCommand(_ command: String, fileManager: FileManager = .default) -> Bool {
+        if command == "node" {
+            return true
+        }
+        guard command.hasPrefix("/"),
+              command.hasSuffix("/node") || command.hasSuffix("/agy-node") else {
+            return false
+        }
+        return fileManager.isExecutableFile(atPath: command)
     }
 
     public static func stableSidecarBinaryURL(in dataDirectoryURL: URL) -> URL {
@@ -37,14 +277,60 @@ public enum AntigravityIntegration {
         return fileManager.fileExists(atPath: mainURL.path, isDirectory: &isDir) && !isDir.boolValue
     }
 
+    package static func canonicalURL(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        var current = standardized
+        var trailingComponents: [String] = []
+        while true {
+            if let resolved = realpath(current.path, nil) {
+                defer { free(resolved) }
+                var result = URL(fileURLWithPath: String(cString: resolved))
+                for component in trailingComponents.reversed() {
+                    result.appendPathComponent(component)
+                }
+                return result.standardizedFileURL
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path {
+                return standardized
+            }
+            trailingComponents.append(current.lastPathComponent)
+            current = parent
+        }
+    }
+
+    private static func isStrictAncestor(_ ancestor: URL, of descendant: URL) -> Bool {
+        let ancestorPath = ancestor.standardizedFileURL.path
+        let descendantPath = descendant.standardizedFileURL.path
+        guard ancestorPath != descendantPath else { return false }
+        if ancestorPath == "/" {
+            return descendantPath.hasPrefix("/")
+        }
+        return descendantPath.hasPrefix(ancestorPath + "/")
+    }
+
     private static func isDisallowedPanePath(_ url: URL) -> Bool {
-        let candidates = [url.standardizedFileURL.path, url.resolvingSymlinksInPath().path]
+        let candidates = [url.standardizedFileURL.path, canonicalURL(url).path]
         return candidates.contains { $0.contains("/.build/") || $0.hasSuffix("/.build") }
     }
 
     public static func stagePaneDirectory(
         sourcePaneDirectoryURL: URL?,
         in dataDirectoryURL: URL
+    ) throws {
+        try stagePaneDirectory(
+            sourcePaneDirectoryURL: sourcePaneDirectoryURL,
+            in: dataDirectoryURL,
+            swapHandler: { from, to in
+                rename(from.path, to.path) == 0 ? 0 : errno
+            }
+        )
+    }
+
+    package static func stagePaneDirectory(
+        sourcePaneDirectoryURL: URL?,
+        in dataDirectoryURL: URL,
+        swapHandler: (_ from: URL, _ to: URL) -> Int32
     ) throws {
         let fm = FileManager.default
         let resolvedData = dataDirectoryURL.standardizedFileURL
@@ -58,7 +344,13 @@ public enum AntigravityIntegration {
         guard isValidSourcePaneDirectory(sourcePane, fileManager: fm) else {
             throw RewindError.ioError("Missing antigravity-pane/main.mjs in source directory")
         }
-        if sourcePane.resolvingSymlinksInPath() == destPane.resolvingSymlinksInPath() {
+        let canonicalSource = canonicalURL(sourcePane)
+        let canonicalDest = canonicalURL(destPane)
+        guard !isStrictAncestor(canonicalSource, of: canonicalDest),
+              !isStrictAncestor(canonicalDest, of: canonicalSource) else {
+            throw RewindError.ioError("Refusing to stage antigravity-pane when source and destination overlap")
+        }
+        if canonicalSource == canonicalDest {
             var info = stat()
             guard lstat(destPane.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
                 throw RewindError.ioError("Unsafe antigravity-pane directory")
@@ -94,19 +386,26 @@ public enum AntigravityIntegration {
                 let data = try Data(contentsOf: src)
                 try AtomicFile.writeData(data, to: dst, permissions: 0o644)
             }
-            if fm.fileExists(atPath: destPane.path) {
-                guard rename(destPane.path, backup.path) == 0 else {
-                    throw RewindError.ioError("Failed to prepare antigravity-pane replacement errno=\(errno)")
+            var existingDestInfo = stat()
+            if lstat(destPane.path, &existingDestInfo) == 0 {
+                let backupCode = swapHandler(destPane, backup)
+                guard backupCode == 0 else {
+                    throw RewindError.ioError("Failed to prepare antigravity-pane replacement errno=\(backupCode)")
                 }
-                if rename(staging.path, destPane.path) != 0 {
-                    let code = errno
+                let replaceCode = swapHandler(staging, destPane)
+                if replaceCode != 0 {
+                    var partialInfo = stat()
+                    if lstat(destPane.path, &partialInfo) == 0 {
+                        try? fm.removeItem(at: destPane)
+                    }
                     _ = rename(backup.path, destPane.path)
-                    throw RewindError.ioError("Failed to replace antigravity-pane errno=\(code)")
+                    throw RewindError.ioError("Failed to replace antigravity-pane errno=\(replaceCode)")
                 }
                 try? fm.removeItem(at: backup)
             } else {
-                guard rename(staging.path, destPane.path) == 0 else {
-                    throw RewindError.ioError("Failed to stage antigravity-pane errno=\(errno)")
+                let stageCode = swapHandler(staging, destPane)
+                guard stageCode == 0 else {
+                    throw RewindError.ioError("Failed to stage antigravity-pane errno=\(stageCode)")
                 }
             }
             _ = chmod(destPane.path, 0o700)
@@ -235,7 +534,8 @@ public enum AntigravityIntegration {
         sourceCLIBinaryURL: URL? = nil,
         sourceSidecarBinaryURL: URL? = nil,
         sourcePaneDirectoryURL: URL? = nil,
-        language: AppLanguage = .zhHans
+        language: AppLanguage = .zhHans,
+        nodeCommandOverride: String? = nil
     ) throws -> URL {
         let fm = FileManager.default
         let resolvedData = dataDirectoryURL.standardizedFileURL
@@ -346,8 +646,17 @@ public enum AntigravityIntegration {
         if hasPane {
             let paneSidecarDirectory = pluginDir.appendingPathComponent("sidecars/pane", isDirectory: true)
             try fm.createDirectory(at: paneSidecarDirectory, withIntermediateDirectories: true)
+            let trimmedNodeOverride = nodeCommandOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let paneCommand: String
+            if let trimmedNodeOverride, !trimmedNodeOverride.isEmpty {
+                paneCommand = trimmedNodeOverride
+            } else if let resolvedRuntime = resolveNodeRuntime() {
+                paneCommand = resolvedRuntime.executableURL.path
+            } else {
+                paneCommand = "node"
+            }
             let paneSidecar: [String: Any] = [
-                "command": "node",
+                "command": paneCommand,
                 "args": [
                     destPane.appendingPathComponent("main.mjs", isDirectory: false).path,
                     "--data-dir",
@@ -523,7 +832,7 @@ public enum AntigravityIntegration {
             if let data = try? Data(contentsOf: paneSidecarURL),
                let definition = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let command = definition["command"] as? String,
-               (command == "node" || (command.hasSuffix("/node") && fm.isExecutableFile(atPath: command))),
+               isAllowedPaneNodeCommand(command, fileManager: fm),
                definition["args"] as? [String] == [
                    expectedPane.appendingPathComponent("main.mjs", isDirectory: false).path,
                    "--data-dir",
@@ -552,6 +861,99 @@ public enum AntigravityIntegration {
         }
 
         return reasons
+    }
+
+    public static func hasInstalledArtifacts(
+        dataDirectoryURL: URL,
+        configDirectoryURL: URL
+    ) -> Bool {
+        let fm = FileManager.default
+        let resolvedData = dataDirectoryURL.standardizedFileURL
+        let resolvedConfig = configDirectoryURL.standardizedFileURL
+        let pluginDir = resolvedConfig
+            .appendingPathComponent("plugins", isDirectory: true)
+            .appendingPathComponent(pluginName, isDirectory: true)
+        var info = stat()
+        if lstat(pluginDir.path, &info) == 0
+            || lstat(stableSidecarBinaryURL(in: resolvedData).path, &info) == 0
+            || lstat(stablePaneDirectoryURL(in: resolvedData).path, &info) == 0 {
+            return true
+        }
+        let configURL = resolvedConfig.appendingPathComponent("config.json", isDirectory: false)
+        if fm.fileExists(atPath: configURL.path),
+           let data = try? Data(contentsOf: configURL),
+           let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let sidecars = config["sidecars"] as? [String: Any],
+           sidecars["coding-rewind/launcher"] != nil || sidecars["coding-rewind/pane"] != nil {
+            return true
+        }
+        return false
+    }
+
+    public static func uninstall(
+        dataDirectoryURL: URL,
+        configDirectoryURL: URL,
+        purgeData: Bool = false
+    ) throws {
+        let fm = FileManager.default
+        let resolvedData = dataDirectoryURL.standardizedFileURL
+        let resolvedConfig = configDirectoryURL.standardizedFileURL
+
+        let configURL = resolvedConfig.appendingPathComponent("config.json", isDirectory: false)
+        if fm.fileExists(atPath: configURL.path) {
+            guard var config = try JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any] else {
+                throw RewindError.ioError("Antigravity config.json must be a JSON object; configuration left unchanged")
+            }
+            if let rawSidecars = config["sidecars"] {
+                guard var sidecars = rawSidecars as? [String: Any] else {
+                    throw RewindError.ioError("Invalid Antigravity sidecars configuration type; configuration left unchanged")
+                }
+                var changed = false
+                for key in ["coding-rewind/launcher", "coding-rewind/pane"] where sidecars.removeValue(forKey: key) != nil {
+                    changed = true
+                }
+                if changed {
+                    config["sidecars"] = sidecars
+                    let updatedData = try JSONSerialization.data(
+                        withJSONObject: config,
+                        options: [.prettyPrinted, .sortedKeys]
+                    )
+                    try AtomicFile.writeData(updatedData, to: configURL)
+                }
+            }
+        }
+
+        let pluginDir = resolvedConfig
+            .appendingPathComponent("plugins", isDirectory: true)
+            .appendingPathComponent(pluginName, isDirectory: true)
+        var removalTargets: [URL] = [
+            pluginDir,
+            stableSidecarBinaryURL(in: resolvedData),
+            stablePaneDirectoryURL(in: resolvedData),
+            resolvedData.appendingPathComponent("handoff", isDirectory: true),
+            resolvedData.appendingPathComponent("antigravity-actions", isDirectory: true)
+        ]
+
+        if purgeData {
+            removalTargets.append(contentsOf: [
+                resolvedData.appendingPathComponent("config.json", isDirectory: false),
+                resolvedData.appendingPathComponent("hot_cache.json", isDirectory: false),
+                resolvedData.appendingPathComponent("outbox.jsonl", isDirectory: false),
+                resolvedData.appendingPathComponent("outbox.jsonl.lock", isDirectory: false),
+                resolvedData.appendingPathComponent("local_notes.json", isDirectory: false),
+                resolvedData.appendingPathComponent("places_cache.json", isDirectory: false),
+                resolvedData.appendingPathComponent("pending-remote-deletes.json", isDirectory: false),
+                resolvedData.appendingPathComponent("conversation-host.json", isDirectory: false),
+                resolvedData.appendingPathComponent("originals", isDirectory: true)
+            ])
+        }
+
+        for target in removalTargets {
+            var info = stat()
+            if lstat(target.path, &info) == 0 {
+                try fm.removeItem(at: target)
+            }
+        }
     }
 
     public static func verify(

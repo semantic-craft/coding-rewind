@@ -18,6 +18,8 @@ public enum AppCommand: Equatable, Sendable {
     case refreshHotStream
     case openMemosWeb
     case installOrRepairPlugin
+    case uninstallAntigravityPlugin
+    case refreshAntigravityDiagnostics
     case installOrRepairDSHPlugin
     case requestAccessibility
     case resetAccessibility
