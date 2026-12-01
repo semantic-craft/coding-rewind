@@ -1147,6 +1147,65 @@ struct SnippetRepositoryPlacesTests {
         let unplaced = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all, unplaced: true), now: now)
         #expect(unplaced.snippets.map(\.id) == ["rw-unplaced-ready", "rw-unplaced-synth"])
     }
+
+    @Test("listSnippets searchText matches sourceURL across active and archived snippets even when title and body omit the UUID")
+    func listSnippetsSearchMatchesSourceURLAcrossActiveAndArchived() async throws {
+        let ctx = try makeContext()
+        defer { try? FileManager.default.removeItem(at: ctx.dir); SnippetMockURLProtocol.unregister(suiteID: ctx.suiteID) }
+
+        let oldTime = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-200 * 3600))
+        let store = MemoStore([
+            "rw-conv-alpha-active": "#rewind/ready #source/antigravity\n\n> **Title:** Architecture Decision\n> **Source:** [Antigravity](conversation://conv-search-alpha) · \(oldTime)\n\nDecided to isolate session state from view projections.",
+            "rw-conv-alpha-archived": "#rewind/synthesized #source/antigravity\n\n> **Title:** Follow-up Summary\n> **Source:** [Antigravity](conversation://conv-search-alpha) · \(oldTime)\n\nCaptured migration notes after rollout.",
+            "rw-conv-beta-active": "#rewind/ready #source/antigravity\n\n> **Title:** Unrelated Thread\n> **Source:** [Antigravity](conversation://conv-search-beta) · \(oldTime)\n\nDifferent thread content without any shared identifiers."
+        ])
+        installMemoStoreHandler(suiteID: ctx.suiteID, store: store, createTime: oldTime)
+        let repo = SnippetRepository(paths: ctx.paths, environment: ctx.env, client: makeMockClient())
+
+        let all = try await repo.listSnippets(
+            SnippetQuery(windowHours: nil, status: .all, resultLimit: .bounded(500)),
+            now: now
+        )
+        #expect(all.snippets.count == 3)
+        #expect(all.snippets.first { $0.id == "rw-conv-alpha-active" }?.sourceURL == "conversation://conv-search-alpha")
+        #expect(all.snippets.first { $0.id == "rw-conv-alpha-archived" }?.sourceURL == "conversation://conv-search-alpha")
+        #expect(all.snippets.first { $0.id == "rw-conv-beta-active" }?.sourceURL == "conversation://conv-search-beta")
+
+        let alphaResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "conv-search-alpha",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(alphaResult.resolution == .online)
+        #expect(Set(alphaResult.snippets.map(\.id)) == ["rw-conv-alpha-active", "rw-conv-alpha-archived"])
+        #expect(alphaResult.snippets.count == 2)
+
+        let upperResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "CONV-SEARCH-ALPHA",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(Set(upperResult.snippets.map(\.id)) == ["rw-conv-alpha-active", "rw-conv-alpha-archived"])
+
+        let betaResult = try await repo.listSnippets(
+            SnippetQuery(
+                windowHours: nil,
+                status: .all,
+                searchText: "conv-search-beta",
+                resultLimit: .bounded(500)
+            ),
+            now: now
+        )
+        #expect(betaResult.snippets.map(\.id) == ["rw-conv-beta-active"])
+    }
 }
 
 private struct PlacesUnusedCapturer: SelectionCapturing {

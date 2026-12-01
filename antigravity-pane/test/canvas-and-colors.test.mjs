@@ -98,7 +98,13 @@ function filterSnippets(items, queryText) {
   if (color) list = list.filter((s) => colorOf(s) === color.toLowerCase());
   if (queryText) {
     const q = queryText.toLowerCase();
-    list = list.filter((s) => [s.title, s.verbatimText].filter(Boolean).join('\\n').toLowerCase().includes(q));
+    list = list.filter((s) =>
+      [s.title, s.verbatimText, s.sourceURL, s.conversationContext?.sessionID]
+        .filter(Boolean)
+        .join('\\n')
+        .toLowerCase()
+        .includes(q)
+    );
   }
   return list.slice(0, limit);
 }
@@ -1832,5 +1838,269 @@ test('full-stack startAntigravityPane wires canvas RPC stash (with dedup), setCo
     await roApp.shutdown();
     await roMockCdp.close();
     fs.rmSync(roDir, { recursive: true, force: true });
+  }
+});
+
+test('startAntigravityPane RPC init/snippets.list includes archived and #source/macos conversation snippets and snippets.stash deduplicates against them', async () => {
+  const dir = makeTempDir();
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  const cli = createStatefulColorCli(dir, {
+    snippets: [
+      {
+        id: 'sn-archived',
+        status: 'synthesized',
+        sourcePlatform: 'antigravity',
+        title: 'Archived Session Note',
+        color: 'purple',
+        tags: ['rewind/synthesized', 'source/antigravity', 'color/purple'],
+        places: [],
+        sourceTitle: 'Archived Session',
+        sourceURL: 'conversation://conv-archived',
+        verbatimText: 'Archived architectural summary from earlier session',
+        createdAt: '2026-12-01T10:00:00Z',
+        messageAnchor: { stepIndex: 11, turnIndex: 3, role: 'assistant' },
+        notes: [],
+      },
+      {
+        id: 'sn-macos',
+        status: 'ready',
+        sourcePlatform: 'macos',
+        title: 'MacOS Captured Snippet',
+        color: 'blue',
+        tags: ['rewind/ready', 'source/macos', 'color/blue'],
+        places: [],
+        sourceTitle: 'Archived Session',
+        sourceURL: 'conversation://conv-archived',
+        verbatimText: 'Captured from macOS hotkey inside Antigravity',
+        createdAt: '2026-12-01T10:05:00Z',
+        messageAnchor: { stepIndex: 15, turnIndex: 4, role: 'user' },
+        notes: [],
+      },
+      {
+        id: 'sn-other-conv',
+        status: 'ready',
+        sourcePlatform: 'antigravity',
+        title: 'Other Chat Snippet',
+        color: 'amber',
+        tags: ['rewind/ready', 'source/antigravity', 'color/amber'],
+        places: [],
+        sourceTitle: 'Other Session',
+        sourceURL: 'conversation://conv-other',
+        verbatimText: 'Unrelated conversation content',
+        createdAt: '2026-12-01T10:10:00Z',
+        messageAnchor: { stepIndex: 11, turnIndex: 3, role: 'assistant' },
+        notes: [],
+      },
+    ],
+  });
+  const mockCdp = await startRpcMockCdpServer({
+    conversationId: 'conv-archived',
+    conversationTitle: 'Archived Session',
+  });
+  fs.writeFileSync(portFile, `${mockCdp.port}\n/devtools/browser/archived\n`, 'utf8');
+
+  const app = await startAntigravityPane({
+    dataDir,
+    cliBin: cli.scriptPath,
+    portFile,
+    webPort: 0,
+    webToken: 'archived-dedup-token',
+    version: '0.8.0',
+    pollIntervalMs: 0,
+    actionPollIntervalMs: 0,
+  });
+
+  try {
+    await app.cdpHost.ready;
+
+    const initReply = await mockCdp.invokeBinding('init', { conversationId: 'conv-archived' });
+    assert.equal(initReply.ok, true);
+
+    const listReply = await mockCdp.invokeBinding('snippets.list', {
+      conversationId: 'conv-archived',
+    });
+    assert.equal(listReply.ok, true);
+
+    const stashArchived = await mockCdp.invokeBinding('snippets.stash', {
+      conversationId: 'conv-archived',
+      conversationTitle: 'Archived Session',
+      text: 'Archived architectural summary from earlier session',
+      stepIndex: 11,
+      turnIndex: 3,
+      role: 'assistant',
+    });
+    assert.equal(stashArchived.ok, true);
+
+    const stashMacos = await mockCdp.invokeBinding('snippets.stash', {
+      conversationId: 'conv-archived',
+      conversationTitle: 'Archived Session',
+      text: 'Captured from macOS hotkey inside Antigravity',
+      stepIndex: 15,
+      turnIndex: 4,
+      role: 'user',
+    });
+    assert.equal(stashMacos.ok, true);
+
+    assert.deepEqual(
+      {
+        initIds: initReply.payload.snippets.map((s) => s.id).sort(),
+        listIds: listReply.payload.snippets.map((s) => s.id).sort(),
+        archivedDedup: stashArchived.payload.deduplicated,
+        archivedId: stashArchived.payload.snippet?.id,
+        macosDedup: stashMacos.payload.deduplicated,
+        macosId: stashMacos.payload.snippet?.id,
+        createCallCount: cli.readCalls().filter((c) => c.args[0] === 'create').length,
+      },
+      {
+        initIds: ['sn-archived', 'sn-macos'],
+        listIds: ['sn-archived', 'sn-macos'],
+        archivedDedup: true,
+        archivedId: 'sn-archived',
+        macosDedup: true,
+        macosId: 'sn-macos',
+        createCallCount: 0,
+      }
+    );
+  } finally {
+    await app.shutdown();
+    await mockCdp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inject-client mounts assistant bookmark button inside agy-powertools localized native action bar instead of fallback container', async () => {
+  const settings = {
+    canvasButtonsEnabled: true,
+    showOnUser: true,
+    showOnAssistant: true,
+    defaultColor: 'amber',
+  };
+  const harness = createCanvasHarness({
+    pathname: '/c/conv-localized-bar',
+    rpcHandler: (method) => {
+      if (method === 'init') {
+        return { version: '0.8.0', settings, readOnly: false, snippets: [] };
+      }
+      if (method === 'snippets.list') {
+        return { ok: true, snippets: [] };
+      }
+      throw new Error('Unexpected RPC: ' + method);
+    },
+  });
+
+  const { doc, api } = harness;
+  try {
+    await flush();
+
+    const agentMsg = doc.body.appendChild(doc.createElement('div'));
+    agentMsg.setAttribute('data-testid', 'agent-response');
+    agentMsg.setAttribute('data-step-index', '6');
+    const preBlock = agentMsg.appendChild(doc.createElement('pre'));
+    const codeCopyBtn = preBlock.appendChild(doc.createElement('button'));
+    codeCopyBtn.setAttribute('aria-label', '复制');
+    codeCopyBtn.setAttribute('data-agy-original-aria-label', 'Copy');
+    const bodyP = agentMsg.appendChild(doc.createElement('p'));
+    bodyP.textContent = 'Localized assistant answer with agy-powertools labels';
+
+    const nativeBar = agentMsg.appendChild(doc.createElement('div'));
+    const localizedCopyBtn = nativeBar.appendChild(doc.createElement('button'));
+    localizedCopyBtn.setAttribute('aria-label', '复制');
+    localizedCopyBtn.setAttribute('data-agy-original-aria-label', 'Copy');
+    const localizedBadBtn = nativeBar.appendChild(doc.createElement('button'));
+    localizedBadBtn.setAttribute('aria-label', '糟糕的回复');
+    localizedBadBtn.setAttribute('data-agy-original-aria-label', 'Bad response');
+
+    const copyOnlyMsg = doc.body.appendChild(doc.createElement('div'));
+    copyOnlyMsg.setAttribute('data-testid', 'agent-response');
+    copyOnlyMsg.setAttribute('data-step-index', '8');
+    const copyOnlyPre = copyOnlyMsg.appendChild(doc.createElement('pre'));
+    const copyOnlyCodeBtn = copyOnlyPre.appendChild(doc.createElement('button'));
+    copyOnlyCodeBtn.setAttribute('aria-label', '复制');
+    copyOnlyCodeBtn.setAttribute('data-agy-original-aria-label', 'Copy');
+    const copyOnlyP = copyOnlyMsg.appendChild(doc.createElement('p'));
+    copyOnlyP.textContent = 'Assistant message whose native bar only exposes localized Copy';
+    const copyOnlyBar = copyOnlyMsg.appendChild(doc.createElement('div'));
+    const copyOnlyActionBtn = copyOnlyBar.appendChild(doc.createElement('button'));
+    copyOnlyActionBtn.setAttribute('aria-label', '复制');
+    copyOnlyActionBtn.setAttribute('data-agy-original-aria-label', 'Copy');
+
+    api.syncCanvasButtons();
+
+    assert.equal(nativeBar.querySelectorAll('[data-coding-rewind-btn]').length, 1);
+    assert.equal(agentMsg.querySelectorAll('[data-coding-rewind-inline-actions]').length, 0);
+    assert.equal(preBlock.querySelectorAll('[data-coding-rewind-btn]').length, 0);
+
+    assert.equal(copyOnlyBar.querySelectorAll('[data-coding-rewind-btn]').length, 1);
+    assert.equal(copyOnlyMsg.querySelectorAll('[data-coding-rewind-inline-actions]').length, 0);
+    assert.equal(copyOnlyPre.querySelectorAll('[data-coding-rewind-btn]').length, 0);
+  } finally {
+    api.dispose();
+  }
+});
+
+test('inject-client openColorPopover localizes color dot aria-label and title under zh-CN', async () => {
+  const settings = {
+    canvasButtonsEnabled: true,
+    showOnUser: true,
+    showOnAssistant: true,
+    defaultColor: 'amber',
+  };
+  const savedSnippets = [
+    {
+      id: 'sn-zh-color',
+      color: 'amber',
+      verbatimText: 'Localized popover test message',
+      messageAnchor: { stepIndex: 4, role: 'assistant' },
+    },
+  ];
+  const harness = createCanvasHarness({
+    pathname: '/c/conv-zh-popover',
+    rpcHandler: (method) => {
+      if (method === 'init') {
+        return { version: '0.8.0', settings, readOnly: false, snippets: savedSnippets };
+      }
+      if (method === 'snippets.list') {
+        return { ok: true, snippets: savedSnippets };
+      }
+      throw new Error('Unexpected RPC: ' + method);
+    },
+  });
+
+  const { doc, sandbox, api } = harness;
+  try {
+    assert.equal(sandbox.navigator.language, 'zh-CN');
+    await flush();
+
+    const agentMsg = doc.body.appendChild(doc.createElement('div'));
+    agentMsg.setAttribute('data-testid', 'agent-response');
+    agentMsg.setAttribute('data-step-index', '4');
+    agentMsg.textContent = 'Localized popover test message';
+    const nativeBar = agentMsg.appendChild(doc.createElement('div'));
+    const goodBtn = nativeBar.appendChild(doc.createElement('button'));
+    goodBtn.setAttribute('aria-label', 'Good response');
+
+    api.syncCanvasButtons();
+    const btn = nativeBar.querySelector('[data-coding-rewind-btn]');
+    assert.ok(btn);
+    btn.click();
+
+    const popover = doc.querySelector('[data-coding-rewind-popover]');
+    assert.ok(popover);
+    const amberDot = popover.querySelector('[data-coding-rewind-color-opt="amber"]');
+    assert.ok(amberDot);
+    assert.equal(amberDot.getAttribute('aria-label'), '琥珀');
+    assert.equal(amberDot.getAttribute('title'), '琥珀');
+
+    for (const colorKey of VALID_COLORS) {
+      const dot = popover.querySelector(`[data-coding-rewind-color-opt="${colorKey}"]`);
+      assert.ok(dot);
+      assert.notEqual(dot.getAttribute('aria-label'), colorKey);
+      assert.notEqual(dot.getAttribute('title'), colorKey);
+      assert.equal(dot.getAttribute('aria-label'), dot.getAttribute('title'));
+    }
+  } finally {
+    api.dispose();
   }
 });
