@@ -560,7 +560,7 @@ struct CodingRewindCoreTests {
         let repository = SnippetRepository(paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1"])
         do {
             let lease = try queue.beginOriginalOperation(clipID: clipID)
-            defer { withExtendedLifetime(lease) {} }
+            defer { lease.release() }
             await #expect(throws: RewindError.originalBusy) {
                 try await repository.deleteSnippet(id: clipID)
             }
@@ -576,6 +576,41 @@ struct CodingRewindCoreTests {
             try queue.replaceEntry(snapshot, with: metadataEdit)
         }
         #expect(queue.loadEntries().isEmpty)
+    }
+
+    @Test("OriginalOperationLease release deterministically unlocks and is idempotent across fd reuse")
+    func originalLeaseReleaseIsDeterministicAndIdempotent() throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let queue = OfflineOutbox(fileURL: paths.outboxFileURL)
+        let clipID = "rw-original-lease-idempotent"
+
+        let first = try queue.beginOriginalOperation(clipID: clipID)
+        try withExtendedLifetime(first) {
+            #expect(throws: RewindError.originalBusy) {
+                _ = try queue.beginOriginalOperation(clipID: clipID)
+            }
+
+            first.release()
+
+            let second = try queue.beginOriginalOperation(clipID: clipID)
+            defer { second.release() }
+
+            first.release()
+
+            #expect(throws: RewindError.originalBusy) {
+                _ = try queue.beginOriginalOperation(clipID: clipID)
+            }
+
+            second.release()
+
+            let third = try queue.beginOriginalOperation(clipID: clipID)
+            third.release()
+        }
     }
 
     @Test("Overlapping capture requests create one offline clip")

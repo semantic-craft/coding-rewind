@@ -2,6 +2,7 @@
 
 import Darwin
 import Foundation
+import os
 import Security
 
 public enum AtomicFile {
@@ -473,15 +474,26 @@ public struct OutboxEntry: Codable, Equatable, Sendable {
 }
 
 final class OriginalOperationLease: Sendable {
-    private let fd: Int32
+    private let fdLock: OSAllocatedUnfairLock<Int32>
     let clipID: String
 
     init(fd: Int32, clipID: String) {
-        self.fd = fd
+        self.fdLock = OSAllocatedUnfairLock(initialState: fd)
         self.clipID = clipID
     }
 
-    deinit { close(fd) }
+    func release() {
+        fdLock.withLock { fd in
+            guard fd >= 0 else { return }
+            let descriptor = fd
+            fd = -1
+            close(descriptor)
+        }
+    }
+
+    deinit {
+        release()
+    }
 }
 
 public struct OfflineOutbox: Sendable {
@@ -579,11 +591,10 @@ public struct OfflineOutbox: Sendable {
         _ entry: OutboxEntry, using client: MemosClient, baseURL: URL, token: String,
         originalLease: OriginalOperationLease? = nil
     ) async throws -> (entry: OutboxEntry, card: RewindCard) {
-        let lease = try entry.original.map { _ in
-            if let originalLease, originalLease.clipID == entry.clientClipId { return originalLease }
-            return try beginOriginalOperation(clipID: entry.clientClipId)
-        }
-        defer { withExtendedLifetime(lease) {} }
+        let ownedLease = (entry.original != nil && originalLease?.clipID != entry.clientClipId)
+            ? try beginOriginalOperation(clipID: entry.clientClipId)
+            : nil
+        defer { ownedLease?.release() }
         let sending = if entry.original != nil {
             try withFileLock {
                 var current = loadEntries()

@@ -1108,7 +1108,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public func deleteSnippet(id: String) async throws -> SnippetDeletionResult {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
         let lease = try outbox.beginOriginalOperation(clipID: normalizedID)
-        defer { withExtendedLifetime(lease) {} }
+        defer { lease.release() }
         if let entry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
             let requiresRemoteDelete = entry.originalUploadAttempted == true
             guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {

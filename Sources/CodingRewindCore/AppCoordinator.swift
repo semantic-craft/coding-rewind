@@ -895,7 +895,7 @@ public final class AppCoordinator {
             let hasContext = preferences.includeContext && context?.isEmpty == false
             let clientClipId = MemosWireFormat.makeClientClipID(now: capturedAt)
             let originalLease = try original.map { _ in try outbox.beginOriginalOperation(clipID: clientClipId) }
-            defer { withExtendedLifetime(originalLease) {} }
+            defer { originalLease?.release() }
             deletedClipIDs.remove(clientClipId)
             archivedClipIDs.remove(clientClipId)
             let rawContent = try MemosWireFormat.formatRawMemoContent(
@@ -1665,7 +1665,7 @@ public final class AppCoordinator {
         for card in targets {
             do {
                 let lease = try outbox.beginOriginalOperation(clipID: card.id)
-                defer { withExtendedLifetime(lease) {} }
+                defer { lease.release() }
                 let pendingEntry = outbox.loadEntries().first { $0.clientClipId == card.id }
                 let isPending = card.isOfflinePending || pendingEntry != nil
                 let requiresRemoteDelete = pendingEntry?.originalUploadAttempted == true
