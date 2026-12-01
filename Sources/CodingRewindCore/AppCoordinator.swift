@@ -262,7 +262,7 @@ public final class AppCoordinator {
     public private(set) var isCapturingSelection = false
     private var activeExternalCaptureCount = 0
     private var latestRefreshRequest = 0
-    private var localCardsRevision = 0
+    @ObservationIgnored var localCardsRevision = 0
     public var markSynthesizedOnLaunch = false
     private struct RefreshTicket {
         let request: Int
@@ -300,7 +300,7 @@ public final class AppCoordinator {
     public internal(set) var placePicker: PlacePickerState?
     public var focusedRecordID: String?
     @ObservationIgnored var libraryRevision = 0
-    @ObservationIgnored var pendingPlacePatchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var pendingPlacePatchTasks: [String: Task<Bool, Never>] = [:]
     @ObservationIgnored var remappedSnippetIDs: [String: String] = [:]
     public var libraryScope: LibraryScope = .all {
         didSet {

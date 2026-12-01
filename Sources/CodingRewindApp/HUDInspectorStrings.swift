@@ -242,4 +242,102 @@ extension AppStrings {
             return "Directly create and send a new chat in \(host.displayName) using this draft"
         }
     }
+
+    static func inspectorEditMetadataButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "编辑"
+        case .en: return "Edit"
+        }
+    }
+
+    static func inspectorEditMetadataHelp(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "编辑标题、会话、摘要、关键词与标签"
+        case .en: return "Edit title, session, summary, keywords, and custom tags"
+        }
+    }
+
+    static func metadataTitleLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "标题"
+        case .en: return "Title"
+        }
+    }
+
+    static func metadataTitlePlaceholder(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "可选标题"
+        case .en: return "Optional title"
+        }
+    }
+
+    static func metadataSessionLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "会话"
+        case .en: return "Session"
+        }
+    }
+
+    static func metadataSessionPlaceholder(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "会话主题"
+        case .en: return "Session topic"
+        }
+    }
+
+    static func metadataContextLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "摘要"
+        case .en: return "Summary"
+        }
+    }
+
+    static func metadataContextPlaceholder(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "上下文摘要"
+        case .en: return "Context summary"
+        }
+    }
+
+    static func metadataKeywordsLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "关键词"
+        case .en: return "Keywords"
+        }
+    }
+
+    static func metadataKeywordsPlaceholder(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "逗号分隔，例如 swift, actor"
+        case .en: return "Comma-separated, e.g. swift, actor"
+        }
+    }
+
+    static func metadataCustomTagsLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "标签"
+        case .en: return "Tags"
+        }
+    }
+
+    static func metadataCustomTagsPlaceholder(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "空格或逗号分隔，例如 swift concurrency"
+        case .en: return "Space or comma-separated, e.g. swift concurrency"
+        }
+    }
+
+    static func metadataCustomTagsPlaceHint(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "位置标签（#project/* 等）仍由位置标签条管理。"
+        case .en: return "Places (#project/*, etc.) stay managed in Place chips."
+        }
+    }
+
+    static func metadataSaveButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "保存"
+        case .en: return "Save"
+        }
+    }
 }

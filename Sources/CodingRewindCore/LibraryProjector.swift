@@ -494,10 +494,13 @@ public enum LibraryProjector {
             locator: locator,
             context: context
         )
+        let normalizedMetadataTitle: String?
         let resolvedTitle: String
         if let rawTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty {
+            normalizedMetadataTitle = rawTitle
             resolvedTitle = rawTitle
         } else {
+            normalizedMetadataTitle = nil
             resolvedTitle = collapseSingleLine(entry.verbatimMarkdown, maxChars: 80) ?? entry.sourceTitle
         }
         let eyebrow = collapseSingleLine(context?.prompt, maxChars: 100)
@@ -529,7 +532,8 @@ public enum LibraryProjector {
             isQueuedOffline: entry.isQueuedOffline,
             createdAt: entry.createdAt,
             hasOriginal: entry.hasOriginal,
-            messageAnchor: entry.messageAnchor ?? context?.messageAnchor
+            messageAnchor: entry.messageAnchor ?? context?.messageAnchor,
+            metadataTitle: normalizedMetadataTitle
         )
     }
 
@@ -747,7 +751,8 @@ public enum LibraryProjector {
             isQueuedOffline: item.isQueuedOffline,
             createdAt: item.createdAt,
             hasOriginal: item.hasOriginal,
-            messageAnchor: item.messageAnchor
+            messageAnchor: item.messageAnchor,
+            metadataTitle: item.metadataTitle
         )
     }
 

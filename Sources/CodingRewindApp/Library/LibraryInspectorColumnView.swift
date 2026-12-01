@@ -20,6 +20,7 @@ struct LibraryInspectorColumnView: View {
 
     @State private var draftNoteText = ""
     @State private var isTurnsExpanded = true
+    @State private var isEditingMetadata = false
 
     private var resolvedDetail: CardDetail? {
         switch detailState {
@@ -35,7 +36,17 @@ struct LibraryInspectorColumnView: View {
             if let item {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        LibraryInspectorHeaderSection(item: item, placeTitle: placeTitle, language: language, onCopySessionID: onCopySessionID, onWakeAntigravity: onWakeAntigravity, onWakeDSH: onWakeDSH, onIntent: onIntent)
+                        LibraryInspectorHeaderSection(
+                            item: item,
+                            isLocked: isLocked,
+                            isEditingMetadata: $isEditingMetadata,
+                            placeTitle: placeTitle,
+                            language: language,
+                            onCopySessionID: onCopySessionID,
+                            onWakeAntigravity: onWakeAntigravity,
+                            onWakeDSH: onWakeDSH,
+                            onIntent: onIntent
+                        )
                         Divider()
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -72,7 +83,15 @@ struct LibraryInspectorColumnView: View {
                 }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onChange(of: item?.id) { _, _ in draftNoteText = "" }
+        .onChange(of: item?.id) { _, _ in
+            draftNoteText = ""
+            isEditingMetadata = false
+        }
+        .onChange(of: isLocked) { _, locked in
+            if locked {
+                isEditingMetadata = false
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.inspector")
     }
@@ -81,6 +100,8 @@ struct LibraryInspectorColumnView: View {
 @MainActor
 private struct LibraryInspectorHeaderSection: View {
     let item: LibraryClipItem
+    let isLocked: Bool
+    @Binding var isEditingMetadata: Bool
     let placeTitle: (PlaceRef) -> String
     let language: AppLanguage
     let onCopySessionID: @MainActor (String) -> Void
@@ -88,9 +109,68 @@ private struct LibraryInspectorHeaderSection: View {
     let onWakeDSH: @MainActor () -> Void
     let onIntent: @MainActor (LibraryUserIntent) -> Void
 
+    private var hasMetadataLines: Bool {
+        (item.sessionTopic?.isEmpty == false)
+            || (item.contextSummary?.isEmpty == false)
+            || !item.keywords.isEmpty
+            || !item.customTags.isEmpty
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(item.title).font(.title3.weight(.semibold)).textSelection(.enabled)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.title).font(.title3.weight(.semibold)).textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button(AppStrings.inspectorEditMetadataButton(in: language)) {
+                    isEditingMetadata.toggle()
+                }
+                .rewindButtonRole(.toolbar)
+                .focusEffectDisabled()
+                .font(.system(size: 11, weight: isEditingMetadata ? .semibold : .medium))
+                .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.secondary)
+                .disabled(isLocked)
+                .accessibilityIdentifier("library.inspector.editMetadata")
+                .help(AppStrings.libraryEditMetadataHelp(in: language))
+            }
+            if isEditingMetadata {
+                SnippetMetadataEditorView(
+                    initialDraft: SnippetMetadataDraft(item: item),
+                    isDisabled: isLocked,
+                    language: language,
+                    accessibilityPrefix: "library.inspector.metadata",
+                    onSave: { patch in
+                        onIntent(.updateMetadata(clipID: item.id, patch: patch))
+                        isEditingMetadata = false
+                    },
+                    onCancel: {
+                        isEditingMetadata = false
+                    }
+                )
+            } else if hasMetadataLines {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let sessionTopic = item.sessionTopic, !sessionTopic.isEmpty {
+                        metadataLine(label: AppStrings.metadataSessionLabel(in: language), value: sessionTopic)
+                    }
+                    if let contextSummary = item.contextSummary, !contextSummary.isEmpty {
+                        metadataLine(label: AppStrings.metadataContextLabel(in: language), value: contextSummary)
+                    }
+                    if !item.keywords.isEmpty {
+                        metadataLine(
+                            label: AppStrings.metadataKeywordsLabel(in: language),
+                            value: item.keywords.joined(separator: ", ")
+                        )
+                    }
+                    if !item.customTags.isEmpty {
+                        metadataLine(
+                            label: AppStrings.metadataCustomTagsLabel(in: language),
+                            value: item.customTags.map { "#\($0)" }.joined(separator: " ")
+                        )
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .librarySurface(cornerRadius: 7, fillOpacity: 0.04)
+            }
             HStack(spacing: 6) {
                 LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
                 Text(item.sourceTitle).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
@@ -121,6 +201,20 @@ private struct LibraryInspectorHeaderSection: View {
                     }
                 }
             }
+        }
+    }
+
+    private func metadataLine(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 11))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

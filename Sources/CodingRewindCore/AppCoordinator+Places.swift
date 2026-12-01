@@ -165,11 +165,24 @@ extension AppCoordinator {
     }
 
     public func addPlace(_ ref: PlaceRef, to snippetID: String) async {
-        await applyPlacePatch(SnippetMetadataPatch(addTags: [ref.tag]), to: snippetID)
+        _ = await applyPlacePatch(SnippetMetadataPatch(addTags: [ref.tag]), to: snippetID)
     }
 
     public func removePlace(_ ref: PlaceRef, from snippetID: String) async {
-        await applyPlacePatch(SnippetMetadataPatch(removeTags: [ref.tag]), to: snippetID)
+        _ = await applyPlacePatch(SnippetMetadataPatch(removeTags: [ref.tag]), to: snippetID)
+    }
+
+    @discardableResult
+    public func updateSnippetMetadata(id: String, patch: SnippetMetadataPatch) async -> Bool {
+        let canonicalID = canonicalSnippetID(for: id)
+        guard !isCardLocked(id), !isCardLocked(canonicalID) else {
+            setBanner(.cardsLockedByActiveConversation, isError: true)
+            return false
+        }
+        guard !patch.isEmpty else {
+            return false
+        }
+        return await applyPlacePatch(patch, to: id)
     }
 
     func currentPlaces(of snippetID: String) -> [PlaceRef] {
@@ -179,31 +192,33 @@ extension AppCoordinator {
             ?? []
     }
 
-    func applyPlacePatch(_ patch: SnippetMetadataPatch, to snippetID: String) async {
+    @discardableResult
+    func applyPlacePatch(_ patch: SnippetMetadataPatch, to snippetID: String) async -> Bool {
         let initialKey = canonicalSnippetID(for: snippetID)
         let priorTask = pendingPlacePatchTasks[initialKey]
-        let task = Task<Void, Never> { @MainActor [weak self] in
+        let task = Task<Bool, Never> { @MainActor [weak self] in
             if let priorTask {
-                await priorTask.value
+                _ = await priorTask.value
             }
-            guard let self else { return }
+            guard let self else { return false }
             let targetID = self.canonicalSnippetID(for: snippetID)
-            await self.executePlacePatch(patch, targetID: targetID, originalID: snippetID)
+            return await self.executePlacePatch(patch, targetID: targetID, originalID: snippetID)
         }
         pendingPlacePatchTasks[initialKey] = task
-        await task.value
+        let succeeded = await task.value
         for (key, pending) in pendingPlacePatchTasks where pending == task {
             pendingPlacePatchTasks.removeValue(forKey: key)
         }
+        return succeeded
     }
 
-    private func executePlacePatch(_ patch: SnippetMetadataPatch, targetID: String, originalID: String) async {
+    private func executePlacePatch(_ patch: SnippetMetadataPatch, targetID: String, originalID: String) async -> Bool {
         let updated: SnippetRecord
         do {
             updated = try await placeRepository().updateSnippetMetadata(id: targetID, patch: patch, now: Date())
         } catch {
             setErrorBanner(error)
-            return
+            return false
         }
         if updated.id != targetID {
             recordSnippetIDRemap(from: targetID, to: updated.id)
@@ -241,6 +256,11 @@ extension AppCoordinator {
                 }
             }
         }
+        if isErrorBanner {
+            bannerMessage = nil
+            isErrorBanner = false
+        }
+        return true
     }
 
     func placeRepository() -> SnippetRepository {

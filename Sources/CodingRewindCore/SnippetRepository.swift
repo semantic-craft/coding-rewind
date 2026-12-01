@@ -237,6 +237,151 @@ public struct SnippetMetadataPatch: Equatable, Sendable {
     }
 }
 
+public struct SnippetMetadataDraft: Equatable, Sendable {
+    public var title: String
+    public var sessionTopic: String
+    public var contextSummary: String
+    public var keywordsText: String
+    public var customTagsText: String
+
+    public init(
+        title: String = "",
+        sessionTopic: String = "",
+        contextSummary: String = "",
+        keywords: [String] = [],
+        customTags: [String] = []
+    ) {
+        self.title = title
+        self.sessionTopic = sessionTopic
+        self.contextSummary = contextSummary
+        self.keywordsText = Self.normalizeKeywords(keywords).joined(separator: ", ")
+        var filteredTags: [String] = []
+        var seenTags: Set<String> = []
+        for rawTag in customTags {
+            guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag),
+                  !Self.isPlaceNamespaceTag(cleaned),
+                  seenTags.insert(cleaned.lowercased()).inserted else {
+                continue
+            }
+            filteredTags.append(cleaned)
+        }
+        self.customTagsText = filteredTags.joined(separator: " ")
+    }
+
+    public init(card: RewindCard) {
+        let customTags = MemosWireFormat.headerTokens(card.rawContent).compactMap { token -> String? in
+            guard token.hasPrefix("#"),
+                  let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
+                  !Self.isPlaceNamespaceTag(cleaned) else {
+                return nil
+            }
+            return cleaned
+        }
+        self.init(
+            title: card.title ?? "",
+            sessionTopic: card.sessionTopic ?? "",
+            contextSummary: card.contextSummary ?? "",
+            keywords: card.keywords,
+            customTags: customTags
+        )
+    }
+
+    public init(item: LibraryClipItem) {
+        self.init(
+            title: item.metadataTitle ?? "",
+            sessionTopic: item.sessionTopic ?? "",
+            contextSummary: item.contextSummary ?? "",
+            keywords: item.keywords,
+            customTags: item.customTags
+        )
+    }
+
+    public var parsedKeywords: [String] {
+        Self.normalizeKeywords([keywordsText])
+    }
+
+    public func parsedCustomTags() throws -> [String] {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+        let rawTokens = customTagsText
+            .components(separatedBy: separators)
+            .filter { !$0.isEmpty }
+        var result: [String] = []
+        var seen: Set<String> = []
+        for token in rawTokens {
+            guard let cleaned = MemosWireFormat.sanitizeCustomTag(token) else {
+                throw RewindError.invalidMetadataUpdate("Invalid or reserved tag '\(token)'.")
+            }
+            if Self.isPlaceNamespaceTag(cleaned) {
+                throw RewindError.invalidMetadataUpdate("Place tag '#\(cleaned)' must be managed via Places, not custom tags.")
+            }
+            if seen.insert(cleaned.lowercased()).inserted {
+                result.append(cleaned)
+            }
+        }
+        return result
+    }
+
+    public func diffPatch(against original: SnippetMetadataDraft) throws -> SnippetMetadataPatch? {
+        let currentTitle = Self.normalizeSingleLine(title)
+        let originalTitle = Self.normalizeSingleLine(original.title)
+        let currentSession = Self.normalizeSingleLine(sessionTopic)
+        let originalSession = Self.normalizeSingleLine(original.sessionTopic)
+        let currentContext = Self.normalizeSingleLine(contextSummary)
+        let originalContext = Self.normalizeSingleLine(original.contextSummary)
+        let currentKeywords = parsedKeywords
+        let originalKeywords = original.parsedKeywords
+        let currentTags = try parsedCustomTags()
+        let originalTags = try original.parsedCustomTags()
+
+        let originalTagKeys = Set(originalTags.map { $0.lowercased() })
+        let currentTagKeys = Set(currentTags.map { $0.lowercased() })
+        let addTags = currentTags.filter { !originalTagKeys.contains($0.lowercased()) }
+        let removeTags = originalTags.filter { !currentTagKeys.contains($0.lowercased()) }
+
+        let patch = SnippetMetadataPatch(
+            title: currentTitle != originalTitle ? currentTitle : nil,
+            sessionTopic: currentSession != originalSession ? currentSession : nil,
+            contextSummary: currentContext != originalContext ? currentContext : nil,
+            keywords: currentKeywords != originalKeywords ? currentKeywords : nil,
+            addTags: addTags,
+            removeTags: removeTags,
+            archived: nil
+        )
+        return patch.isEmpty ? nil : patch
+    }
+
+    private static func isPlaceNamespaceTag(_ cleanedTag: String) -> Bool {
+        if PlaceRef(tag: cleanedTag) != nil {
+            return true
+        }
+        let lowered = cleanedTag.lowercased()
+        return PlaceKind.allCases.contains { lowered.hasPrefix("\($0.rawValue)/") }
+    }
+
+    private static func normalizeSingleLine(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalizeKeywords(_ rawItems: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for rawItem in rawItems {
+            for piece in rawItem.split(separator: ",") {
+                let cleaned = normalizeSingleLine(String(piece))
+                if !cleaned.isEmpty, seen.insert(cleaned.lowercased()).inserted {
+                    result.append(cleaned)
+                }
+            }
+        }
+        return result
+    }
+}
+
 public struct SnippetNoteInput: Equatable, Sendable {
     public var note: String
     public var author: String?

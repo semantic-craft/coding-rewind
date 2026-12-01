@@ -17,9 +17,13 @@ struct HUDCardInspectorView: View {
     let onCopySessionID: (String) -> Void
     let onRetry: () -> Void
     let onClose: () -> Void
+    var isLocked: Bool = false
+    var onUpdateMetadata: (@MainActor (SnippetMetadataPatch) -> Void)? = nil
+    var onEditingMetadataChanged: (@MainActor (Bool) -> Void)? = nil
 
     @State private var isTurnsExpanded = true
     @State private var isNotesExpanded = true
+    @State private var isEditingMetadata = false
 
     private var resolvedDetail: CardDetail? {
         switch detailState {
@@ -72,6 +76,22 @@ struct HUDCardInspectorView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if onUpdateMetadata != nil {
+                    Button(AppStrings.inspectorEditMetadataButton(in: language)) {
+                        let nextState = !isEditingMetadata
+                        if nextState {
+                            onEditingMetadataChanged?(true)
+                        }
+                        isEditingMetadata = nextState
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .focusEffectDisabled()
+                    .font(.system(size: 10.5, weight: isEditingMetadata ? .semibold : .regular))
+                    .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.primary)
+                    .disabled(isLocked)
+                    .accessibilityIdentifier("hud.inspector.editMetadata")
+                    .help(AppStrings.inspectorEditMetadataHelp(in: language))
+                }
                 Button(AppStrings.copyClipTextMenu(in: language)) {
                     onCopyText()
                 }
@@ -132,6 +152,21 @@ struct HUDCardInspectorView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if isEditingMetadata, let onUpdateMetadata {
+                        SnippetMetadataEditorView(
+                            initialDraft: SnippetMetadataDraft(card: card),
+                            isDisabled: isLocked,
+                            language: language,
+                            accessibilityPrefix: "hud.inspector.metadata",
+                            onSave: { patch in
+                                onUpdateMetadata(patch)
+                                isEditingMetadata = false
+                            },
+                            onCancel: {
+                                isEditingMetadata = false
+                            }
+                        )
+                    }
                     if case .loading = detailState {
                         HStack(spacing: 6) {
                             ProgressView()
@@ -288,7 +323,7 @@ struct HUDCardInspectorView: View {
             }
         }
         .padding(9)
-        .frame(maxWidth: .infinity, maxHeight: 220, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: isEditingMetadata ? 280 : 220, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 9)
                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
@@ -297,6 +332,23 @@ struct HUDCardInspectorView: View {
                         .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                 }
         )
+        .onChange(of: card.id) { _, _ in
+            isEditingMetadata = false
+        }
+        .onChange(of: isLocked) { _, locked in
+            if locked {
+                isEditingMetadata = false
+            }
+        }
+        .onChange(of: isEditingMetadata) { _, editing in
+            onEditingMetadataChanged?(editing)
+        }
+        .onDisappear {
+            if isEditingMetadata {
+                isEditingMetadata = false
+                onEditingMetadataChanged?(false)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hud.inspector")
     }
