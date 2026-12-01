@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "80b314e4bd8f9cd12aa24c80cd840588e2881353",
+    "main": "ff6da5f129f58ae847a9c41147dd5924c3daf429",
     "open_pulls": [],
     "pulls": [
       {
@@ -523,6 +523,14 @@
         "merged": true,
         "number": 66,
         "state": "closed"
+      },
+      {
+        "base": "7ee31724f76cb1c3f37db5d8c3992b7e056670eb",
+        "head": "3075d1f9dbdae8e5ba8999fc09697d67cba70f7d",
+        "merge_commit": "ff6da5f129f58ae847a9c41147dd5924c3daf429",
+        "merged": true,
+        "number": 67,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -602,7 +610,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-01T14:57:58.588596Z",
+  "observed_at": "2026-12-01T16:31:44.869242Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -676,11 +684,17 @@
           "title": "Wave 1（P0）：贯通步号锚点、agy-node 回退、卸载诊断与 8 项边界及全栈 E2E"
         },
         {
-          "evidence": [],
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "已完成 /Applications/CodingRewind.app（ff6da5f，Developer ID LQAVR62TK2 严格签名）本机升级重启（0.0% CPU，状态栏 AXHelp 为空），已安装 bin/coding-rewind 跑通 6/6 真后端 E2E，已安装 antigravity-pane/ 已原子切换为模块化目录并清除旧 inject-client.js；因当前会话运行在 Antigravity 宿主内未重启宿主进程，且宿主当前未带 --remote-debugging-port=0 启动，宿主侧实机点检待重开 Antigravity 后完成。",
+              "ref": "2026-12-02 本机升级前置实测"
+            }
+          ],
           "id": "antigravity-pane-live-acceptance",
-          "next": "用 ./scripts/build-app-bundle.sh /Applications 安装后重开 Antigravity，点检右侧 Coding Rewind 侧栏读写、5 色视觉标签、默认关闭及手动开启后的画布消息旁收藏按钮、无调试端口降级及带 --remote-debugging-port=0 时的原位跳转与插入输入框。",
+          "next": "重开 Antigravity（需要 CDP 原位跳转与画布按钮时加 --remote-debugging-port=0），点检右侧 Coding Rewind 侧栏读写、5 色视觉标签、默认关闭及手动开启后的画布消息旁收藏按钮、无调试端口降级、原位跳转与插入输入框，以及 HUD / 资料库内联编辑。",
           "status": "unverified",
-          "summary": "Wave 1 P0（9047d2a）、Wave 2 P1（0071456）与 Wave 3 P2（80b314e）代码、312 项 Swift 单测、22 项 Enricher 单测、41 项 antigravity-pane 测试（含真实 RFC 6455 E2E 与画布收藏/5 色标签闭环）与全仓打包门禁已全部通过并合入 main，尚未在日常 Antigravity 桌面端实机点检右侧 Aux Pane 读写工作台、可选画布收藏按钮与已收藏徽章、5 色标签渲染、无端口降级、--remote-debugging-port=0 下的虚拟列表滚屏高亮与插入输入框，以及 HUD / 资料库内联编辑。",
+          "summary": "Wave 1（9047d2a）、Wave 2（0071456）、Wave 3（80b314e）与 Wave 4（ff6da5f）已合入 main 且已升级安装为 Developer ID 签名的 /Applications/CodingRewind.app（bin/coding-rewind 与 antigravity-pane 已自动同步并跑通 6/6 真 SQLite Memos E2E）；尚未在重开后的日常 Antigravity 桌面端实机点检右侧 Aux Pane 界面交互、手动开启画布收藏按钮、带 --remote-debugging-port=0 时的原位滚屏跳转与插入输入框，以及 HUD / 资料库实窗编辑。",
           "title": "Antigravity 桌面右侧栏与 CDP 真跳转实机点检"
         },
         {
@@ -716,10 +730,34 @@
             }
           ],
           "id": "antigravity-pane-p2-canvas-buttons-and-colors",
-          "next": "用 ./scripts/build-app-bundle.sh /Applications 升级本机包后完成桌面实机点检（归口 antigravity-pane-live-acceptance）。",
+          "next": "无（本机应用已升级，宿主实机点检统一归口 antigravity-pane-live-acceptance）。",
           "status": "done",
           "summary": "在 Swift Core、CLI（新增 --color、--clear-color、--step-index、--turn-index、--role）、macOS HUD 与资料库、Enricher 回归及 antigravity-pane 全面贯通 5 色视觉标签（#color/<amber|blue|green|purple|rose>），并实现默认关闭（canvasButtonsEnabled=false，落盘私有 0600 antigravity-pane-settings.json）的 Antigravity 画布内消息旁一键收藏按钮、已收藏彩色徽章、轻量改色/移除弹层与 cdp-host.broadcast 全窗口实时同步（经 CDP Runtime.bindingCalled 调用 coding-rewind create/update/delete，不引入本地双轨库，严格尊重 read_only）。全仓 ./scripts/check（312 项 Swift 测试、22 项 Enricher 测试、41 项 antigravity-pane 测试全过）与 GitHub Actions 双端 CI 通过。",
           "title": "Wave 3（P2）：可选画布消息旁一键收藏按钮与 5 色视觉标签"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Wave 4 工程加固通过本地全仓 ./scripts/check 与 GitHub Actions Linux（1m7s，含 antigravity-pane 与真实 Memos 容器 E2E）/ macOS（12m48s）双端 CI 后 squash 合入 main",
+              "ref": 67
+            },
+            {
+              "kind": "commit",
+              "note": "PR #67 合并提交（24 files changed，最大单文件 3,249->1,601 行，19/19 JS node --check，15/15 门禁自测，313 项 Swift 测试 + 92 项 KeyboardShortcuts，6/6 真后端全栈 E2E 全过）",
+              "ref": "ff6da5f"
+            },
+            {
+              "kind": "note",
+              "note": "以 ./scripts/build-app-bundle.sh /Applications 升级安装 /Applications/CodingRewind.app（Developer ID LQAVR62TK2，codesign --verify --deep --strict PASS，0.0% CPU，状态栏 AXHelp 为空），已同步的 ~/Library/Application Support/CodingRewind/bin/coding-rewind 跑通 6/6 真后端 E2E，antigravity-pane 原子切换为 pane-assets/ + inject/ 模块布局且旧 inject-client.js 已移除。",
+              "ref": "2026-12-02 本机升级实测"
+            }
+          ],
+          "id": "antigravity-pane-wave4-hardening-and-e2e",
+          "next": "无（重开 Antigravity 后的宿主实机点检统一归口 antigravity-pane-live-acceptance）。",
+          "status": "done",
+          "summary": "将 antigravity-pane/lib/ 中超 2,000 行的 web-ui.mjs（3,249 行）与 inject-client.js（2,386 行）拆分为独立模块（web-ui.mjs 1,007 行、pane-assets/{pane.css,pane-helpers.js,pane-client.js}、inject/{core.js,canvas-overlay.js} 与 inject-bundle.mjs，最大单文件降至 1,601 行并达成 100% node --check 静态语法覆盖）；将 antigravity-pane 纳入 lint_invariants.py（零注释、DOM 集合、禁用 HTML 注入槽、凭据隔离、2,000 行上限与颜色/锚点跨端契约，自测由 9 项增至 15 项）及 Linux CI；以 OSAllocatedUnfairLock 幂等 release() 根治 OriginalOperationLease 异步释放偶发竞态；在 test_real_memos_e2e.py 新增真 SQLite/Docker Memos + 真 EnricherService + 真 coding-rewind CLI + 真 antigravity-pane HTTP 闭环（6/6 全过）；同步 README.md、docs/architecture.md 与 verify-coding-rewind 配方，并完成 /Applications/CodingRewind.app 本机签名升级与安装态验证。",
+          "title": "Wave 4（工程加固）：antigravity-pane 模块化拆分、跨端门禁、确定性锁释放与真后端全栈 E2E"
         }
       ],
       "title": "Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）"
@@ -3855,7 +3893,8 @@
       63,
       64,
       65,
-      66
+      66,
+      67
     ]
   }
 }
