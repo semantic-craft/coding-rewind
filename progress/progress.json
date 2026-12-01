@@ -758,6 +758,20 @@
           "status": "done",
           "summary": "将 antigravity-pane/lib/ 中超 2,000 行的 web-ui.mjs（3,249 行）与 inject-client.js（2,386 行）拆分为独立模块（web-ui.mjs 1,007 行、pane-assets/{pane.css,pane-helpers.js,pane-client.js}、inject/{core.js,canvas-overlay.js} 与 inject-bundle.mjs，最大单文件降至 1,601 行并达成 100% node --check 静态语法覆盖）；将 antigravity-pane 纳入 lint_invariants.py（零注释、DOM 集合、禁用 HTML 注入槽、凭据隔离、2,000 行上限与颜色/锚点跨端契约，自测由 9 项增至 15 项）及 Linux CI；以 OSAllocatedUnfairLock 幂等 release() 根治 OriginalOperationLease 异步释放偶发竞态；在 test_real_memos_e2e.py 新增真 SQLite/Docker Memos + 真 EnricherService + 真 coding-rewind CLI + 真 antigravity-pane HTTP 闭环（6/6 全过）；同步 README.md、docs/architecture.md 与 verify-coding-rewind 配方，并完成 /Applications/CodingRewind.app 本机签名升级与安装态验证。",
           "title": "Wave 4（工程加固）：antigravity-pane 模块化拆分、跨端门禁、确定性锁释放与真后端全栈 E2E"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "同步 enricher.py（SHA-256 05f51543...8887a6）与 test_enricher.py（59085a70...f60f9）至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher.py.prev c70351c0...955d69）；目标机预跑 22/22 单测通过（0.587s）；docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 10 days healthy），容器 /app/enricher.py 哈希一致，/healthz 200（7s healthy）；实机经已安装 coding-rewind 创建带 #color/amber 与 step=14/turn=3/role=assistant 的验收片段，6.06 秒翻转为 #rewind/ready 并生成中文标题、原样保留色标/锚点/原文，随后已 DELETE 清理（get rc=1）。",
+              "ref": "2026-12-02 VPS 线上部署与端到端回读"
+            }
+          ],
+          "id": "antigravity-pane-vps-enricher-rollout",
+          "next": "无",
+          "status": "done",
+          "summary": "已将 main 最新 deploy/vps/enricher/enricher.py 与 test_enricher.py 同步至 aliyun-research 并无感原位重建 rewind-enricher（memos 容器零重启）。目标机 22/22 单测、容器内 SHA-256 核验、/healthz HTTP 200 与真实生产端到端回读（6.06 秒翻转为 #rewind/ready，原样保留 #color/amber、<!-- rewind-anchor:... --> 与字节级原文并准确识别中文语种，验收片段已删除清理）全部通过。",
+          "title": "VPS rewind-enricher 锚点与 5 色标签线上部署与端到端实测"
         }
       ],
       "title": "Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）"
