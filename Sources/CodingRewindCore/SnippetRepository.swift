@@ -536,6 +536,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public let bundledDeveloperCredentialsURL: URL?
     public let client: MemosClient
     public let credentialTimeoutSeconds: TimeInterval
+    private let preResolvedBaseURL: URL?
     private let preResolvedToken: DeveloperCredentialsResolver.TokenResolution?
     private let executableValidator: DeveloperCredentialsResolver.ExecutableValidator
 
@@ -553,6 +554,10 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     private var placesCache: PlacesCache {
         PlacesCache(fileURL: paths.placesCacheFileURL)
+    }
+
+    private var memosBaseURL: URL? {
+        preResolvedBaseURL ?? paths.resolveMemosBaseURL(environment: environment)
     }
 
     private var isQAMode: Bool {
@@ -581,6 +586,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         bundledDeveloperCredentialsURL: URL? = nil,
         client: MemosClient = MemosClient(),
         credentialTimeoutSeconds: TimeInterval = 10.0,
+        preResolvedBaseURL: URL? = nil,
         preResolvedToken: DeveloperCredentialsResolver.TokenResolution? = nil,
         executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
     ) {
@@ -589,8 +595,15 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         self.bundledDeveloperCredentialsURL = bundledDeveloperCredentialsURL
         self.client = client
         self.credentialTimeoutSeconds = credentialTimeoutSeconds
+        self.preResolvedBaseURL = preResolvedBaseURL
         self.preResolvedToken = preResolvedToken
         self.executableValidator = executableValidator
+    }
+
+    var hasRemoteCredentials: Bool {
+        guard memosBaseURL != nil,
+              case .resolved = resolveToken() else { return false }
+        return true
     }
 
     private func resolveToken() -> DeveloperCredentialsResolver.TokenResolution {
@@ -607,7 +620,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listSnippets(_ query: SnippetQuery = SnippetQuery(), now: Date = Date()) async throws -> SnippetQueryResult {
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             let outboxEntries = outbox.loadEntries()
             return buildLocalQueryResult(
                 query: query,
@@ -706,7 +719,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public func getSnippet(id: String, includeContext: Bool = true, now: Date = Date()) async throws -> SnippetRecord {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             return try loadLocalSnippet(id: normalizedID, includeContext: includeContext, now: now)
         }
 
@@ -761,17 +774,21 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.snippetNotFound(normalizedID)
         }
 
-        let localNotes = localNotesStore.loadNotes(for: normalizedID)
-        let remoteComments = (try? await client.listMemoComments(id: normalizedID, baseURL: baseURL, token: token)) ?? []
-        let parsedComments = MemosWireFormat.parseMemoComments(
-            remoteComments,
-            localNotes: localNotes,
-            includeContext: includeContext,
-            now: now
+        let parsedComments = try await loadSnippetComments(
+            id: normalizedID, baseURL: baseURL, token: token, includeContext: includeContext, now: now
         )
         return baseRecord.withAttachments(
             conversationContext: parsedComments.context,
             notes: parsedComments.notes
+        )
+    }
+
+    private func loadSnippetComments(
+        id: String, baseURL: URL, token: String, includeContext: Bool = true, now: Date
+    ) async throws -> (context: CaptureContext?, notes: [SnippetNote]) {
+        let comments = try await client.listMemoComments(id: id, baseURL: baseURL, token: token)
+        return MemosWireFormat.parseMemoComments(
+            comments, localNotes: localNotesStore.loadNotes(for: id), includeContext: includeContext, now: now
         )
     }
 
@@ -800,7 +817,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             hasContext: contextComment != nil
         )
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             return try enqueueLocalCreatedClip(
                 clientClipId: clientClipId,
                 rawContent: rawContent,
@@ -892,7 +909,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
         }
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             return try updateLocalSnippetMetadata(id: normalizedID, patch: patch, now: now)
         }
 
@@ -906,35 +923,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.missingCredentials
         }
 
-        var targetID = normalizedID
-        if let pendingEntry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
-            let delivered = try await outbox.deliver(pendingEntry, using: client, baseURL: baseURL, token: token)
-            let saved = delivered.card
-            try? outbox.removeEntry(matching: delivered.entry)
-            if saved.id != normalizedID {
-                try? localNotesStore.remapCardID(from: normalizedID, to: saved.id)
-                _ = try? hotCache.removeCard(id: normalizedID)
-                targetID = saved.id
-            }
-        }
-
-        let dto = try await client.getMemo(id: targetID, baseURL: baseURL, token: token)
-        let createdAt = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? now
-        let resolvedName = dto.name.isEmpty ? targetID : dto.name
-
-        guard MemosWireFormat.parseSnippetRecord(
-            id: resolvedName,
-            rawContent: dto.content,
-            createdAt: createdAt,
-            dataOrigin: .remote
-        ) != nil else {
-            throw RewindError.snippetNotFound(targetID)
-        }
+        let (targetID, content, record, _) = try await loadSnippetForMutation(
+            id: normalizedID, baseURL: baseURL, token: token, now: now
+        )
 
         let updatedContent = MemosWireFormat.updatingSnippetMetadata(
-            rawContent: dto.content,
+            rawContent: content,
             title: patch.title,
             sessionTopic: patch.sessionTopic,
             contextSummary: patch.contextSummary,
@@ -943,18 +937,21 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             removeTags: patch.removeTags,
             archived: patch.archived
         )
+        async let remoteComments = try? loadSnippetComments(
+            id: targetID, baseURL: baseURL, token: token, includeContext: false, now: now
+        )
         let patchedDTO = try await client.updateMemoContent(
             id: targetID,
             content: updatedContent,
             baseURL: baseURL,
             token: token
         )
+        let notes = await remoteComments?.notes ?? localNotesStore.loadNotes(for: targetID)
 
         let finalContent = (patchedDTO?.content.isEmpty == false) ? patchedDTO!.content : updatedContent
-        let finalCreatedAt = patchedDTO?.createTime.flatMap(MemosWireFormat.parseISO8601) ?? createdAt
-        let finalName = (patchedDTO?.name.isEmpty == false) ? patchedDTO!.name : resolvedName
+        let finalCreatedAt = patchedDTO?.createTime.flatMap(MemosWireFormat.parseISO8601) ?? record.createdAt
+        let finalName = (patchedDTO?.name.isEmpty == false) ? patchedDTO!.name : record.id
 
-        _ = try? outbox.removeEntry(clientClipId: normalizedID)
         if let activeCard = MemosWireFormat.parseMemo(
             id: targetID,
             rawContent: finalContent,
@@ -972,7 +969,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             rawContent: finalContent,
             createdAt: finalCreatedAt,
             dataOrigin: .remote,
-            notes: localNotesStore.loadNotes(for: targetID)
+            notes: notes
         ) else {
             throw RewindError.invalidServerResponse
         }
@@ -1001,7 +998,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
         let commentID = MemosWireFormat.makeNoteCommentID(snippetID: normalizedID, now: now)
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             _ = try loadLocalSnippet(id: normalizedID, includeContext: true, now: now)
             guard let localNote = MemosWireFormat.parseNoteComment(
                 id: commentID,
@@ -1024,31 +1021,10 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.missingCredentials
         }
 
-        var targetID = normalizedID
-        if let pendingEntry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
-            let delivered = try await outbox.deliver(pendingEntry, using: client, baseURL: baseURL, token: token)
-            let saved = delivered.card
-            try? outbox.removeEntry(matching: delivered.entry)
-            if saved.id != normalizedID {
-                try? localNotesStore.remapCardID(from: normalizedID, to: saved.id)
-                _ = try? hotCache.removeCard(id: normalizedID)
-                targetID = saved.id
-            }
-        }
-
-        let dto = try await client.getMemo(id: targetID, baseURL: baseURL, token: token)
-        let createdAt = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? now
-        let resolvedName = dto.name.isEmpty ? targetID : dto.name
-        guard MemosWireFormat.parseSnippetRecord(
-            id: resolvedName,
-            rawContent: dto.content,
-            createdAt: createdAt,
-            dataOrigin: .remote
-        ) != nil else {
-            throw RewindError.snippetNotFound(targetID)
-        }
+        let (targetID, _, record, _) = try await loadSnippetForMutation(
+            id: normalizedID, baseURL: baseURL, token: token, now: now
+        )
+        let comments = try await loadSnippetComments(id: targetID, baseURL: baseURL, token: token, now: now)
 
         let postedDTO = try await client.postMemoComment(
             memoID: targetID,
@@ -1063,18 +1039,20 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             fallbackCreatedAt: postedDTO.createTime.flatMap(MemosWireFormat.parseISO8601) ?? now
         )
 
-        let refreshed = try await getSnippet(id: targetID, includeContext: true, now: now)
-        if let postedNote {
-            let merged = LocalNotesStore.sortAndDeduplicate(refreshed.notes + [postedNote])
-            return refreshed.withAttachments(conversationContext: refreshed.conversationContext, notes: merged)
-        }
-        return refreshed
+        let notes = LocalNotesStore.sortAndDeduplicate(comments.notes + [postedNote].compactMap { $0 })
+        return record.withAttachments(conversationContext: comments.context, notes: notes)
     }
 
     public func archiveSnippet(id: String) async throws -> SnippetRecord {
+        try await archiveSnippet(id: id, pendingCapture: nil).record
+    }
+
+    func archiveSnippet(
+        id: String, pendingCapture: OutboxEntry?
+    ) async throws -> (record: SnippetRecord, deliveredCapture: OutboxEntry?) {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             throw RewindError.missingCredentials
         }
 
@@ -1088,34 +1066,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.missingCredentials
         }
 
-        var targetID = normalizedID
-        if let pendingEntry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
-            let delivered = try await outbox.deliver(pendingEntry, using: client, baseURL: baseURL, token: token)
-            let saved = delivered.card
-            try? outbox.removeEntry(matching: delivered.entry)
-            if saved.id != normalizedID {
-                try? localNotesStore.remapCardID(from: normalizedID, to: saved.id)
-                _ = try? hotCache.removeCard(id: normalizedID)
-                targetID = saved.id
-            }
-        }
+        let (targetID, content, record, deliveredCapture) = try await loadSnippetForMutation(
+            id: normalizedID, baseURL: baseURL, token: token, now: Date(), pendingCapture: pendingCapture
+        )
 
-        let dto = try await client.getMemo(id: targetID, baseURL: baseURL, token: token)
-        let createdAt = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601)
-            ?? Date()
-        let resolvedName = dto.name.isEmpty ? targetID : dto.name
-
-        guard MemosWireFormat.parseSnippetRecord(
-            id: resolvedName,
-            rawContent: dto.content,
-            createdAt: createdAt,
-            dataOrigin: .remote
-        ) != nil else {
-            throw RewindError.snippetNotFound(targetID)
-        }
-
-        let updatedContent = MemosWireFormat.replacingWithSynthesizedTag(dto.content)
+        let updatedContent = MemosWireFormat.replacingWithSynthesizedTag(content)
         let patchedDTO = try await client.updateMemoContent(
             id: targetID,
             content: updatedContent,
@@ -1124,10 +1079,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
 
         let finalContent = (patchedDTO?.content.isEmpty == false) ? patchedDTO!.content : updatedContent
-        let finalCreatedAt = patchedDTO?.createTime.flatMap(MemosWireFormat.parseISO8601) ?? createdAt
-        let finalName = (patchedDTO?.name.isEmpty == false) ? patchedDTO!.name : resolvedName
+        let finalCreatedAt = patchedDTO?.createTime.flatMap(MemosWireFormat.parseISO8601) ?? record.createdAt
+        let finalName = (patchedDTO?.name.isEmpty == false) ? patchedDTO!.name : record.id
 
-        _ = try? outbox.removeEntry(clientClipId: normalizedID)
         _ = try? hotCache.removeCard(id: targetID)
 
         guard let updatedRecord = MemosWireFormat.parseSnippetRecord(
@@ -1138,7 +1092,34 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         ) else {
             throw RewindError.invalidServerResponse
         }
-        return updatedRecord
+        return (updatedRecord, deliveredCapture)
+    }
+
+    private func loadSnippetForMutation(
+        id: String, baseURL: URL, token: String, now: Date, pendingCapture: OutboxEntry? = nil
+    ) async throws -> (targetID: String, content: String, record: SnippetRecord, deliveredCapture: OutboxEntry?) {
+        let queued = outbox.loadEntries().first { $0.clientClipId == id }
+        let capture = queued == nil ? pendingCapture : nil
+        var targetID = id
+        if let pending = queued ?? capture {
+            let delivered = try await outbox.deliver(pending, using: client, baseURL: baseURL, token: token)
+            try? outbox.removeEntry(matching: delivered.entry)
+            targetID = delivered.card.id
+            if targetID != id {
+                try? localNotesStore.remapCardID(from: id, to: targetID)
+                _ = try? hotCache.removeCard(id: id)
+            }
+        }
+        let dto = try await client.getMemo(id: targetID, baseURL: baseURL, token: token)
+        let createdAt = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
+            ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601)
+            ?? now
+        guard let record = MemosWireFormat.parseSnippetRecord(
+            id: dto.name.isEmpty ? targetID : dto.name, rawContent: dto.content, createdAt: createdAt, dataOrigin: .remote
+        ) else {
+            throw RewindError.snippetNotFound(targetID)
+        }
+        return (targetID, dto.content, record, capture)
     }
 
     public func deleteSnippet(id: String) async throws -> SnippetDeletionResult {
@@ -1147,7 +1128,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         defer { lease.release() }
         if let entry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
             let requiresRemoteDelete = entry.originalUploadAttempted == true
-            guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+            guard let baseURL = memosBaseURL else {
                 if requiresRemoteDelete { throw RewindError.missingCredentials }
                 return try finalizePendingDeletion(id: normalizedID)
             }
@@ -1177,7 +1158,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             }
         }
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             throw RewindError.missingCredentials
         }
 
@@ -1206,7 +1187,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         func cached(_ resolution: SnippetResolutionMode) -> PlaceListResult {
             PlaceListResult(places: Self.visiblePlaces(placesCache.load(), includeArchived: includeArchived), resolution: resolution)
         }
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             return cached(.localOnly)
         }
         let token: String
@@ -1242,7 +1223,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func upsertPlace(_ place: PlaceRecord) async throws -> PlaceRecord {
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
+        guard let baseURL = memosBaseURL else {
             throw RewindError.missingCredentials
         }
         let token: String

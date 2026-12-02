@@ -1032,6 +1032,25 @@ class TestRunLiveE2E(unittest.TestCase):
         if "cua_driver_accessibility" in by_name:
             self.assertFalse(by_name["cua_driver_accessibility"]["required"])
 
+    def test_exit_zero_requires_a_json_report_with_checks(self) -> None:
+        run_live_e2e = _load_run_live_e2e()
+        work_dir = _make_temp_dir("invalid-report")
+        self.addCleanup(lambda: shutil.rmtree(work_dir, ignore_errors=True))
+        script = work_dir / "suite.py"
+        spec = run_live_e2e.SuiteSpec("invalid-report", script, "python", False)
+        for stdout, diagnostic in (
+            ("", "JSON report"),
+            ("garbage", "JSON report"),
+            ('{"ok": true, "checks": []}', "empty checks"),
+            ('{"ok": true, "checks": "pass"}', "checks list"),
+        ):
+            with self.subTest(stdout=stdout):
+                script.write_text(f"print({stdout!r}, end='')\n", encoding="utf-8")
+                result, _ = run_live_e2e.run_suite(spec, app_bundle=None)
+                self.assertEqual(result["returncode"], 0)
+                self.assertFalse(result["ok"])
+                self.assertIn(diagnostic, result["error"])
+
     def test_passing_suite_creates_zero_failure_bundles(self) -> None:
         run_live_e2e = _load_run_live_e2e()
         work_dir = _make_temp_dir("pass-suite")

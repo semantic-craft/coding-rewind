@@ -135,9 +135,15 @@ private final class MemosRedirectGuardDelegate: NSObject, URLSessionTaskDelegate
 
 public struct MemosClient: Sendable {
     public let session: URLSession
+    private let onUnauthorized: (@Sendable () -> Void)?
 
     public init(session: URLSession = .shared) {
+        self.init(session: session, onUnauthorized: nil)
+    }
+
+    package init(session: URLSession = .shared, onUnauthorized: (@Sendable () -> Void)?) {
         self.session = session
+        self.onUnauthorized = onUnauthorized
     }
 
     public func createClip(
@@ -175,15 +181,26 @@ public struct MemosClient: Sendable {
             storedContent = dto.content.isEmpty ? content : dto.content
             visibility = dto.visibility
         } else if status == 409 {
-            let existing = await resolveExistingMemo(
+            guard let existing = await resolveExistingMemo(
                 clientClipId: clientClipId,
                 baseURL: baseURL,
                 token: token
-            )
-            serverId = existing?.serverId ?? clientClipId
-            createdDate = existing?.createTime ?? fallbackCreatedAt
-            storedContent = existing?.content ?? content
-            visibility = existing?.visibility
+            ),
+            existing.visibility == nil || existing.visibility == "PRIVATE",
+            let remoteContent = existing.content,
+            let expected = MemosWireFormat.parseSnippetRecord(
+                id: clientClipId, rawContent: content, createdAt: fallbackCreatedAt, dataOrigin: .remote
+            ),
+            let stored = MemosWireFormat.parseSnippetRecord(
+                id: existing.serverId, rawContent: remoteContent, createdAt: fallbackCreatedAt, dataOrigin: .remote
+            ),
+            stored.verbatimText.utf8.elementsEqual(expected.verbatimText.utf8) else {
+                throw RewindError.httpError(statusCode: 409, body: "Could not verify the stored private clip")
+            }
+            serverId = existing.serverId
+            createdDate = existing.createTime ?? fallbackCreatedAt
+            storedContent = remoteContent
+            visibility = existing.visibility
         } else {
             throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
         }
@@ -673,6 +690,7 @@ public struct MemosClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw RewindError.ioError("Non-HTTP response")
         }
+        if http.statusCode == 401 { onUnauthorized?() }
         return (data, http.statusCode)
     }
 }

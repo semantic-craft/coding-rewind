@@ -1492,22 +1492,22 @@ public final class AppCoordinator {
                             canEndUnarchivedConversation = true
                             let remainingIDs = Set(current.archiveCardIDs)
                             let selected = resolvableCardsForHandoff().filter { remainingIDs.contains($0.id) }
-                            guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
-                                  let token = KeychainTokenStore.resolveToken(environment: environment) else {
+                            guard let repository = configuredArchiveRepository() else {
                                 lockedConversationCardIDs = remainingIDs
                                 setBanner(.sentArchiveBlockedUnconfigured, isError: true)
                                 return .succeeded(reference)
                             }
                             var failed = selected.count != remainingIDs.count
                             for card in selected {
-                                if card.isOfflinePending { failed = true; continue }
                                 do {
-                                    try await memosClient.markSynthesized(card: card, baseURL: baseURL, token: token)
-                                    archivedClipIDs.insert(card.id)
+                                    let archivedID = try await archiveRemoteCard(
+                                        id: card.id, using: repository, pendingCapture: inFlightCaptureEntries[card.id]
+                                    )
+                                    let archivedIDs: Set<String> = [card.id, archivedID]
                                     try store.recordArchivedCard(card.id, requestId: current.requestId)
-                                    checkedCardIDs.remove(card.id)
-                                    updateLocalCards { $0.removeAll { $0.id == card.id } }
-                                    markSnippetRecordsArchived(ids: [card.id])
+                                    checkedCardIDs.subtract(archivedIDs)
+                                    updateLocalCards { $0.removeAll { archivedIDs.contains($0.id) } }
+                                    markSnippetRecordsArchived(ids: archivedIDs)
                                 } catch { failed = true }
                             }
                             try hotCache.saveCards(cards)
@@ -1724,12 +1724,26 @@ public final class AppCoordinator {
         await requestDeleteCards(ids: pending.cardIDs, bypassConfirmation: true)
     }
 
+    private func configuredArchiveRepository() -> SnippetRepository? {
+        guard paths.resolveMemosBaseURL(environment: environment) != nil else { return nil }
+        let repository = placeRepository()
+        return repository.hasRemoteCredentials ? repository : nil
+    }
+
+    private func archiveRemoteCard(
+        id: String, using repository: SnippetRepository, pendingCapture: OutboxEntry?
+    ) async throws -> String {
+        let (archived, deliveredCapture) = try await repository.archiveSnippet(id: id, pendingCapture: pendingCapture)
+        archivedClipIDs.formUnion([id, archived.id])
+        if let deliveredCapture { try? outbox.removeEntry(matching: deliveredCapture) }
+        return archived.id
+    }
+
     public func archiveCards(ids: [String]) async {
         guard let targets = prepareCardMutationTargets(ids: ids) else { return }
         pendingDeleteConfirmation = nil
 
-        guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
-              let token = KeychainTokenStore.resolveToken(environment: environment) else {
+        guard let repository = configuredArchiveRepository() else {
             setBanner(.archiveCardBlockedOfflineOrUnconfigured, isError: true)
             return
         }
@@ -1743,34 +1757,15 @@ public final class AppCoordinator {
 
         for card in targets {
             do {
-                let cardToArchive: RewindCard
-                if let entry = outbox.loadEntries().first(where: { $0.clientClipId == card.id }) ?? inFlightCaptureEntries[card.id] {
-                    cardToArchive = try await outbox.deliver(
-                        entry, using: memosClient, baseURL: baseURL, token: token
-                    ).card
-                } else if card.isOfflinePending {
-                    cardToArchive = try await memosClient.createClip(
-                        clientClipId: card.id,
-                        content: card.rawContent,
-                        contextComment: nil,
-                        baseURL: baseURL,
-                        token: token,
-                        fallbackCreatedAt: card.createdAt
-                    )
-                } else {
-                    cardToArchive = card
-                }
-
-                try await memosClient.markSynthesized(card: cardToArchive, baseURL: baseURL, token: token)
-                archivedClipIDs.insert(card.id)
-                archivedClipIDs.insert(cardToArchive.id)
-                _ = try? outbox.removeEntry(clientClipId: card.id)
+                let pendingCapture = inFlightCaptureEntries[card.id] ?? (card.isOfflinePending ? OutboxEntry(
+                    clientClipId: card.id, memoContent: card.rawContent, commentContent: nil, createdAt: card.createdAt
+                ) : nil)
+                let archivedID = try await archiveRemoteCard(id: card.id, using: repository, pendingCapture: pendingCapture)
+                let removedIDs: Set<String> = [card.id, archivedID]
                 _ = try? hotCache.removeCard(id: card.id)
-                var removedIDs: Set<String> = [card.id]
-                if cardToArchive.id != card.id {
-                    _ = try? hotCache.removeCard(id: cardToArchive.id)
-                    removeObsoleteLocalRecordID(card.id, replacedBy: cardToArchive.id)
-                    removedIDs.insert(cardToArchive.id)
+                if archivedID != card.id {
+                    _ = try? hotCache.removeCard(id: archivedID)
+                    removeObsoleteLocalRecordID(card.id, replacedBy: archivedID)
                 }
                 removeCardsFromCoordinatorState(removedIDs)
                 archivedCount += 1

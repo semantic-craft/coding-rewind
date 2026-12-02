@@ -409,6 +409,81 @@ struct SnippetMCPServerTests {
         #expect(invocationLines.count == 1)
     }
 
+    @Test("MCP refreshes credentials after a URL change, credential file change or removal, or HTTP 401", arguments: ["url", "changed", "removed", "unauthorized"])
+    func mcpInvalidatesCachedCredentials(change: String) async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let tokenFile = dir.appendingPathComponent("fixture-token")
+        let fakeOp = dir.appendingPathComponent("fake-op")
+        try AtomicFile.writeUTF8("old-token", to: tokenFile)
+        try AtomicFile.writeUTF8("#!/bin/sh\ncat \"\(tokenFile.path)\"\n", to: fakeOp, permissions: 0o755)
+        let plist = try PropertyListSerialization.data(fromPropertyList: [
+            "token_reference": "op://vault/memos/token", "op_executable": fakeOp.path
+        ], format: .xml, options: 0)
+        try AtomicFile.writeData(plist, to: paths.developerCredentialsFileURL)
+        let memo = MemoWireDTO(name: "memos/memo", content: "#rewind/ready #source/macos\n\nClip")
+        let memoData = try JSONEncoder().encode(memo)
+        let commentsData = Data(#"{"memos":[]}"#.utf8)
+        let newHost = try LoopbackMemosHTTPServer { req in
+            #expect(req.authorization == "Bearer new-token")
+            guard req.authorization == "Bearer new-token" else { return (401, Data()) }
+            return (200, req.target.hasPrefix("/api/memos/memo/comments?") ? commentsData : memoData)
+        }
+        defer { newHost.shutdown() }
+        let oldHost = try LoopbackMemosHTTPServer { req in
+            if req.target.hasPrefix("/api/memos/memo/comments?") { return (200, commentsData) }
+            if (try? String(contentsOf: tokenFile, encoding: .utf8)) == "old-token" {
+                #expect(req.authorization == "Bearer old-token")
+                do {
+                    try AtomicFile.writeUTF8("new-token", to: tokenFile)
+                    switch change {
+                    case "url":
+                        try paths.saveMemosURLString(newHost.baseURLString)
+                    case "changed":
+                        try AtomicFile.writeData(plist + Data("\n".utf8), to: paths.developerCredentialsFileURL)
+                    case "removed":
+                        try FileManager.default.removeItem(at: paths.developerCredentialsFileURL)
+                    default:
+                        return (401, Data())
+                    }
+                } catch { Issue.record("Could not change credential fixture: \(error)") }
+                return (200, memoData)
+            }
+            #expect(change == "changed" || change == "unauthorized")
+            #expect(req.authorization == "Bearer new-token")
+            return req.authorization == "Bearer new-token" ? (200, memoData) : (401, Data())
+        }
+        defer { oldHost.shutdown() }
+        try paths.saveMemosURLString(oldHost.baseURLString)
+
+        let input = Pipe()
+        let output = Pipe()
+        let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_snippet","arguments":{"id":"memo"}}}"# + "\n"
+        try input.fileHandleForWriting.write(contentsOf: Data((request + request).utf8))
+        try input.fileHandleForWriting.close()
+        let exit = await CLIRunner.run(
+            arguments: ["coding-rewind", "mcp", "--data-dir", dir.path],
+            environment: ["PATH": "/usr/bin:/bin", KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"],
+            inputFD: input.fileHandleForReading.fileDescriptor,
+            mcpOutputFD: output.fileHandleForWriting.fileDescriptor,
+            executableValidator: { $0 == fakeOp.resolvingSymlinksInPath() }
+        )
+        try output.fileHandleForWriting.close()
+        #expect(exit == 0)
+        let lines = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
+        let errors = try lines.map { line in
+            guard case .object(let envelope) = try JSONValue.decode(from: Data(line.utf8)),
+                  case .object(let result) = envelope["result"],
+                  case .bool(let isError) = result["isError"] else {
+                Issue.record("Expected an MCP tool response")
+                return true
+            }
+            return isError
+        }
+        #expect(errors == [change == "unauthorized", change == "removed"])
+    }
+
     @Test("Real coding-rewind CLI and MCP subprocesses integrate with live SnippetRepository pagination, >72h/synthesized queries, verbatim archive, and credential isolation")
     func liveSubprocessHTTPPaginationArchiveAndIsolation() throws {
         let dir = try SnippetCLIFixtures.makeIsolatedDirectory()

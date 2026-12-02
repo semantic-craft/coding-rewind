@@ -72,6 +72,16 @@ private final class HUDManagementMockURLProtocol: URLProtocol {
                 return (200, encoded)
             }
 
+            if method == "GET", path.hasPrefix("/api/memos/") {
+                let id = String(path.dropFirst("/api/memos/".count))
+                state[suiteID] = suite
+                if let existing = suite.memos.first(where: { $0.name == "memos/\(id)" }),
+                   let encoded = try? JSONEncoder().encode(existing) {
+                    return (200, encoded)
+                }
+                return (404, Data("{}".utf8))
+            }
+
             if method == "PATCH", path.hasPrefix("/api/memos/") {
                 let id = String(path.dropFirst("/api/memos/".count))
                 let decodedBody = bodyData.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
