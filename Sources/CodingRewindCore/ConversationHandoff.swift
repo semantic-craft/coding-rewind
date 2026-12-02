@@ -207,72 +207,22 @@ public struct ConversationHandoffStore: Sendable {
     private var currentURL: URL { directory.appendingPathComponent("current.json") }
     public static let maximumPromptBytes = 256 * 1024
 
+    private static let queue = PrivateFileQueue(label: "Conversation handoff", maxBytes: maximumPromptBytes * 8)
+
     public init(dataDirectoryURL: URL, host: ConversationHost = .antigravity) throws {
-        directory = dataDirectoryURL.standardizedFileURL.appendingPathComponent(host.handoffDirectory, isDirectory: true)
-        try Self.checkAncestors(dataDirectoryURL.standardizedFileURL)
-        for url in [directory, requests, receipts] {
-            if mkdir(url.path, 0o700) != 0 && errno != EEXIST { throw Self.failure("create directory") }
-            var info = stat()
-            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-                  info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
-                throw Self.failure("handoff directory must be private and owned by this user")
-            }
-        }
-    }
-
-    private static func failure(_ operation: String) -> RewindError {
-        .ioError("Conversation handoff: \(operation)")
-    }
-
-    private static func checkAncestors(_ url: URL) throws {
-        var candidate = url
-        while candidate.path != "/" {
-            var info = stat()
-            guard lstat(candidate.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
-                throw failure("unsafe data directory")
-            }
-            candidate.deleteLastPathComponent()
-        }
+        directory = try Self.queue.prepareDirectories(
+            dataDirectoryURL: dataDirectoryURL,
+            subdirectory: host.handoffDirectory
+        ).root
     }
 
     private func requestURL(_ id: UUID) -> URL { requests.appendingPathComponent(id.uuidString + ".json") }
     private func receiptURL(_ id: UUID) -> URL { receipts.appendingPathComponent(id.uuidString + ".json") }
 
-    private func read<T: Decodable>(_ type: T.Type, at url: URL) throws -> T? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        if fd < 0 && errno == ENOENT { return nil }
-        guard fd >= 0 else { throw Self.failure("unsafe file") }
-        defer { close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0,
-              info.st_size <= Self.maximumPromptBytes * 8 else { throw Self.failure("invalid private file") }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        return try JSONDecoder().decode(type, from: handle.readToEnd() ?? Data())
-    }
-
-    private func write<T: Encodable>(_ value: T, at url: URL) throws {
-        var info = stat()
-        if lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT != S_IFREG || info.st_uid != getuid() || info.st_nlink != 1) {
-            throw Self.failure("unsafe destination")
-        }
-        let temporary = url.deletingLastPathComponent().appendingPathComponent(".write-" + UUID().uuidString)
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw Self.failure("create private file") }
-        defer { close(fd); unlink(temporary.path) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        try handle.write(contentsOf: JSONEncoder().encode(value))
-        guard fsync(fd) == 0, rename(temporary.path, url.path) == 0 else { throw Self.failure("persist file") }
-        let parentFD = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard parentFD >= 0 else { throw Self.failure("open directory") }
-        defer { close(parentFD) }
-        guard fsync(parentFD) == 0 else { throw Self.failure("persist directory") }
-    }
-
-    public func current() throws -> CurrentConversation? { try read(CurrentConversation.self, at: currentURL) }
+    public func current() throws -> CurrentConversation? { try Self.queue.read(CurrentConversation.self, at: currentURL) }
     public func receipt(for id: UUID) throws -> ConversationReceipt? {
-        let result = try read(ConversationReceipt.self, at: receiptURL(id))
-        guard result == nil || result?.requestId == id else { throw Self.failure("receipt identity mismatch") }
+        let result = try Self.queue.read(ConversationReceipt.self, at: receiptURL(id))
+        guard result == nil || result?.requestId == id else { throw Self.queue.failure("receipt identity mismatch") }
         return result
     }
 
@@ -280,39 +230,32 @@ public struct ConversationHandoffStore: Sendable {
         let lockFD = try acquireLock(named: "submit.lock")
         defer { _ = flock(lockFD, LOCK_UN); close(lockFD) }
         if let current = try current() { return current }
-        guard !prompt.isEmpty, !prompt.utf8.contains(0), prompt.utf8.count <= Self.maximumPromptBytes else { throw Self.failure("prompt exceeds 256 KiB") }
+        guard !prompt.isEmpty, !prompt.utf8.contains(0), prompt.utf8.count <= Self.maximumPromptBytes else { throw Self.queue.failure("prompt exceeds 256 KiB") }
         let request = ConversationRequest(prompt: prompt, now: now)
         let current = CurrentConversation(requestId: request.requestId, cardIDs: cardIDs, markSynthesized: markSynthesized, expiresAt: request.expiresAt, remainingArchiveCardIDs: markSynthesized ? cardIDs : [])
-        try write(current, at: currentURL)
-        try write(request, at: requestURL(request.requestId))
+        try Self.queue.write(current, at: currentURL)
+        try Self.queue.write(request, at: requestURL(request.requestId))
         return current
     }
 
-    private func removeFile(_ url: URL) throws {
-        if unlink(url.path) != 0 && errno != ENOENT { throw Self.failure("remove private file") }
-        let fd = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw Self.failure("open directory") }
-        defer { close(fd) }
-        guard fsync(fd) == 0 else { throw Self.failure("persist removal") }
-    }
     public func clearCurrent(requestId: UUID? = nil) throws {
         let lockFD = try acquireLock(named: "submit.lock")
         defer { _ = flock(lockFD, LOCK_UN); close(lockFD) }
         if let requestId, try current()?.requestId != requestId { return }
-        try removeFile(currentURL)
+        try Self.queue.removeFile(currentURL)
     }
     public func recordArchivedCard(_ cardID: String, requestId: UUID) throws {
         let lockFD = try acquireLock(named: "submit.lock")
         defer { _ = flock(lockFD, LOCK_UN); close(lockFD) }
         guard let current = try current(), current.requestId == requestId else {
-            throw Self.failure("archive request changed")
+            throw Self.queue.failure("archive request changed")
         }
         let updated = CurrentConversation(requestId: current.requestId, cardIDs: current.cardIDs, markSynthesized: current.markSynthesized, expiresAt: current.expiresAt, remainingArchiveCardIDs: current.archiveCardIDs.filter { $0 != cardID })
-        try write(updated, at: currentURL)
+        try Self.queue.write(updated, at: currentURL)
     }
 
-    public func saveReceipt(_ receipt: ConversationReceipt) throws { try write(receipt, at: receiptURL(receipt.requestId)) }
-    public func removeRequest(_ id: UUID) throws { try removeFile(requestURL(id)) }
+    public func saveReceipt(_ receipt: ConversationReceipt) throws { try Self.queue.write(receipt, at: receiptURL(receipt.requestId)) }
+    public func removeRequest(_ id: UUID) throws { try Self.queue.removeFile(requestURL(id)) }
 
     public func pendingRequests() throws -> [ConversationRequest] {
         try FileManager.default.contentsOfDirectory(at: requests, includingPropertiesForKeys: nil).compactMap { url in
@@ -322,7 +265,7 @@ public struct ConversationHandoffStore: Sendable {
                 return nil
             }
             let value: ConversationRequest?
-            do { value = try read(ConversationRequest.self, at: url) }
+            do { value = try Self.queue.read(ConversationRequest.self, at: url) }
             catch is DecodingError {
                 try saveReceipt(ConversationReceipt(requestId: id, state: .rejected))
                 try removeRequest(id)
@@ -342,7 +285,7 @@ public struct ConversationHandoffStore: Sendable {
     public func expireUnpublishedCurrent(now: Date = Date()) throws {
         guard let current = try current(), current.expiresAt <= now,
               try receipt(for: current.requestId) == nil,
-              try read(ConversationRequest.self, at: requestURL(current.requestId)) == nil else { return }
+              try Self.queue.read(ConversationRequest.self, at: requestURL(current.requestId)) == nil else { return }
         try saveReceipt(ConversationReceipt(requestId: current.requestId, state: .expired, updatedAt: now))
     }
 
@@ -353,7 +296,7 @@ public struct ConversationHandoffStore: Sendable {
                 var info = stat()
                 if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
                    now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) > 120 {
-                    try removeFile(url)
+                    try Self.queue.removeFile(url)
                 }
             }
         }
@@ -365,7 +308,7 @@ public struct ConversationHandoffStore: Sendable {
                 try removeRequest(id)
             } else if id != currentID && now.timeIntervalSince(receipt.updatedAt) > 7 * 86400 {
                 try removeRequest(id)
-                try removeFile(url)
+                try Self.queue.removeFile(url)
             } else {
                 try removeRequest(id)
             }
@@ -378,7 +321,7 @@ public struct ConversationHandoffStore: Sendable {
 
     private func acquireLock(named name: String) throws -> Int32 {
         guard let fd = try acquireLockIfUnlocked(named: name) else {
-            throw Self.failure("\(name) is already locked")
+            throw Self.queue.failure("\(name) is already locked")
         }
         return fd
     }
@@ -386,12 +329,12 @@ public struct ConversationHandoffStore: Sendable {
     private func acquireLockIfUnlocked(named name: String) throws -> Int32? {
         let url = directory.appendingPathComponent(name)
         let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw Self.failure("open \(name)") }
+        guard fd >= 0 else { throw Self.queue.failure("open \(name)") }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
               info.st_nlink == 1, info.st_mode & 0o077 == 0 else {
             close(fd)
-            throw Self.failure("\(name) is unsafe")
+            throw Self.queue.failure("\(name) is unsafe")
         }
         while true {
             if flock(fd, LOCK_EX | LOCK_NB) == 0 {
@@ -405,7 +348,7 @@ public struct ConversationHandoffStore: Sendable {
             if lockErrno == EWOULDBLOCK {
                 return nil
             }
-            throw Self.failure("lock \(name)")
+            throw Self.queue.failure("lock \(name)")
         }
     }
 }

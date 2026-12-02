@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ class EnricherBugConfig:
     bug_missing_ctx_wait_window: bool = False
     bug_single_page_scan_skips_page2: bool = False
     bug_full_body_tag_replace_corrupts_verbatim: bool = False
+    bug_blind_patch_overwrites_user_change: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class MemoState:
     places: tuple[str, ...]
     premature_enrich: bool
     was_synthesized: bool
+    user_edited: bool = False
+    body_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class EnricherState:
     clock_past_ctx_window: bool
     scan_phase: str
     snapshot_queue: tuple[str, ...]
+    patch_source: MemoState | None = None
 
 
 def format_state(s: EnricherState) -> str:
@@ -55,6 +58,8 @@ def format_state(s: EnricherState) -> str:
             flags.append("PREMATURE")
         if m.places:
             flags.append("places=" + ",".join(m.places))
+        if m.user_edited:
+            flags.append(f"edited_body_revision={m.body_revision}")
         flag_str = "(" + " ".join(flags) + ")" if flags else ""
         memo_strs.append(f"{m.memo_id}@p{m.page}:{m.status}{flag_str}")
     return (
@@ -129,7 +134,8 @@ def make_next_states(bugs: EnricherBugConfig):
                     f"client_post_ctx_comment({m.memo_id})",
                     replace(s, memos=_replace_memo(s.memos, replace(m, ctx_comment_posted=True))),
                 )
-            if m.status == "ready" and not m.was_synthesized:
+            in_llm_wait = s.scan_phase == "llm_wait" and m.memo_id == s.snapshot_queue[0]
+            if (m.status == "ready" or (in_llm_wait and m.status == "pending")) and not m.was_synthesized:
                 yield (
                     f"user_archive_to_synthesized({m.memo_id})",
                     replace(
@@ -139,6 +145,12 @@ def make_next_states(bugs: EnricherBugConfig):
                             replace(m, status="synthesized", was_synthesized=True),
                         ),
                     ),
+                )
+            if in_llm_wait and m.status == "pending" and not m.user_edited:
+                edited = replace(m, user_edited=True, body_revision=1, places=("topic/perf",))
+                yield (
+                    f"user_edit_pending({m.memo_id})",
+                    replace(s, memos=_replace_memo(s.memos, edited)),
                 )
 
         if not s.clock_past_ctx_window:
@@ -196,27 +208,44 @@ def make_next_states(bugs: EnricherBugConfig):
                 and not memo.ctx_comment_posted
                 and not s.clock_past_ctx_window
             )
-            verbatim_intact = memo.verbatim_intact and not (
+            yield (
+                f"process_read_start_llm({head_id})",
+                replace(s, scan_phase="llm_wait", patch_source=replace(memo, premature_enrich=premature)),
+            )
+        elif s.scan_phase in ("llm_wait", "patch"):
+            head_id, *remaining = s.snapshot_queue
+            tail = tuple(remaining)
+            next_phase = "processing" if tail else "idle"
+            memo = next(m for m in s.memos if m.memo_id == head_id)
+            source = s.patch_source
+            assert source is not None
+            finished = replace(s, scan_phase=next_phase, snapshot_queue=tail, patch_source=None)
+            if s.scan_phase == "llm_wait":
+                if bugs.bug_blind_patch_overwrites_user_change:
+                    yield (f"skip_reread({head_id})", replace(s, scan_phase="patch"))
+                elif memo.status != "pending":
+                    yield (f"reread_skip_non_pending({head_id})", finished)
+                else:
+                    fresh = replace(memo, premature_enrich=source.premature_enrich)
+                    yield (f"reread_pending_after_llm({head_id})", replace(s, scan_phase="patch", patch_source=fresh))
+                return
+
+            verbatim_intact = source.verbatim_intact and not (
                 bugs.bug_full_body_tag_replace_corrupts_verbatim
-                and memo.verbatim_contains_pending_tag
+                and source.verbatim_contains_pending_tag
             )
             for proposal in AI_PLACE_PROPOSALS:
-                chosen_places = _select_closed_vocabulary_places(proposal)
                 updated_memo = replace(
                     memo,
                     status="ready",
-                    places=chosen_places,
+                    places=source.places or _select_closed_vocabulary_places(proposal),
+                    body_revision=source.body_revision,
                     verbatim_intact=verbatim_intact,
-                    premature_enrich=memo.premature_enrich or premature,
+                    premature_enrich=source.premature_enrich,
                 )
                 yield (
                     f"process_patch_ready({head_id},ai={list(proposal)})",
-                    replace(
-                        s,
-                        memos=_replace_memo(s.memos, updated_memo),
-                        scan_phase=next_phase,
-                        snapshot_queue=tail,
-                    ),
+                    replace(finished, memos=_replace_memo(s.memos, updated_memo)),
                 )
 
     return next_states
@@ -238,6 +267,13 @@ def inv_synthesized_never_regresses(s: EnricherState) -> bool:
     return all((not m.was_synthesized) or m.status == "synthesized" for m in s.memos)
 
 
+def inv_no_lost_user_edit_or_archive(s: EnricherState) -> bool:
+    return inv_synthesized_never_regresses(s) and all(
+        not m.user_edited or (m.body_revision == 1 and m.places == ("topic/perf",))
+        for m in s.memos
+    )
+
+
 def goal_eventual_enrichment_of_pending(s: EnricherState) -> bool:
     if s.scan_phase != "idle":
         return False
@@ -248,6 +284,7 @@ SAFETY_INVARIANTS = (
     ("VerbatimBodyPreserved", inv_verbatim_body_preserved),
     ("NoPrematureEnrichBeforeCtxWindow", inv_no_premature_enrich_before_ctx_window),
     ("ClosedVocabularyPlacesOnly", inv_closed_vocabulary_places_only),
+    ("NoLostUserEditOrArchive", inv_no_lost_user_edit_or_archive),
     ("SynthesizedNeverRegresses", inv_synthesized_never_regresses),
 )
 
@@ -286,5 +323,10 @@ BUG_REPLAYS: tuple[tuple[str, EnricherBugConfig, str], ...] = (
         "bug_full_body_tag_replace_corrupts_verbatim",
         EnricherBugConfig(bug_full_body_tag_replace_corrupts_verbatim=True),
         "VerbatimBodyPreserved",
+    ),
+    (
+        "bug_blind_patch_overwrites_user_change",
+        EnricherBugConfig(bug_blind_patch_overwrites_user_change=True),
+        "NoLostUserEditOrArchive",
     ),
 )

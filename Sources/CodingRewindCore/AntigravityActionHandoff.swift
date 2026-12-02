@@ -65,7 +65,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
         lifetime: TimeInterval = 5,
         now: Date = Date()
     ) -> AntigravityActionRequest {
-        let createdMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let createdMs = PrivateFileQueue.nowMs(now)
         let expiresMs = createdMs + Int64((lifetime * 1000.0).rounded())
         let cleanedSession = sessionId
             .replacingOccurrences(of: "\0", with: "")
@@ -99,7 +99,7 @@ public struct AntigravityActionRequest: Codable, Equatable, Sendable {
         lifetime: TimeInterval = 5,
         now: Date = Date()
     ) -> AntigravityActionRequest {
-        let createdMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let createdMs = PrivateFileQueue.nowMs(now)
         let expiresMs = createdMs + Int64((lifetime * 1000.0).rounded())
         let cleanedSession = sessionId?
             .replacingOccurrences(of: "\0", with: "")
@@ -149,134 +149,10 @@ public struct AntigravityActionReceipt: Codable, Equatable, Sendable {
     }
 }
 
-private enum AntigravityQueueIO {
-    static let label = "Antigravity action handoff"
-
-    static func failure(_ operation: String) -> RewindError {
-        .ioError("\(label): \(operation)")
-    }
-
-    static func prepareDirectories(dataDirectoryURL: URL) throws -> (root: URL, requests: URL, receipts: URL) {
-        let base = dataDirectoryURL.standardizedFileURL
-        try checkDataDirectory(base)
-        let root = base.appendingPathComponent("antigravity-actions", isDirectory: true)
-        let requests = root.appendingPathComponent("requests", isDirectory: true)
-        let receipts = root.appendingPathComponent("receipts", isDirectory: true)
-        for url in [root, requests, receipts] {
-            if mkdir(url.path, 0o700) != 0 && errno != EEXIST {
-                throw failure("create directory")
-            }
-            var info = stat()
-            guard lstat(url.path, &info) == 0,
-                  (info.st_mode & S_IFMT) == S_IFDIR,
-                  info.st_uid == getuid(),
-                  (info.st_mode & 0o077) == 0 else {
-                throw failure("directory must be private and owned by this user")
-            }
-        }
-        return (root, requests, receipts)
-    }
-
-    private static func checkDataDirectory(_ base: URL) throws {
-        var info = stat()
-        if lstat(base.path, &info) != 0 {
-            if errno == ENOENT {
-                try checkAncestors(base.deletingLastPathComponent())
-                try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-                _ = chmod(base.path, 0o700)
-                guard lstat(base.path, &info) == 0 else {
-                    throw failure("create data directory")
-                }
-            } else {
-                throw failure("unsafe data directory")
-            }
-        }
-        guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid() else {
-            throw failure("unsafe data directory")
-        }
-        try checkAncestors(base.deletingLastPathComponent())
-    }
-
-    private static func checkAncestors(_ url: URL) throws {
-        var candidate = url
-        while candidate.path != "/" {
-            var info = stat()
-            if stat(candidate.path, &info) == 0 {
-                guard (info.st_mode & S_IFMT) == S_IFDIR else {
-                    throw failure("unsafe data directory")
-                }
-            } else if errno != ENOENT {
-                throw failure("unsafe data directory")
-            }
-            candidate.deleteLastPathComponent()
-        }
-    }
-
-    static func read<T: Decodable>(_ type: T.Type, at url: URL, maxBytes: Int) throws -> T? {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        if fd < 0 && errno == ENOENT { return nil }
-        guard fd >= 0 else { throw failure("unsafe file") }
-        defer { close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_uid == getuid(),
-              info.st_nlink == 1,
-              (info.st_mode & 0o077) == 0,
-              info.st_size <= maxBytes else {
-            throw failure("invalid private file")
-        }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        return try JSONDecoder().decode(type, from: handle.readToEnd() ?? Data())
-    }
-
-    static func write<T: Encodable>(_ value: T, at url: URL, maxBytes: Int) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        let payload = try encoder.encode(value)
-        guard payload.count <= maxBytes else {
-            throw failure("payload exceeds \(maxBytes) bytes")
-        }
-        var info = stat()
-        if lstat(url.path, &info) == 0
-            && ((info.st_mode & S_IFMT) != S_IFREG || info.st_uid != getuid() || info.st_nlink != 1) {
-            throw failure("unsafe destination")
-        }
-        let parent = url.deletingLastPathComponent()
-        let temporary = parent.appendingPathComponent(".write-" + UUID().uuidString.lowercased())
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw failure("create private file") }
-        defer { close(fd); unlink(temporary.path) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        try handle.write(contentsOf: payload)
-        guard fsync(fd) == 0, rename(temporary.path, url.path) == 0 else {
-            throw failure("persist file")
-        }
-        try fsyncDirectory(parent)
-    }
-
-    static func removeFile(_ url: URL) throws {
-        if unlink(url.path) != 0 && errno != ENOENT {
-            throw failure("remove private file")
-        }
-        try fsyncDirectory(url.deletingLastPathComponent())
-    }
-
-    static func fsyncDirectory(_ url: URL) throws {
-        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw failure("open directory") }
-        defer { close(fd) }
-        guard fsync(fd) == 0 else { throw failure("persist directory") }
-    }
-
-    static func nowMs(_ date: Date = Date()) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000.0).rounded())
-    }
-}
-
 public struct AntigravityActionStore: Sendable {
     public static let defaultTimeout: TimeInterval = 2.5
     public static let maximumFileBytes = 256 * 1024
+    private static let queue = PrivateFileQueue(label: "Antigravity action handoff", maxBytes: maximumFileBytes)
     private static let receiptRetentionSeconds: TimeInterval = 7 * 86400
     private static let tempCleanupAgeSeconds: TimeInterval = 120
 
@@ -285,7 +161,11 @@ public struct AntigravityActionStore: Sendable {
     public let receiptsDirectory: URL
 
     public init(dataDirectoryURL: URL) throws {
-        let dirs = try AntigravityQueueIO.prepareDirectories(dataDirectoryURL: dataDirectoryURL)
+        let dirs = try Self.queue.prepareDirectories(
+            dataDirectoryURL: dataDirectoryURL,
+            subdirectory: "antigravity-actions",
+            createDataDirectory: true
+        )
         self.directory = dirs.root
         self.requestsDirectory = dirs.requests
         self.receiptsDirectory = dirs.receipts
@@ -301,12 +181,12 @@ public struct AntigravityActionStore: Sendable {
 
     public func submit(_ request: AntigravityActionRequest) throws {
         guard isValidRequest(request) else {
-            throw AntigravityQueueIO.failure("invalid action request")
+            throw Self.queue.failure("invalid action request")
         }
-        try AntigravityQueueIO.write(
+        try Self.queue.write(
             request,
             at: requestURL(for: request.requestId),
-            maxBytes: Self.maximumFileBytes
+            enforceSizeLimit: true
         )
     }
 
@@ -315,13 +195,9 @@ public struct AntigravityActionStore: Sendable {
               Self.isSafeIdentifier(requestId) else {
             return nil
         }
-        let result = try AntigravityQueueIO.read(
-            AntigravityActionRequest.self,
-            at: requestURL(for: requestId),
-            maxBytes: Self.maximumFileBytes
-        )
+        let result = try Self.queue.read(AntigravityActionRequest.self, at: requestURL(for: requestId))
         guard result == nil || result.flatMap({ UUID(uuidString: $0.requestId) }) == expectedUUID else {
-            throw AntigravityQueueIO.failure("request identity mismatch")
+            throw Self.queue.failure("request identity mismatch")
         }
         return result
     }
@@ -331,13 +207,9 @@ public struct AntigravityActionStore: Sendable {
               Self.isSafeIdentifier(requestId) else {
             return nil
         }
-        let result = try AntigravityQueueIO.read(
-            AntigravityActionReceipt.self,
-            at: receiptURL(for: requestId),
-            maxBytes: Self.maximumFileBytes
-        )
+        let result = try Self.queue.read(AntigravityActionReceipt.self, at: receiptURL(for: requestId))
         guard result == nil || result.flatMap({ UUID(uuidString: $0.requestId) }) == expectedUUID else {
-            throw AntigravityQueueIO.failure("receipt identity mismatch")
+            throw Self.queue.failure("receipt identity mismatch")
         }
         return result
     }
@@ -345,12 +217,12 @@ public struct AntigravityActionStore: Sendable {
     public func saveReceipt(_ receipt: AntigravityActionReceipt) throws {
         guard UUID(uuidString: receipt.requestId) != nil,
               Self.isSafeIdentifier(receipt.requestId) else {
-            throw AntigravityQueueIO.failure("invalid requestId")
+            throw Self.queue.failure("invalid requestId")
         }
-        try AntigravityQueueIO.write(
+        try Self.queue.write(
             receipt,
             at: receiptURL(for: receipt.requestId),
-            maxBytes: Self.maximumFileBytes
+            enforceSizeLimit: true
         )
     }
 
@@ -359,7 +231,7 @@ public struct AntigravityActionStore: Sendable {
               Self.isSafeIdentifier(requestId) else {
             return
         }
-        try AntigravityQueueIO.removeFile(requestURL(for: requestId))
+        try Self.queue.removeFile(requestURL(for: requestId))
     }
 
     public func removeReceipt(_ requestId: String) throws {
@@ -367,11 +239,11 @@ public struct AntigravityActionStore: Sendable {
               Self.isSafeIdentifier(requestId) else {
             return
         }
-        try AntigravityQueueIO.removeFile(receiptURL(for: requestId))
+        try Self.queue.removeFile(receiptURL(for: requestId))
     }
 
     public func cleanupExpiredRequests(now: Date = Date()) throws {
-        let nowMs = AntigravityQueueIO.nowMs(now)
+        let nowMs = PrivateFileQueue.nowMs(now)
         let nowSec = now.timeIntervalSince1970
 
         for dir in [requestsDirectory, receiptsDirectory] {
@@ -382,7 +254,7 @@ public struct AntigravityActionStore: Sendable {
                    (info.st_mode & S_IFMT) == S_IFREG,
                    info.st_uid == getuid(),
                    nowSec - Double(info.st_mtimespec.tv_sec) > Self.tempCleanupAgeSeconds {
-                    try? AntigravityQueueIO.removeFile(url)
+                    try? Self.queue.removeFile(url)
                 }
             }
         }
@@ -392,17 +264,13 @@ public struct AntigravityActionStore: Sendable {
             let stem = url.deletingPathExtension().lastPathComponent
             guard UUID(uuidString: stem) != nil, Self.isSafeIdentifier(stem) else { continue }
             if (try? receipt(for: stem)) != nil {
-                try? AntigravityQueueIO.removeFile(url)
+                try? Self.queue.removeFile(url)
                 continue
             }
             do {
-                guard let decoded = try AntigravityQueueIO.read(
-                    AntigravityActionRequest.self,
-                    at: url,
-                    maxBytes: Self.maximumFileBytes
-                ) else { continue }
+                guard let decoded = try Self.queue.read(AntigravityActionRequest.self, at: url) else { continue }
                 if !isValidRequest(decoded) || decoded.requestId != stem {
-                    try? AntigravityQueueIO.removeFile(url)
+                    try? Self.queue.removeFile(url)
                 } else if decoded.expiresAtMs <= nowMs {
                     try? saveReceipt(AntigravityActionReceipt(
                         requestId: stem,
@@ -410,10 +278,10 @@ public struct AntigravityActionStore: Sendable {
                         error: "Action request expired",
                         updatedAtMs: nowMs
                     ))
-                    try? AntigravityQueueIO.removeFile(url)
+                    try? Self.queue.removeFile(url)
                 }
             } catch {
-                try? AntigravityQueueIO.removeFile(url)
+                try? Self.queue.removeFile(url)
             }
         }
 
@@ -424,7 +292,7 @@ public struct AntigravityActionStore: Sendable {
                (info.st_mode & S_IFMT) == S_IFREG,
                info.st_uid == getuid(),
                nowSec - Double(info.st_mtimespec.tv_sec) > Self.receiptRetentionSeconds {
-                try? AntigravityQueueIO.removeFile(url)
+                try? Self.queue.removeFile(url)
             }
         }
     }
@@ -494,7 +362,7 @@ public struct AntigravityActionClient: Sendable {
             return .unavailable
         }
         try? store.cleanupExpiredRequests()
-        if AntigravityQueueIO.nowMs() >= request.expiresAtMs {
+        if PrivateFileQueue.nowMs() >= request.expiresAtMs {
             return .expired
         }
         do {
@@ -509,7 +377,7 @@ public struct AntigravityActionClient: Sendable {
                 try? store.removeRequest(request.requestId)
                 return found.state
             }
-            if AntigravityQueueIO.nowMs() >= request.expiresAtMs {
+            if PrivateFileQueue.nowMs() >= request.expiresAtMs {
                 try? store.removeRequest(request.requestId)
                 return .expired
             }

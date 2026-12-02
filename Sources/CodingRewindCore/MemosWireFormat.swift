@@ -631,92 +631,16 @@ public enum MemosWireFormat {
         removeTags: [String] = [],
         archived: Bool? = nil
     ) -> String {
-        let tokens = headerTokens(rawContent)
-        let oldStatus: SnippetStatus = tokens.contains("#rewind/synthesized") ? .synthesized
-            : tokens.contains("#rewind/ready") ? .ready
-            : .pending
-        let hadHasCtx = tokens.contains("#rewind/has-ctx")
-
-        var sourcePlatform = "macos"
-        var existingCustomTags: [String] = []
-        var seenExistingTags: Set<String> = []
-        for token in tokens {
-            if token.hasPrefix("#source/") {
-                let candidate = String(token.dropFirst("#source/".count))
-                if !candidate.isEmpty {
-                    sourcePlatform = candidate
-                }
-            } else if token.hasPrefix("#"),
-                      !token.hasPrefix("#rewind/"),
-                      let custom = sanitizeCustomTag(String(token)),
-                      seenExistingTags.insert(custom.lowercased()).inserted {
-                existingCustomTags.append(custom)
-            }
-        }
-
-        var cursor = nextLine(in: rawContent, from: rawContent.startIndex)?.nextStart ?? rawContent.endIndex
-        var existingTitle: String?
-        var existingSession: String?
-        var existingContext: String?
-        var existingKeywords: [String] = []
-        var existingSourceLine: String?
-
-        let metadataPrefixes = [
-            "> **Title:**",
-            "> **Session:**",
-            "> **Context:**",
-            "> **Keywords:**",
-            "> **Source:**"
-        ]
-
-        var metadataCursor = cursor
-        while let (line, afterLine) = nextLine(in: rawContent, from: metadataCursor),
-              isHorizontalBlank(line) {
-            metadataCursor = afterLine
-        }
-
-        if let (firstCandidate, _) = nextLine(in: rawContent, from: metadataCursor),
-           metadataPrefixes.contains(where: { firstCandidate.hasPrefix($0) }) {
-            cursor = metadataCursor
-            while let (line, afterLine) = nextLine(in: rawContent, from: cursor) {
-                guard let matched = metadataPrefixes.first(where: { line.hasPrefix($0) }) else {
-                    break
-                }
-                let value = trimHorizontalWhitespace(line.dropFirst(matched.count))
-                switch matched {
-                case "> **Title:**":
-                    existingTitle = value.isEmpty ? nil : value
-                case "> **Session:**":
-                    existingSession = value.isEmpty ? nil : value
-                case "> **Context:**":
-                    existingContext = value.isEmpty ? nil : value
-                case "> **Keywords:**":
-                    existingKeywords = value
-                        .split(separator: ",")
-                        .map { trimHorizontalWhitespace($0) }
-                        .filter { !$0.isEmpty }
-                case "> **Source:**":
-                    existingSourceLine = trimHorizontalWhitespace(line)
-                default:
-                    break
-                }
-                cursor = afterLine
-            }
-        }
-
-        if let (separatorLine, afterSeparator) = nextLine(in: rawContent, from: cursor),
-           isHorizontalBlank(separatorLine) {
-            cursor = afterSeparator
-        }
-        let verbatimSlice = rawContent[cursor...]
-
-        let effectiveTitle = title != nil ? sanitizeSingleLineMetadata(title) : existingTitle
-        let effectiveSession = sessionTopic != nil ? sanitizeSingleLineMetadata(sessionTopic) : existingSession
-        let effectiveContext = contextSummary != nil ? sanitizeSingleLineMetadata(contextSummary) : existingContext
-        let effectiveKeywords = keywords.map(sanitizeKeywords) ?? existingKeywords
+        let tags = headerTokens(rawContent)
+        let oldStatus = snippetStatus(tags) ?? .pending
+        let (header, verbatim) = splitSnippetHeader(rawContent, tags: tags)
+        let effectiveTitle = title != nil ? sanitizeSingleLineMetadata(title) : header.title
+        let effectiveSession = sessionTopic != nil ? sanitizeSingleLineMetadata(sessionTopic) : header.sessionTopic
+        let effectiveContext = contextSummary != nil ? sanitizeSingleLineMetadata(contextSummary) : header.contextSummary
+        let effectiveKeywords = keywords.map(sanitizeKeywords) ?? header.keywords
 
         let removeSet = Set(removeTags.compactMap { sanitizeCustomTag($0)?.lowercased() })
-        var mergedTags = existingCustomTags.filter { !removeSet.contains($0.lowercased()) }
+        var mergedTags = header.customTags.filter { !removeSet.contains($0.lowercased()) }
         var seenMerged = Set(mergedTags.map { $0.lowercased() })
         for rawAdd in addTags {
             if let cleaned = sanitizeCustomTag(rawAdd),
@@ -741,13 +665,13 @@ public enum MemosWireFormat {
         }
 
         var outTagTokens: [String] = ["#rewind/\(newStatus.rawValue)"]
-        if newStatus == .pending && hadHasCtx {
+        if newStatus == .pending && tags.contains("#rewind/has-ctx") {
             outTagTokens.append("#rewind/has-ctx")
         }
-        if tokens.contains(Substring(originalTag)) {
+        if tags.contains(Substring(originalTag)) {
             outTagTokens.append(originalTag)
         }
-        outTagTokens.append("#source/\(sourcePlatform)")
+        outTagTokens.append("#source/\(header.sourcePlatform)")
         outTagTokens.append(contentsOf: mergedTags.map { "#\($0)" })
         let tagLine = outTagTokens.joined(separator: " ")
 
@@ -764,14 +688,14 @@ public enum MemosWireFormat {
         if !effectiveKeywords.isEmpty {
             metaLines.append("> **Keywords:** \(effectiveKeywords.joined(separator: ", "))")
         }
-        if let existingSourceLine {
-            metaLines.append(existingSourceLine)
+        if let sourceLine = header.sourceLines.last {
+            metaLines.append(trimHorizontalWhitespace(sourceLine))
         }
 
         if metaLines.isEmpty {
-            return "\(tagLine)\n\n" + verbatimSlice
+            return "\(tagLine)\n\n" + verbatim
         }
-        return "\(tagLine)\n\n\(metaLines.joined(separator: "\n"))\n\n" + verbatimSlice
+        return "\(tagLine)\n\n\(metaLines.joined(separator: "\n"))\n\n" + verbatim
     }
 
     public static func formatNoteComment(
@@ -914,112 +838,103 @@ public enum MemosWireFormat {
         notes: [SnippetNote] = []
     ) -> SnippetRecord? {
         let tags = headerTokens(rawContent)
-        let status: SnippetStatus? = tags.contains("#rewind/synthesized") ? .synthesized
-            : tags.contains("#rewind/ready") ? .ready
-            : tags.contains("#rewind/pending") ? .pending : nil
-        guard let status else {
-            return nil
-        }
+        guard let status = snippetStatus(tags) else { return nil }
+        let (header, verbatim) = splitSnippetHeader(rawContent, tags: tags)
 
+        var sourceTitle = header.sourcePlatform
+        var sourceURL: String?
+        var sourceAnchor: MessageAnchor?
+        for line in header.sourceLines {
+            let value = trimHorizontalWhitespace(line.dropFirst("> **Source:**".count))
+            let parsed = parseSourceLineMetadata(value)
+            if !parsed.title.isEmpty { sourceTitle = parsed.title }
+            sourceURL = parsed.url
+            sourceAnchor = parsed.anchor
+        }
+        let normalizedID = id.hasPrefix("memos/") ? String(id.dropFirst("memos/".count)) : id
+
+        return SnippetRecord(
+            id: normalizedID,
+            status: status,
+            sourcePlatform: header.sourcePlatform,
+            title: header.title,
+            sessionTopic: header.sessionTopic,
+            contextSummary: header.contextSummary,
+            keywords: header.keywords,
+            sourceTitle: sourceTitle,
+            sourceURL: sourceURL,
+            verbatimText: String(verbatim),
+            createdAt: createdAt,
+            dataOrigin: dataOrigin,
+            conversationContext: conversationContext,
+            tags: header.customTags,
+            notes: notes,
+            hasOriginal: tags.contains(Substring(originalTag)),
+            messageAnchor: sourceAnchor ?? conversationContext?.messageAnchor
+        )
+    }
+
+    private struct SnippetHeader {
         var sourcePlatform = "macos"
         var customTags: [String] = []
+        var title: String?
+        var sessionTopic: String?
+        var contextSummary: String?
+        var keywords: [String] = []
+        var sourceLines: [Substring] = []
+    }
+
+    private static func snippetStatus(_ tags: [Substring]) -> SnippetStatus? {
+        if tags.contains("#rewind/synthesized") { return .synthesized }
+        if tags.contains("#rewind/ready") { return .ready }
+        return tags.contains("#rewind/pending") ? .pending : nil
+    }
+
+    private static func splitSnippetHeader(_ rawContent: String, tags: [Substring]) -> (SnippetHeader, Substring) {
+        var header = SnippetHeader()
         var seenCustomTags: Set<String> = []
         for token in tags {
             if token.hasPrefix("#source/") {
                 let candidate = String(token.dropFirst("#source/".count))
                 if !candidate.isEmpty {
-                    sourcePlatform = candidate
+                    header.sourcePlatform = candidate
                 }
             } else if token.hasPrefix("#"),
                       !token.hasPrefix("#rewind/"),
                       let custom = sanitizeCustomTag(String(token)),
                       seenCustomTags.insert(custom.lowercased()).inserted {
-                customTags.append(custom)
+                header.customTags.append(custom)
             }
         }
 
         var cursor = nextLine(in: rawContent, from: rawContent.startIndex)?.nextStart ?? rawContent.endIndex
-
-        var title: String?
-        var sessionTopic: String?
-        var contextSummary: String?
-        var keywords: [String] = []
-        var sourceTitle = sourcePlatform
-        var sourceURL: String?
-        var sourceAnchor: MessageAnchor?
-
-        let metadataPrefixes = [
-            "> **Title:**",
-            "> **Session:**",
-            "> **Context:**",
-            "> **Keywords:**",
-            "> **Source:**"
-        ]
-
         var metadataCursor = cursor
         while let (line, afterLine) = nextLine(in: rawContent, from: metadataCursor),
               isHorizontalBlank(line) {
             metadataCursor = afterLine
         }
 
-        if let (firstCandidate, _) = nextLine(in: rawContent, from: metadataCursor),
-           metadataPrefixes.contains(where: { firstCandidate.hasPrefix($0) }) {
-            cursor = metadataCursor
-            while let (line, afterLine) = nextLine(in: rawContent, from: cursor) {
-                guard let matched = metadataPrefixes.first(where: { line.hasPrefix($0) }) else {
-                    break
-                }
-                let value = trimHorizontalWhitespace(line.dropFirst(matched.count))
-                switch matched {
-                case "> **Title:**":
-                    title = value.isEmpty ? nil : value
-                case "> **Session:**":
-                    sessionTopic = value.isEmpty ? nil : value
-                case "> **Context:**":
-                    contextSummary = value.isEmpty ? nil : value
-                case "> **Keywords:**":
-                    keywords = value
-                        .split(separator: ",")
-                        .map { trimHorizontalWhitespace($0) }
-                        .filter { !$0.isEmpty }
-                case "> **Source:**":
-                    let parsed = parseSourceLineMetadata(value)
-                    if !parsed.title.isEmpty { sourceTitle = parsed.title }
-                    sourceURL = parsed.url
-                    sourceAnchor = parsed.anchor
-                default:
-                    break
-                }
-                cursor = afterLine
+        let prefixes = ["> **Title:**", "> **Session:**", "> **Context:**", "> **Keywords:**", "> **Source:**"]
+        while let (line, afterLine) = nextLine(in: rawContent, from: metadataCursor),
+              let prefix = prefixes.first(where: { line.hasPrefix($0) }) {
+            let value = trimHorizontalWhitespace(line.dropFirst(prefix.count))
+            switch prefix {
+            case "> **Title:**": header.title = value.isEmpty ? nil : value
+            case "> **Session:**": header.sessionTopic = value.isEmpty ? nil : value
+            case "> **Context:**": header.contextSummary = value.isEmpty ? nil : value
+            case "> **Keywords:**":
+                header.keywords = value.split(separator: ",").map { trimHorizontalWhitespace($0) }.filter { !$0.isEmpty }
+            case "> **Source:**": header.sourceLines.append(line)
+            default: break
             }
+            cursor = afterLine
+            metadataCursor = afterLine
         }
 
-        if let (separatorLine, afterSeparator) = nextLine(in: rawContent, from: cursor),
-           isHorizontalBlank(separatorLine) {
-            cursor = afterSeparator
+        if let (line, afterLine) = nextLine(in: rawContent, from: cursor), isHorizontalBlank(line) {
+            cursor = afterLine
         }
-        let verbatim = String(rawContent[cursor...])
-        let normalizedID = id.hasPrefix("memos/") ? String(id.dropFirst("memos/".count)) : id
-
-        return SnippetRecord(
-            id: normalizedID,
-            status: status,
-            sourcePlatform: sourcePlatform,
-            title: title,
-            sessionTopic: sessionTopic,
-            contextSummary: contextSummary,
-            keywords: keywords,
-            sourceTitle: sourceTitle,
-            sourceURL: sourceURL,
-            verbatimText: verbatim,
-            createdAt: createdAt,
-            dataOrigin: dataOrigin,
-            conversationContext: conversationContext,
-            tags: customTags,
-            notes: notes,
-            hasOriginal: tags.contains(Substring(originalTag)),
-            messageAnchor: sourceAnchor ?? conversationContext?.messageAnchor
-        )
+        return (header, rawContent[cursor...])
     }
 
     static func nextLine(in text: String, from start: String.Index) -> (line: Substring, nextStart: String.Index)? {

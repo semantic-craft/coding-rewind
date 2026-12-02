@@ -23,8 +23,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "verification" / "e2e"))
 sys.path.insert(0, str(REPO_ROOT / "deploy" / "vps" / "enricher"))
 
-import enricher  # noqa: E402
-from sqlite_memos_server import SQLiteMemosServer  # noqa: E402
+import enricher
+from sqlite_memos_server import SQLiteMemosServer
 
 
 def _http_request(
@@ -667,6 +667,8 @@ console.log(JSON.stringify({ first, second, outboxLength: outbox.length }));
 
         cli_bin = _resolve_e2e_cli_bin()
         if cli_bin is None:
+            if os.environ.get("CODING_REWIND_REQUIRE_CLI") == "1":
+                self.fail("CODING_REWIND_REQUIRE_CLI=1 but the coding-rewind CLI binary is missing or not executable")
             print("[e2e] test_f Part 2 skipped: coding-rewind CLI binary unavailable", flush=True)
             return
         print(f"[e2e] test_f Part 2 running with cli={cli_bin}", flush=True)
