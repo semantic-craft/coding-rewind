@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveCliBin, resolveDataDir } from './paths.mjs';
+import { ensurePrivateDir, ensureRootDataDir, writePrivateJsonAtomic } from './private-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,139 +41,8 @@ function makeValidationError(message) {
   return err;
 }
 
-function getCurrentUid() {
-  return typeof process.getuid === 'function' ? process.getuid() : 0;
-}
-
-function isPrivateMode(mode) {
-  return (mode & 0o077) === 0;
-}
-
 function unixMsToAppleSec(unixMs) {
   return unixMs / 1000 - APPLE_EPOCH_OFFSET_SEC;
-}
-
-function ensurePrivateDir(dirPath) {
-  try {
-    fs.mkdirSync(dirPath, { mode: 0o700 });
-  } catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
-  }
-  const st = fs.lstatSync(dirPath);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new Error(`Expected private directory: ${dirPath}`);
-  }
-  if (st.uid !== getCurrentUid()) {
-    throw new Error(`Directory owner mismatch: ${dirPath}`);
-  }
-  if (!isPrivateMode(st.mode)) {
-    throw new Error(`Directory permissions too open: ${dirPath}`);
-  }
-  return st;
-}
-
-function ensureRootDataDir(dataDir) {
-  const resolved = path.resolve(dataDir);
-  try {
-    const existing = fs.lstatSync(resolved);
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new Error(`Unsafe data directory: ${resolved}`);
-    }
-    if (existing.uid !== getCurrentUid()) {
-      throw new Error(`Data directory owner mismatch: ${resolved}`);
-    }
-    return fs.realpathSync(resolved);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-
-  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
-  const created = fs.lstatSync(resolved);
-  if (created.isSymbolicLink() || !created.isDirectory()) {
-    throw new Error(`Unsafe data directory: ${resolved}`);
-  }
-  if (created.uid !== getCurrentUid()) {
-    throw new Error(`Data directory owner mismatch: ${resolved}`);
-  }
-  return fs.realpathSync(resolved);
-}
-
-function fsyncDirectoryBestEffort(dirPath) {
-  let fd;
-  try {
-    const flags =
-      fs.constants.O_RDONLY |
-      (fs.constants.O_DIRECTORY || 0) |
-      (fs.constants.O_NOFOLLOW || 0);
-    fd = fs.openSync(dirPath, flags);
-    fs.fsyncSync(fd);
-  } catch {
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-  }
-}
-
-function writePrivateJsonAtomic(filePath, value) {
-  const dir = path.dirname(filePath);
-  const uid = getCurrentUid();
-  try {
-    const existing = fs.lstatSync(filePath);
-    if (
-      existing.isSymbolicLink() ||
-      !existing.isFile() ||
-      existing.uid !== uid ||
-      existing.nlink > 1
-    ) {
-      throw new Error(`Refusing to overwrite unsafe target: ${filePath}`);
-    }
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-
-  const tempPath = path.join(dir, `.write-${crypto.randomUUID()}.tmp`);
-  const flags =
-    fs.constants.O_WRONLY |
-    fs.constants.O_CREAT |
-    fs.constants.O_EXCL |
-    (fs.constants.O_NOFOLLOW || 0);
-  const payload = Buffer.from(JSON.stringify(value), 'utf8');
-  if (payload.length > MAX_PROMPT_BYTES * 2) {
-    throw new Error('Handoff payload exceeds size limit');
-  }
-
-  let fd;
-  let renamed = false;
-  try {
-    fd = fs.openSync(tempPath, flags, 0o600);
-    let written = 0;
-    while (written < payload.length) {
-      written += fs.writeSync(fd, payload, written, payload.length - written);
-    }
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tempPath, filePath);
-    renamed = true;
-    fsyncDirectoryBestEffort(dir);
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-    if (!renamed) {
-      try {
-        fs.unlinkSync(tempPath);
-      } catch {
-      }
-    }
-  }
 }
 
 function parseAIAccessModeValue(raw) {
@@ -403,7 +273,7 @@ function normalizeTagArray(raw, fieldName) {
   return out;
 }
 
-function buildQueryFilterArgs({ window, status, source, place, unplaced = false, color, limit } = {}) {
+function buildQueryFilterArgs({ window, status, source, place, unplaced = false, color, conversationId, limit } = {}) {
   const args = [];
   if (typeof window === 'string' && window.trim()) {
     args.push('--window', window.trim());
@@ -438,6 +308,11 @@ function buildQueryFilterArgs({ window, status, source, place, unplaced = false,
       );
     }
     args.push(`--color=${normColor}`);
+  }
+  if (typeof conversationId === 'string' && conversationId.trim()) {
+    const id = conversationId.trim();
+    if (id.includes('\0')) throw makeValidationError('Invalid conversation id');
+    args.push('--conversation-id', id);
   }
   if (limit !== undefined && limit !== null && limit !== '') {
     const num = Number(limit);
@@ -1148,6 +1023,137 @@ function normalizePlacesResult(parsed) {
   throw new Error('Invalid JSON payload from coding-rewind CLI');
 }
 
+const MCP_FLAG_KEYS = {
+  session: 'session_topic',
+  context: 'context_summary',
+  tag: 'tags',
+  'add-tag': 'add_tags',
+  'remove-tag': 'remove_tags',
+};
+const MCP_PROTOCOL_VERSION = '2024-11-05';
+
+function mcpArgsFromFlags(flags) {
+  const out = {};
+  for (let i = 0; i < flags.length; i += 1) {
+    const flag = flags[i].slice(2);
+    const equal = flag.indexOf('=');
+    const name = equal < 0 ? flag : flag.slice(0, equal);
+    const key = MCP_FLAG_KEYS[name] ?? name.replaceAll('-', '_');
+    const value = equal < 0 ? undefined : flag.slice(equal + 1);
+    switch (name) {
+      case 'json':
+      case 'stdin':
+        break;
+      case 'window':
+      case 'conversation-id':
+        out[key] = flags[++i];
+        break;
+      case 'archive':
+      case 'unarchive':
+        out.archived = name === 'archive';
+        break;
+      case 'unplaced':
+      case 'clear-color':
+        out[key] = true;
+        break;
+      case 'tag':
+      case 'add-tag':
+      case 'remove-tag':
+        (out[key] ??= []).push(value);
+        break;
+      case 'keywords':
+        out.keywords = value ? value.split(',') : [];
+        break;
+      case 'limit':
+      case 'step-index':
+      case 'turn-index':
+        out[key] = Number(value);
+        break;
+      default:
+        out[key] = value;
+    }
+  }
+  return out;
+}
+
+function openMcpSession(child, { timeoutMs, maxBuffer }) {
+  let nextId = 0;
+  let buffered = '';
+  let failure;
+  let stopTimer;
+  const pending = new Map();
+  const session = { established: false, failed: false };
+  const stop = (error) => {
+    if (failure) return;
+    failure = error;
+    session.failed = true;
+    child.kill('SIGKILL');
+    for (const { reject, timer } of pending.values()) {
+      clearTimeout(timer);
+      reject(error);
+    }
+    pending.clear();
+  };
+  const send = (message) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  const processLine = (line) => {
+    if (!line.trim() || failure) return;
+    try {
+      const message = JSON.parse(line);
+      if (message?.jsonrpc !== '2.0') throw new Error('Invalid coding-rewind MCP response');
+      const request = pending.get(message.id);
+      if (!request) return;
+      pending.delete(message.id);
+      clearTimeout(request.timer);
+      if (message.error) request.reject(new Error(message.error.message || 'coding-rewind MCP request failed'));
+      else request.resolve(message.result);
+    } catch (error) {
+      stop(error);
+    }
+  };
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    if (failure) return;
+    const lines = (buffered + chunk).split('\n');
+    buffered = lines.pop();
+    for (const line of [...lines, buffered]) {
+      if (Buffer.byteLength(line, 'utf8') > maxBuffer) {
+        stop(new Error('coding-rewind MCP stdout exceeded maxBuffer'));
+        return;
+      }
+    }
+    for (const line of lines) processLine(line);
+  });
+  child.stdin.on('error', stop);
+  child.stderr.resume();
+  child.once('error', stop);
+  child.once('exit', (code, signal) => stop(new Error(`coding-rewind MCP exited (${code ?? signal})`)));
+  session.finished = new Promise((resolve) => child.once('close', () => {
+    clearTimeout(stopTimer);
+    resolve();
+  }));
+  session.request = (method, params) => new Promise((resolve, reject) => {
+    if (failure) {
+      reject(failure);
+      return;
+    }
+    const id = ++nextId;
+    const timer = setTimeout(() => {
+      const error = new Error(`coding-rewind MCP timed out after ${timeoutMs}ms`);
+      error.code = 'ETIMEDOUT';
+      stop(error);
+    }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
+    send({ id, method, params });
+  });
+  session.notifyInitialized = () => send({ method: 'notifications/initialized' });
+  session.retire = () => {
+    if (failure || stopTimer) return;
+    child.stdin.end();
+    stopTimer = setTimeout(() => stop(new Error('coding-rewind MCP session retired')), pending.size ? timeoutMs : 500);
+  };
+  session.stop = stop;
+  return session;
+}
+
 export function createCliBridge({
   dataDir,
   cliBin,
@@ -1156,6 +1162,7 @@ export function createCliBridge({
   maxBuffer = DEFAULT_MAX_BUFFER_BYTES,
   execFileImpl = execFileAsync,
   spawnImpl = spawn,
+  useMcp = true,
   now = () => Date.now(),
 } = {}) {
   const resolvedDataDir = resolveDataDir({ cliDataDir: dataDir, env });
@@ -1299,41 +1306,81 @@ export function createCliBridge({
       }
     });
 
+  let mcpSession;
+  let mcpDisabled = !useMcp;
+  let closed = false;
+  const workers = new Set();
+  const startMcp = () => {
+    const child = spawnImpl(resolvedCliBin, ['mcp'], { env: buildChildEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    const worker = openMcpSession(child, { timeoutMs, maxBuffer });
+    workers.add(worker);
+    worker.finished.then(() => workers.delete(worker));
+    worker.ready = worker.request('initialize', {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'coding-rewind-pane', version: '1' },
+    }).then((result) => {
+      if (closed || worker.failed || result?.protocolVersion !== MCP_PROTOCOL_VERSION) {
+        throw new Error('Invalid coding-rewind MCP handshake');
+      }
+      worker.notifyInitialized();
+      worker.established = true;
+      return true;
+    }).catch((error) => {
+      mcpDisabled = true;
+      worker.stop(error);
+      return false;
+    });
+    return worker;
+  };
+
+  const runTool = async (name, toolArgs, cliArgs, stdinText) => {
+    if (closed) throw new Error('CLI bridge closed');
+    if (!mcpDisabled) {
+      if (!mcpSession || (mcpSession.failed && mcpSession.established)) {
+        try {
+          mcpSession = startMcp();
+        } catch {
+          mcpDisabled = true;
+        }
+      }
+      const worker = mcpSession;
+      if (!mcpDisabled && await worker.ready) {
+        if (closed) throw new Error('CLI bridge closed');
+        if (worker !== mcpSession) return runTool(name, toolArgs, cliArgs, stdinText);
+        const result = await worker.request('tools/call', { name, arguments: toolArgs });
+        const text = result?.content?.find((item) => item.type === 'text')?.text;
+        if (result?.isError) throw new Error(text || `coding-rewind MCP tool failed: ${name}`);
+        return result?.structuredContent ?? JSON.parse(text);
+      }
+    }
+    if (closed) throw new Error('CLI bridge closed');
+    return stdinText === undefined ? runCliJson(cliArgs) : runCliWithStdin(cliArgs, stdinText);
+  };
+
+  const close = async () => {
+    closed = true;
+    for (const worker of workers) worker.retire();
+    await Promise.all([...workers].map((worker) => worker.finished));
+  };
+
   const isReadOnly = () => resolveAIAccessMode(resolvedDataDir, env) === 'read_only';
 
-  const listSnippets = async ({ window = '72h', status, source, place, unplaced = false, color, limit } = {}) => {
-    const winArg = typeof window === 'string' && window.trim() ? window.trim() : '72h';
-    const filterArgs = buildQueryFilterArgs({
-      window: winArg,
-      status,
-      source,
-      place,
-      unplaced,
-      color,
-      limit,
-    });
-    const parsed = await runCliJson(['list', ...filterArgs, '--json']);
+  const listSnippets = async (options = {}) => {
+    const window = typeof options.window === 'string' && options.window.trim() ? options.window.trim() : '72h';
+    const flags = buildQueryFilterArgs({ ...options, window });
+    const parsed = await runTool('list_snippets', mcpArgsFromFlags(flags), ['list', ...flags, '--json']);
     return normalizeQueryResult(parsed);
   };
 
-  const searchSnippets = async (query, { window, status, source, place, unplaced = false, color, limit } = {}) => {
+  const searchSnippets = async (query, options = {}) => {
     const q = String(query ?? '').trim();
-    if (!q) {
-      return listSnippets({ window, status, source, place, unplaced, color, limit });
-    }
-    const filterArgs = buildQueryFilterArgs({
-      window,
-      status,
-      source,
-      place,
-      unplaced,
-      color,
-      limit,
-    });
+    if (!q) return listSnippets(options);
+    const flags = buildQueryFilterArgs(options);
     const args = q.startsWith('-')
-      ? ['search', ...filterArgs, '--json', '--', q]
-      : ['search', q, ...filterArgs, '--json'];
-    const parsed = await runCliJson(args);
+      ? ['search', ...flags, '--json', '--', q]
+      : ['search', q, ...flags, '--json'];
+    const parsed = await runTool('search_snippets', { query: q, ...mcpArgsFromFlags(flags) }, args);
     return normalizeQueryResult(parsed);
   };
 
@@ -1342,18 +1389,18 @@ export function createCliBridge({
     const args = includeContext === false
       ? ['get', trimmedId, '--no-context', '--json']
       : ['get', trimmedId, '--json'];
-    return runCliJson(args);
+    return runTool('get_snippet', { id: trimmedId, include_context: includeContext !== false }, args);
   };
 
   const listPlaces = async ({ includeArchived = false } = {}) => {
     const args = includeArchived ? ['place', 'list', '--all', '--json'] : ['place', 'list', '--json'];
-    const parsed = await runCliJson(args);
+    const parsed = await runTool('list_places', { include_archived: Boolean(includeArchived) }, args);
     return normalizePlacesResult(parsed);
   };
 
   const updateSnippet = async (id, patch) => {
     const args = buildUpdateArgs(id, patch);
-    return runCliJson(args);
+    return runTool('update_snippet_metadata', { id: args[1], ...mcpArgsFromFlags(args.slice(2)) }, args);
   };
 
   const appendNote = async (id, { text, author } = {}) => {
@@ -1366,29 +1413,35 @@ export function createCliBridge({
       throw makeValidationError('Note text must not contain NUL bytes');
     }
     const args = ['note', normId, '--stdin'];
+    let cleanAuthor;
     if (author !== undefined && author !== null && String(author).trim()) {
-      const cleanAuthor = normalizeOptionalSingleLine(String(author), 'author');
-      if (cleanAuthor) {
-        args.push(`--author=${cleanAuthor}`);
-      }
+      cleanAuthor = normalizeOptionalSingleLine(String(author), 'author');
+      if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
     }
     args.push('--json');
-    return runCliWithStdin(args, noteText);
+    return runTool('append_snippet_note', { id: normId, note: noteText, author: cleanAuthor }, args, noteText);
   };
 
   const archiveSnippet = async (id) => {
     const normId = normalizeSnippetId(id);
-    return runCliJson(['archive', normId, '--json']);
+    return runTool('archive_snippet', { id: normId }, ['archive', normId, '--json']);
   };
 
   const deleteSnippet = async (id) => {
     const normId = normalizeSnippetId(id);
-    return runCliJson(['delete', normId, '--json']);
+    if (closed) throw new Error('CLI bridge closed');
+    const result = await runCliJson(['delete', normId, '--json']);
+    const worker = mcpSession;
+    if (worker && await worker.ready && worker === mcpSession && !worker.failed) {
+      mcpSession = undefined;
+      worker.retire();
+    }
+    return result;
   };
 
   const createSnippet = async (input) => {
     const { args, stdinText } = buildCreateArgs(input);
-    return runCliWithStdin(args, stdinText);
+    return runTool('create_snippet', { text: stdinText, ...mcpArgsFromFlags(args.slice(1)) }, args, stdinText);
   };
 
   const launchNewConversation = async (prompt, { requestId, nowMs = now() } = {}) => {
@@ -1426,7 +1479,10 @@ export function createCliBridge({
       prompt: promptText,
     };
     const requestPath = path.join(requestsDir, `${reqId}.json`);
-    writePrivateJsonAtomic(requestPath, payload);
+    writePrivateJsonAtomic(requestPath, payload, {
+      maxBytes: MAX_PROMPT_BYTES * 2,
+      sizeError: 'Handoff payload exceeds size limit',
+    });
     return {
       ok: true,
       requestId: reqId,
@@ -1448,6 +1504,7 @@ export function createCliBridge({
     cliBin: resolvedCliBin,
     isAvailable,
     isReadOnly,
+    close,
     listSnippets,
     searchSnippets,
     getSnippet,

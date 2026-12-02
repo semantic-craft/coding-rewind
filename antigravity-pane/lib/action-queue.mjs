@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeMessageRole } from './cli-bridge.mjs';
+import {
+  ensurePrivateDir, ensureRootDataDir, fsyncDirectoryBestEffort, getCurrentUid, isPrivateMode,
+  validatePrivateDir, writePrivateJsonAtomic,
+} from './private-fs.mjs';
+
+export { writePrivateJsonAtomic };
 
 export const MAX_ACTION_FILE_BYTES = 262144;
 export const TEMP_FILE_CLEANUP_AGE_MS = 120_000;
@@ -12,85 +17,8 @@ export const RECEIPT_RETENTION_MS = 7 * 86_400_000;
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const ALLOWED_ACTIONS = new Set(['jumpToSnippet', 'insertQuote']);
 
-function getCurrentUid() {
-  return typeof process.getuid === 'function' ? process.getuid() : 0;
-}
-
-function isPrivateMode(mode) {
-  return (mode & 0o077) === 0;
-}
-
 export function isSafeRequestId(value) {
   return typeof value === 'string' && SAFE_ID_RE.test(value) && value !== '.' && value !== '..';
-}
-
-function ensurePrivateDir(dirPath) {
-  try {
-    fs.mkdirSync(dirPath, { mode: 0o700 });
-  } catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
-  }
-  return validatePrivateDir(dirPath);
-}
-
-function validatePrivateDir(dirPath) {
-  const st = fs.lstatSync(dirPath);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new Error(`Expected private directory: ${dirPath}`);
-  }
-  if (st.uid !== getCurrentUid()) {
-    throw new Error(`Directory owner mismatch: ${dirPath}`);
-  }
-  if (!isPrivateMode(st.mode)) {
-    throw new Error(`Directory permissions too open: ${dirPath}`);
-  }
-  return st;
-}
-
-function ensureRootDataDir(dataDir) {
-  const resolved = path.resolve(dataDir);
-  try {
-    const existing = fs.lstatSync(resolved);
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new Error(`Unsafe data directory: ${resolved}`);
-    }
-    if (existing.uid !== getCurrentUid()) {
-      throw new Error(`Data directory owner mismatch: ${resolved}`);
-    }
-    return fs.realpathSync(resolved);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-
-  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
-  const created = fs.lstatSync(resolved);
-  if (created.isSymbolicLink() || !created.isDirectory()) {
-    throw new Error(`Unsafe data directory: ${resolved}`);
-  }
-  if (created.uid !== getCurrentUid()) {
-    throw new Error(`Data directory owner mismatch: ${resolved}`);
-  }
-  return fs.realpathSync(resolved);
-}
-
-function fsyncDirectoryBestEffort(dirPath) {
-  let fd;
-  try {
-    const flags =
-      fs.constants.O_RDONLY |
-      (fs.constants.O_DIRECTORY || 0) |
-      (fs.constants.O_NOFOLLOW || 0);
-    fd = fs.openSync(dirPath, flags);
-    fs.fsyncSync(fd);
-  } catch {
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-  }
 }
 
 export function readPrivateActionFile(filePath, { maxBytes = MAX_ACTION_FILE_BYTES } = {}) {
@@ -157,64 +85,6 @@ export function readPrivateActionFile(filePath, { maxBytes = MAX_ACTION_FILE_BYT
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
-      } catch {
-      }
-    }
-  }
-}
-
-export function writePrivateJsonAtomic(filePath, value, { maxBytes = MAX_ACTION_FILE_BYTES } = {}) {
-  const dir = path.dirname(filePath);
-  const uid = getCurrentUid();
-  try {
-    const existing = fs.lstatSync(filePath);
-    if (
-      existing.isSymbolicLink() ||
-      !existing.isFile() ||
-      existing.uid !== uid ||
-      existing.nlink > 1
-    ) {
-      throw new Error(`Refusing to overwrite unsafe target: ${filePath}`);
-    }
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-
-  const tempPath = path.join(dir, `.write-${crypto.randomUUID()}.tmp`);
-  const flags =
-    fs.constants.O_WRONLY |
-    fs.constants.O_CREAT |
-    fs.constants.O_EXCL |
-    (fs.constants.O_NOFOLLOW || 0);
-  const payload = Buffer.from(JSON.stringify(value), 'utf8');
-  if (payload.length > maxBytes) {
-    throw new Error(`Payload exceeds ${maxBytes} bytes`);
-  }
-
-  let fd;
-  let renamed = false;
-  try {
-    fd = fs.openSync(tempPath, flags, 0o600);
-    let written = 0;
-    while (written < payload.length) {
-      written += fs.writeSync(fd, payload, written, payload.length - written);
-    }
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(tempPath, filePath);
-    renamed = true;
-    fsyncDirectoryBestEffort(dir);
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-    if (!renamed) {
-      try {
-        fs.unlinkSync(tempPath);
       } catch {
       }
     }

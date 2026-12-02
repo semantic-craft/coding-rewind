@@ -113,9 +113,11 @@
   var snippetRequestSeq = 0;
   var metaRequestSeq = 0;
   var foregroundSnippetRequests = 0;
+  var backgroundRefreshInFlight = false;
   var newChatSeq = 0;
   var searchDebounceTimer = null;
   var sseRefreshTimer = null;
+  var sseRefreshPending = false;
   var pollIntervalId = null;
   var eventSource = null;
   var workspaceUnsubscribe = null;
@@ -905,7 +907,8 @@
         }).then(function (res) {
           if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
           showToast(isArchived ? d.unarchivedOk : d.archivedOk);
-          loadAll();
+          renderSnippets();
+          refreshAfterMutation();
         }).catch(function (err) {
           showToast(err && err.message ? err.message : 'Error');
         });
@@ -976,7 +979,7 @@
                 if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
                 showToast(d.placeUpdatedOk);
                 renderSnippets();
-                loadAll();
+                refreshAfterMutation();
               }).catch(function (err) {
                 showToast(err && err.message ? err.message : 'Error');
               });
@@ -1011,7 +1014,7 @@
               if (res && res.snippet) mergeUpdatedSnippet(res.snippet);
               showToast(d.placeUpdatedOk);
               renderSnippets();
-              loadAll();
+              refreshAfterMutation();
             }).catch(function (err) {
               showToast(err && err.message ? err.message : 'Error');
             });
@@ -1045,8 +1048,10 @@
             state.deletingId = null;
             delete state.detailsById[s.id];
             delete state.detailOpenIds[s.id];
+            state.snippets = state.snippets.filter(function (item) { return !item || item.id !== s.id; });
             showToast(d.deletedOk);
-            loadAll();
+            renderSnippets();
+            refreshAfterMutation();
           }).catch(function (err) {
             showToast(err && err.message ? err.message : 'Error');
           });
@@ -1216,7 +1221,7 @@
             state.editDraft = null;
             showToast(d.savedOk);
             renderSnippets();
-            loadAll();
+            refreshAfterMutation();
           }).catch(function (err) {
             showToast(err && err.message ? err.message : 'Error');
           });
@@ -1452,10 +1457,14 @@
         .replace('{imported}', String(res.imported || 0))
         .replace('{skipped}', String(res.skipped || 0));
       showToast(msg);
-      return loadAll();
+      return refreshAfterMutation();
     }).catch(function (err) {
       showToast(err && err.message ? err.message : 'Error');
     });
+  }
+
+  function refreshAfterMutation() {
+    if (!eventSource || eventSource.readyState !== 1) return loadAll();
   }
 
   function clearSearchDebounce() {
@@ -1489,48 +1498,33 @@
     }
   }
 
-  function loadSnippetsOnly(opts) {
-    var isBackground = Boolean(opts && opts.background);
-    if (isBackground && (foregroundSnippetRequests > 0 || searchDebounceTimer !== null)) {
-      return Promise.resolve();
-    }
+  function loadSnippetsOnly() {
     var seq = ++snippetRequestSeq;
-    if (!isBackground) foregroundSnippetRequests += 1;
-    var finishForeground = function () {
-      if (!isBackground && foregroundSnippetRequests > 0) {
-        foregroundSnippetRequests -= 1;
-      }
-    };
+    foregroundSnippetRequests += 1;
     return apiFetch('/api/snippets' + buildFilterQueryString())
       .then(function (data) {
-        finishForeground();
-        if (seq !== snippetRequestSeq) return;
-        commitSnippetsResponse(data, isBackground);
+        if (seq === snippetRequestSeq) commitSnippetsResponse(data, false);
       })
       .catch(function (err) {
-        finishForeground();
-        if (seq !== snippetRequestSeq) return;
-        if (!isBackground) {
-          showToast(err && err.message ? err.message : 'Error');
-        }
+        if (seq === snippetRequestSeq) showToast(err && err.message ? err.message : 'Error');
+      })
+      .finally(function () {
+        foregroundSnippetRequests -= 1;
+        flushSseRefresh();
       });
+  }
+
+  function cannotRefreshInBackground() {
+    return backgroundRefreshInFlight || foregroundSnippetRequests > 0 || searchDebounceTimer !== null;
   }
 
   function loadAll(opts) {
     var isBackground = Boolean(opts && opts.background);
-    if (isBackground && (foregroundSnippetRequests > 0 || searchDebounceTimer !== null)) {
-      return Promise.resolve();
-    }
+    if (isBackground && cannotRefreshInBackground()) return Promise.resolve();
+    if (isBackground) backgroundRefreshInFlight = true;
+    else foregroundSnippetRequests += 1;
     var seq = ++snippetRequestSeq;
     var mSeq = ++metaRequestSeq;
-    if (!isBackground) foregroundSnippetRequests += 1;
-    var foregroundFinished = false;
-    var finishForeground = function () {
-      if (!isBackground && !foregroundFinished) {
-        foregroundFinished = true;
-        if (foregroundSnippetRequests > 0) foregroundSnippetRequests -= 1;
-      }
-    };
     return apiFetch('/api/health')
       .then(function (healthData) {
         if (mSeq !== metaRequestSeq) return;
@@ -1591,25 +1585,36 @@
         return apiFetch('/api/snippets' + buildFilterQueryString());
       })
       .then(function (data) {
-        finishForeground();
         if (!data || seq !== snippetRequestSeq) return;
         commitSnippetsResponse(data, isBackground);
       })
       .catch(function (err) {
-        finishForeground();
-        if (seq !== snippetRequestSeq) return;
-        if (!isBackground) {
-          showToast(err && err.message ? err.message : 'Error');
-        }
+        if (seq === snippetRequestSeq && !isBackground) showToast(err && err.message ? err.message : 'Error');
+      })
+      .finally(function () {
+        if (isBackground) backgroundRefreshInFlight = false;
+        else foregroundSnippetRequests -= 1;
+        flushSseRefresh();
       });
   }
 
+  function flushSseRefresh() {
+    if (!sseRefreshPending || sseRefreshTimer !== null || cannotRefreshInBackground()) return;
+    sseRefreshPending = false;
+    loadAll({ background: true });
+  }
+
   function scheduleSseRefresh() {
+    sseRefreshPending = true;
     if (sseRefreshTimer !== null) clearTimeout(sseRefreshTimer);
     sseRefreshTimer = setTimeout(function () {
       sseRefreshTimer = null;
-      loadAll({ background: true });
+      flushSseRefresh();
     }, 80);
+  }
+
+  function refreshIfVisible() {
+    if (document.visibilityState === 'visible') loadAll({ background: true });
   }
 
   function handlePaneActionEvent(ev) {
@@ -1860,10 +1865,17 @@
   connectEventStream();
   pollIntervalId = setInterval(function () {
     loadAll({ background: true });
-  }, 5000);
+  }, 30000);
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', refreshIfVisible);
+  }
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('beforeunload', function () {
       handoffPoller.stop();
+      sseRefreshPending = false;
+      if (typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', refreshIfVisible);
+      }
       if (pollIntervalId !== null) {
         clearInterval(pollIntervalId);
         pollIntervalId = null;

@@ -115,13 +115,17 @@ export async function startAntigravityPane({
   let cdpHost = null;
   let webUi = null;
 
-  const broadcastEvent = async (eventName, payload) => {
+  const broadcastToCdp = async (eventName, payload) => {
     if (cdpHost && typeof cdpHost.broadcast === 'function') {
       try {
         await cdpHost.broadcast(eventName, payload);
       } catch {
       }
     }
+  };
+
+  const broadcastEvent = async (eventName, payload) => {
+    await broadcastToCdp(eventName, payload);
     if (webUi && typeof webUi.broadcast === 'function') {
       try {
         webUi.broadcast(eventName, payload);
@@ -304,21 +308,20 @@ export async function startAntigravityPane({
       })
     : null;
 
-  webUi = await startWebUi({
-    port: webPort,
-    token: webToken,
-    allowUnauthenticated,
-    version,
-    dataDir: resolvedDataDir,
-    cliBridge,
-    host: cdpHost,
-    paneSettings,
-    onMutation: broadcastEvent,
-    env,
-  });
-
   let actionQueue;
   try {
+    webUi = await startWebUi({
+      port: webPort,
+      token: webToken,
+      allowUnauthenticated,
+      version,
+      dataDir: resolvedDataDir,
+      cliBridge,
+      host: cdpHost,
+      paneSettings,
+      onMutation: broadcastToCdp,
+      env,
+    });
     actionQueue = startActionQueue({
       dataDir: resolvedDataDir,
       cdpHost,
@@ -329,11 +332,10 @@ export async function startAntigravityPane({
       pollIntervalMs: actionPollIntervalMs,
     });
   } catch (err) {
-    if (webUi && typeof webUi.close === 'function') {
-      try {
-        await webUi.close();
-      } catch {
-      }
+    try {
+      if (webUi) await webUi.close();
+      else await cliBridge.close();
+    } catch {
     }
     if (cdpHost) {
       try {
@@ -351,11 +353,10 @@ export async function startAntigravityPane({
       if (webUi && typeof webUi.cancelPendingActions === 'function') {
         webUi.cancelPendingActions('Pane shutting down');
       }
-      await actionQueue.stop();
-      if (cdpHost) {
-        await cdpHost.stop();
-      }
-      if (webUi && typeof webUi.close === 'function') {
+      try {
+        await actionQueue.stop();
+        await cdpHost?.stop();
+      } finally {
         await webUi.close();
       }
     })();

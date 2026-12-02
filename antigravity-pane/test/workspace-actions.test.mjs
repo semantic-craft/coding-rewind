@@ -83,9 +83,11 @@ function filterSnippets(items, queryText) {
   const status = getFlag('--status') || 'active';
   const source = getFlag('--source');
   const place = getFlag('--place');
+  const conversationId = getFlag('--conversation-id');
   const unplaced = args.includes('--unplaced');
   const limit = Number(getFlag('--limit') || 50);
   let list = items.slice();
+  if (conversationId) list = list.filter((s) => s.sourceURL === 'conversation://' + conversationId);
   if (status === 'active') list = list.filter((s) => s.status !== 'synthesized');
   else if (status !== 'all') list = list.filter((s) => s.status === status);
   if (source) list = list.filter((s) => s.sourcePlatform === source);
@@ -635,7 +637,10 @@ test('startWebUi exposes workspace read/write routes, counts, filters, export/im
     const curRes = await fetch(`${ui.url}/api/snippets?scope=current&window=all`, { headers });
     assert.equal(curRes.status, 200);
     const curJson = await curRes.json();
-    assert.equal(cli.readCalls().length - beforeSnippetCalls, 1);
+    assert.deepEqual(cli.readCalls().slice(beforeSnippetCalls).map(({ args }) => args), [
+      ['list', '--window', 'all', '--conversation-id', 'conv-active', '--json'],
+      ['list', '--window', 'all', '--json'],
+    ]);
     assert.deepEqual(curJson.counts, { current: 1, all: 2 });
     assert.equal(curJson.snippets.length, 1);
     assert.equal(curJson.snippets[0].id, 'rw-1');
