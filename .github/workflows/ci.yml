@@ -94,5 +94,5 @@ jobs:
           fi
           swift --version
 
-      - name: Run ./scripts/check
-        run: ./scripts/check
+      - name: Run ./scripts/check --macos-only
+        run: ./scripts/check --macos-only

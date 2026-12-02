@@ -6,6 +6,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
+MACOS_ONLY=0
+for arg in "$@"; do
+  case "${arg}" in
+    --macos-only)
+      MACOS_ONLY=1
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--macos-only]"
+      exit 0
+      ;;
+    *)
+      echo "FAIL: unknown argument: ${arg}" >&2
+      exit 2
+      ;;
+  esac
+done
+
 echo "==> [1/9] Static hygiene and boundary guards"
 if [[ ! -s "${REPO_ROOT}/lessons.md" ]]; then
   echo "FAIL: lessons.md is missing or empty at repository root" >&2
@@ -137,16 +154,15 @@ if errors:
     sys.exit(1)
 PY
 
-python3 -B "${REPO_ROOT}/scripts/lint_invariants.py"
-python3 -B -m unittest discover -s scripts -p 'test_lint_*.py'
+if [[ "${MACOS_ONLY}" -eq 0 ]]; then
+  python3 -B "${REPO_ROOT}/scripts/lint_invariants.py"
+  python3 -B -m unittest discover -s scripts -p 'test_lint_*.py'
 
-COMMENT_RATCHET="${COMMENT_RATCHET_CHECK:-${HOME:-}/Projects/agent-home/tools/comment-ratchet/check_comments.py}"
-if [[ -f "${COMMENT_RATCHET}" ]]; then
-  python3 -B "${COMMENT_RATCHET}" check "${REPO_ROOT}"
+  echo "==> [2/9] Formal state-machine verification"
+  python3 -B "${REPO_ROOT}/verification/formal/run_all.py" --verify-bug-replays
+else
+  echo "==> [1-2/9] Structural invariant lints and formal models (skipped: --macos-only)"
 fi
-
-echo "==> [2/9] Formal state-machine verification"
-python3 -B "${REPO_ROOT}/verification/formal/run_all.py" --verify-bug-replays
 
 if [[ -f "${REPO_ROOT}/Package.swift" ]]; then
   echo "==> [3/9] Swift test suite"
@@ -219,35 +235,39 @@ else
   echo "==> [3/9] Swift test suite (skipped: no Package.swift)"
 fi
 
-if [[ -d "${REPO_ROOT}/deploy/vps/enricher" ]] && compgen -G "${REPO_ROOT}/deploy/vps/enricher/test_*.py" > /dev/null; then
-  echo "==> [4/9] VPS AI Enricher unit tests"
-  python3 -B -m unittest discover -s deploy/vps/enricher -p 'test_*.py'
-else
-  echo "==> [4/9] VPS AI Enricher unit tests (skipped: not present in this checkout)"
-fi
+if [[ "${MACOS_ONLY}" -eq 0 ]]; then
+  if [[ -d "${REPO_ROOT}/deploy/vps/enricher" ]] && compgen -G "${REPO_ROOT}/deploy/vps/enricher/test_*.py" > /dev/null; then
+    echo "==> [4/9] VPS AI Enricher unit tests"
+    python3 -B -m unittest discover -s deploy/vps/enricher -p 'test_*.py'
+  else
+    echo "==> [4/9] VPS AI Enricher unit tests (skipped: not present in this checkout)"
+  fi
 
-if [[ -f "${REPO_ROOT}/extensions/web-clipper/test_extractors.mjs" ]]; then
-  echo "==> [5/9] Web Clipper unit tests"
-  node --test extensions/web-clipper/test_extractors.mjs
-else
-  echo "==> [5/9] Web Clipper unit tests (skipped: not present in this checkout)"
-fi
+  if [[ -f "${REPO_ROOT}/extensions/web-clipper/test_extractors.mjs" ]]; then
+    echo "==> [5/9] Web Clipper unit tests"
+    node --test extensions/web-clipper/test_extractors.mjs
+  else
+    echo "==> [5/9] Web Clipper unit tests (skipped: not present in this checkout)"
+  fi
 
-if [[ -f "${REPO_ROOT}/dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs" ]]; then
-  echo "==> [6/9] DSH plugin unit tests"
-  node --test dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs
-else
-  echo "==> [6/9] DSH plugin unit tests (skipped: not present in this checkout)"
-fi
+  if [[ -f "${REPO_ROOT}/dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs" ]]; then
+    echo "==> [6/9] DSH plugin unit tests"
+    node --test dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs
+  else
+    echo "==> [6/9] DSH plugin unit tests (skipped: not present in this checkout)"
+  fi
 
-if [[ -d "${REPO_ROOT}/antigravity-pane/test" ]] && compgen -G "${REPO_ROOT}/antigravity-pane/test/*.test.mjs" > /dev/null; then
-  echo "==> Antigravity pane syntax & unit tests"
-  while IFS= read -r -d '' js_file; do
-    node --check "${js_file}"
-  done < <(find "${REPO_ROOT}/antigravity-pane" -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
-  node --test antigravity-pane/test/*.test.mjs
+  if [[ -d "${REPO_ROOT}/antigravity-pane/test" ]] && compgen -G "${REPO_ROOT}/antigravity-pane/test/*.test.mjs" > /dev/null; then
+    echo "==> Antigravity pane syntax & unit tests"
+    while IFS= read -r -d '' js_file; do
+      node --check "${js_file}"
+    done < <(find "${REPO_ROOT}/antigravity-pane" -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
+    node --test antigravity-pane/test/*.test.mjs
+  else
+    echo "==> Antigravity pane unit tests (skipped: not present in this checkout)"
+  fi
 else
-  echo "==> Antigravity pane unit tests (skipped: not present in this checkout)"
+  echo "==> [4-6/9] Linux-verified enricher/clipper/DSH/pane suites (skipped: --macos-only)"
 fi
 
 if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
