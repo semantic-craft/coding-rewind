@@ -56,6 +56,9 @@ jobs:
       - name: Run local SQLite Memos E2E suite
         run: python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
 
+      - name: Run live E2E harness unit tests
+        run: python3 -B -m unittest verification/e2e/test_live_e2e_harness.py -v
+
       - name: Start real neosmemo/memos:26.11.0 container
         run: docker run -d --name memos-e2e -p 127.0.0.1:5230:5230 neosmemo/memos:26.11.0
 

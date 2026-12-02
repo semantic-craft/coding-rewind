@@ -12,13 +12,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import {
+  captureSanitizedCdpFailure,
+  redactText,
+  resolveArtifactDir,
+  resolveChromeBinary,
+} from './e2e_failure_capture.mjs';
+
 const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const DEFAULT_CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const JSON_MODE = process.argv.includes('--json');
+const ARTIFACT_DIR = resolveArtifactDir();
+const suiteSecrets = [];
 
 const CONV_A_ID = '11111111-2222-4333-8444-555555555501';
 const CONV_B_ID = '11111111-2222-4333-8444-555555555502';
@@ -72,15 +80,6 @@ function resolveCliBinary() {
     }
   }
   throw new Error(`coding-rewind CLI binary not found (checked: ${candidates.join(', ')})`);
-}
-
-function resolveChromeBinary() {
-  const candidate =
-    typeof process.env.CODING_REWIND_E2E_CHROME_BIN === 'string' && process.env.CODING_REWIND_E2E_CHROME_BIN.trim()
-      ? process.env.CODING_REWIND_E2E_CHROME_BIN.trim()
-      : DEFAULT_CHROME_BIN;
-  fs.accessSync(candidate, fs.constants.X_OK);
-  return candidate;
 }
 
 function allocateLoopbackPort() {
@@ -729,7 +728,25 @@ async function listCdpTargets(cdpPort) {
   return res.json();
 }
 
-async function openTabAndConnect(browserClient, cdpPort, url) {
+function attachConsoleRecorder(pageClient, consoleLogs) {
+  if (!pageClient || !Array.isArray(consoleLogs)) return;
+  pageClient.onEvent((msg) => {
+    if (msg?.method === 'Runtime.consoleAPICalled') {
+      const params = msg.params || {};
+      const args = Array.isArray(params.args)
+        ? params.args.map((a) => (a?.value !== undefined ? String(a.value) : a?.description || a?.type || '')).join(' ')
+        : '';
+      consoleLogs.push({ type: params.type || 'log', text: args.slice(0, 500) });
+      if (consoleLogs.length > 80) consoleLogs.splice(0, consoleLogs.length - 80);
+    } else if (msg?.method === 'Runtime.exceptionThrown') {
+      const detail = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'exception';
+      consoleLogs.push({ type: 'exception', text: String(detail).slice(0, 500) });
+      if (consoleLogs.length > 80) consoleLogs.splice(0, consoleLogs.length - 80);
+    }
+  });
+}
+
+async function openTabAndConnect(browserClient, cdpPort, url, consoleLogs = null) {
   const created = await browserClient.send('Target.createTarget', { url });
   const targetId = created.targetId;
   const target = await waitFor(
@@ -740,6 +757,7 @@ async function openTabAndConnect(browserClient, cdpPort, url) {
     { timeoutMs: 8000, intervalMs: 60, label: `CDP target ${targetId}` }
   );
   const pageClient = await connectCdpSocket(target.webSocketDebuggerUrl);
+  attachConsoleRecorder(pageClient, consoleLogs);
   const contexts = new Map();
   pageClient.onEvent((msg) => {
     if (msg?.method === 'Runtime.executionContextCreated' && msg.params?.context) {
@@ -905,10 +923,6 @@ async function runSuite() {
     }
   };
 
-  const cliBin = resolveCliBinary();
-  const chromeBin = resolveChromeBinary();
-  const officialPreloadJs = resolveOfficialPreloadJs();
-
   const buildDir = path.join(REPO_ROOT, '.build');
   fs.mkdirSync(buildDir, { recursive: true });
   const runRoot = path.join(buildDir, `verify-pane-browser-${Date.now()}-${process.pid}`);
@@ -931,6 +945,10 @@ async function runSuite() {
   fs.mkdirSync(chromeProfileDir, { recursive: true, mode: 0o700 });
 
   let memosProc = null;
+  let memosUrl = '';
+  let memosToken = '';
+  let phaseAToken = '';
+  let phaseBToken = '';
   let httpsServer = null;
   let sidecarHostServer = null;
   let chromeProc = null;
@@ -942,9 +960,22 @@ async function runSuite() {
   let tabSidecar = null;
   let iframeClient = null;
   let tab2B = null;
+  let activePageCdp = null;
+  const consoleLogs = [];
+  const networkFailures = [];
 
   try {
-    const memosToken = `cr-e2e-${crypto.randomBytes(16).toString('hex')}`;
+    const cliBin = resolveCliBinary();
+    const chromeBin = resolveChromeBinary();
+    try {
+      fs.accessSync(chromeBin, fs.constants.X_OK);
+    } catch {
+      throw new Error(`Chrome binary not found or not executable: ${chromeBin}`);
+    }
+    const officialPreloadJs = resolveOfficialPreloadJs();
+
+    memosToken = `cr-e2e-${crypto.randomBytes(16).toString('hex')}`;
+    suiteSecrets.push(memosToken);
     const memosDbPath = path.join(runRoot, 'memos.sqlite3');
     const memosReadyPath = path.join(runRoot, 'ready.json');
     const memosStderr = [];
@@ -977,7 +1008,7 @@ async function runSuite() {
       },
       { timeoutMs: 10000, intervalMs: 60, label: 'sqlite_memos_server ready file' }
     );
-    const memosUrl = readyInfo.url;
+    memosUrl = readyInfo.url;
 
     const cliEnv = buildIsolatedEnv({
       HOME: isolatedHome,
@@ -1138,6 +1169,8 @@ async function runSuite() {
     );
 
     tab1Client = await connectCdpSocket(tab1Target.webSocketDebuggerUrl);
+    attachConsoleRecorder(tab1Client, consoleLogs);
+    activePageCdp = tab1Client;
     await tab1Client.send('Page.enable');
     await tab1Client.send('Runtime.enable');
     await waitFor(
@@ -1150,7 +1183,8 @@ async function runSuite() {
     });
 
     const phaseAPort = await allocateLoopbackPort();
-    const phaseAToken = crypto.randomBytes(16).toString('hex');
+    phaseAToken = crypto.randomBytes(16).toString('hex');
+    suiteSecrets.push(phaseAToken);
     phaseAPane = await startPaneProcess({
       dataDir,
       cliBin,
@@ -1164,7 +1198,8 @@ async function runSuite() {
     });
 
     const phaseAUrl = `http://127.0.0.1:${phaseAPort}/?token=${encodeURIComponent(phaseAToken)}`;
-    tab2A = await openTabAndConnect(browserClient, cdpInfo.port, phaseAUrl);
+    tab2A = await openTabAndConnect(browserClient, cdpInfo.port, phaseAUrl, consoleLogs);
+    activePageCdp = tab2A.client;
     const phaseAState = await waitFor(
       () =>
         tab2A.client.evalValue(`(() => {
@@ -1200,11 +1235,13 @@ async function runSuite() {
 
     await closeTab(browserClient, tab2A);
     tab2A = null;
+    activePageCdp = tab1Client;
 
     const phaseAOrigin = `http://127.0.0.1:${phaseAPort}`;
     const sidecarIframeSrc = `${phaseAOrigin}/?token=${encodeURIComponent(phaseAToken)}&conversationId=${encodeURIComponent(CONV_A_ID)}`;
     const sidecarHostUrl = `http://127.0.0.1:${sidecarHostServer.port}/sidecar-host?src=${encodeURIComponent(sidecarIframeSrc)}`;
-    tabSidecar = await openTabAndConnect(browserClient, cdpInfo.port, sidecarHostUrl);
+    tabSidecar = await openTabAndConnect(browserClient, cdpInfo.port, sidecarHostUrl, consoleLogs);
+    activePageCdp = tabSidecar.client;
     iframeClient = await connectIframeClient(tabSidecar, cdpInfo.port, phaseAOrigin);
 
     const sidecarInitialState = await waitFor(
@@ -1399,11 +1436,13 @@ async function runSuite() {
     iframeClient = null;
     await closeTab(browserClient, tabSidecar);
     tabSidecar = null;
+    activePageCdp = tab1Client;
     await terminateProcess(phaseAPane.proc);
     phaseAPane = null;
 
     const phaseBPort = await allocateLoopbackPort();
-    const phaseBToken = crypto.randomBytes(16).toString('hex');
+    phaseBToken = crypto.randomBytes(16).toString('hex');
+    suiteSecrets.push(phaseBToken);
     phaseBPane = await startPaneProcess({
       dataDir,
       cliBin,
@@ -1430,7 +1469,8 @@ async function runSuite() {
     );
 
     const phaseBUrl = `http://127.0.0.1:${phaseBPort}/?token=${encodeURIComponent(phaseBToken)}&conversationId=${encodeURIComponent(CONV_A_ID)}`;
-    tab2B = await openTabAndConnect(browserClient, cdpInfo.port, phaseBUrl);
+    tab2B = await openTabAndConnect(browserClient, cdpInfo.port, phaseBUrl, consoleLogs);
+    activePageCdp = tab2B.client;
     await tab2B.client.send('Page.bringToFront');
 
     const initialBState = await waitFor(
@@ -1727,6 +1767,7 @@ async function runSuite() {
     assert(injectedCanvasInfo.good3AriaLabel === '回答不错', 'Action bar should carry localized Chinese aria-label');
 
     await tab1Client.send('Page.bringToFront');
+    activePageCdp = tab1Client;
     const stashClickStartMs = Date.now();
     await tab1Client.evalValue(`(() => {
       const msg3 = document.querySelector('[data-testid="agent-response"][data-step-index="3"]');
@@ -1880,6 +1921,7 @@ async function runSuite() {
     })()`);
 
     await tab1Client.send('Page.bringToFront');
+    activePageCdp = tab1Client;
 
     const initialJumpAlign = await waitFor(
       () =>
@@ -1979,6 +2021,25 @@ async function runSuite() {
       suite: 'antigravity-pane-browser-e2e',
       checks,
     };
+  } catch (err) {
+    if (ARTIFACT_DIR) {
+      try {
+        await captureSanitizedCdpFailure({
+          pageCdp: activePageCdp,
+          outDir: ARTIFACT_DIR,
+          suite: 'antigravity-pane-browser-e2e',
+          error: err,
+          extraSecrets: suiteSecrets,
+          steps: checks,
+          consoleLogs,
+          networkFailures,
+          memosUrl,
+          memosToken,
+        });
+      } catch {
+      }
+    }
+    throw err;
   } finally {
     try {
       iframeClient?.close?.();
@@ -2032,7 +2093,9 @@ runSuite()
     process.exit(0);
   })
   .catch((err) => {
-    const message = err?.stack || err?.message || String(err);
+    const safeMessage = redactText(err?.message || String(err), suiteSecrets);
+    const safeStack = err?.stack ? redactText(err.stack, suiteSecrets) : '';
+    const message = safeStack || safeMessage;
     if (JSON_MODE) {
       console.log(
         JSON.stringify(

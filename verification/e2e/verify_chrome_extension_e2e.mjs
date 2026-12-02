@@ -8,11 +8,18 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  captureSanitizedCdpFailure,
+  redactText,
+  resolveArtifactDir,
+  resolveChromeBinary
+} from "./e2e_failure_capture.mjs";
+
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..", "..");
 const EXTENSION_DIR = path.resolve(REPO_ROOT, "extensions", "web-clipper");
 const MEMOS_SERVER_SCRIPT = path.resolve(REPO_ROOT, "verification", "e2e", "sqlite_memos_server.py");
-const DEFAULT_CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const suiteSecrets = [];
 
 const PARAGRAPH_ONE =
   "Alpha deterministic snippet proving closed shadow pill capture and text fragment scroll.";
@@ -362,7 +369,15 @@ async function listDevToolsTargets(port) {
   return resp.json();
 }
 
-async function openTab(chrome, url, { waitForComplete = true } = {}) {
+function appendConsoleEntry(consoleLogs, entry) {
+  if (!Array.isArray(consoleLogs)) return;
+  consoleLogs.push(entry);
+  if (consoleLogs.length > 80) {
+    consoleLogs.splice(0, consoleLogs.length - 80);
+  }
+}
+
+async function openTab(chrome, url, { waitForComplete = true, consoleLogs = null } = {}) {
   const { targetId } = await chrome.browserCdp.send("Target.createTarget", { url });
   const target = await pollUntil(
     `CDP page target for ${url}`,
@@ -380,6 +395,16 @@ async function openTab(chrome, url, { waitForComplete = true } = {}) {
     if (params?.context) {
       executionContexts.push(params.context);
     }
+  });
+  pageCdp.on("Runtime.consoleAPICalled", (params) => {
+    const args = Array.isArray(params?.args)
+      ? params.args.map((a) => (a?.value !== undefined ? String(a.value) : a?.description || a?.type || "")).join(" ")
+      : "";
+    appendConsoleEntry(consoleLogs, { type: params?.type || "log", text: args.slice(0, 500) });
+  });
+  pageCdp.on("Runtime.exceptionThrown", (params) => {
+    const detail = params?.exceptionDetails?.exception?.description || params?.exceptionDetails?.text || "exception";
+    appendConsoleEntry(consoleLogs, { type: "exception", text: String(detail).slice(0, 500) });
   });
   await pageCdp.send("Page.enable");
   await pageCdp.send("Runtime.enable");
@@ -655,10 +680,7 @@ async function closeChromeCleanly(chrome) {
 
 async function main() {
   const jsonOutput = process.argv.includes("--json");
-  const chromeBin = process.env.CODING_REWIND_CHROME_BIN || DEFAULT_CHROME_BIN;
-  if (!fs.existsSync(chromeBin)) {
-    throw new Error(`Chrome binary not found: ${chromeBin}`);
-  }
+  const artifactDir = resolveArtifactDir();
 
   const runRoot = path.join(REPO_ROOT, ".build", `verify-chrome-ext-${Date.now()}-${process.pid}`);
   const chromeProfileDir = path.join(runRoot, "chrome-profile");
@@ -666,13 +688,16 @@ async function main() {
   const readyFile1 = path.join(runRoot, "ready.json");
   const readyFile2 = path.join(runRoot, "ready2.json");
   const runToken = `cr-e2e-${crypto.randomBytes(12).toString("hex")}`;
-
-  fs.mkdirSync(runRoot, { recursive: true });
+  suiteSecrets.push(runToken);
 
   let memosHandle = null;
+  let memosUrl = "";
   let articleHandle = null;
   let chromeHandle = null;
+  let activePageCdp = null;
   const checks = [];
+  const consoleLogs = [];
+  const networkFailures = [];
 
   function recordCheck(name, detail) {
     checks.push({ name, ok: true, detail });
@@ -682,13 +707,21 @@ async function main() {
   }
 
   try {
+    const chromeBin = resolveChromeBinary();
+    try {
+      fs.accessSync(chromeBin, fs.constants.X_OK);
+    } catch {
+      throw new Error(`Chrome binary not found or not executable: ${chromeBin}`);
+    }
+    fs.mkdirSync(runRoot, { recursive: true });
+
     memosHandle = await startMemosServer({
       dbPath: memosDbPath,
       port: 0,
       token: runToken,
       readyFile: readyFile1
     });
-    const memosUrl = memosHandle.url;
+    memosUrl = memosHandle.url;
     const memosPort = memosHandle.port;
     articleHandle = await startArticleServer();
     const articleUrl = `${articleHandle.url}/article`;
@@ -704,7 +737,8 @@ async function main() {
     recordCheck("extension-loaded-unpacked", `id=${extensionId}`);
 
     const optionsUrl = `chrome-extension://${extensionId}/options.html`;
-    const { targetId: optionsTargetId, pageCdp: optionsPage } = await openTab(chromeHandle, optionsUrl);
+    const { targetId: optionsTargetId, pageCdp: optionsPage } = await openTab(chromeHandle, optionsUrl, { consoleLogs });
+    activePageCdp = optionsPage;
     await waitForOptionsInitialized(optionsPage);
 
     await setOptionsFieldsAndSubmit(optionsPage, { urlValue: "", tokenValue: "" });
@@ -770,7 +804,8 @@ async function main() {
       targetId: articleTargetId,
       pageCdp: articlePage,
       executionContexts: articleContexts
-    } = await openTab(chromeHandle, articleUrl);
+    } = await openTab(chromeHandle, articleUrl, { consoleLogs });
+    activePageCdp = articlePage;
     const expectedExtensionOrigin = `chrome-extension://${extensionId}`;
     await pollUntil(
       "content script isolated world on /article",
@@ -807,7 +842,8 @@ async function main() {
     const fragmentUrl = fragmentMatch[0];
     recordCheck("shadow-pill-capture-p1", `memo=${memo1.name} selectedLen=${selectedText1.length}`);
 
-    const { pageCdp: fragmentPage } = await openTab(chromeHandle, fragmentUrl);
+    const { pageCdp: fragmentPage } = await openTab(chromeHandle, fragmentUrl, { consoleLogs });
+    activePageCdp = fragmentPage;
     const scrolledY = await pollUntil(
       "W3C #:~:text= scrollY > 500",
       async () => {
@@ -834,6 +870,7 @@ async function main() {
     );
 
     await chromeHandle.browserCdp.send("Target.activateTarget", { targetId: articleTargetId });
+    activePageCdp = articlePage;
     const selectedText2 = await dispatchTrustedDragSelect(articlePage, "p2");
     const pillInfo2 = await pollUntil(
       "closed shadow .rw-pill (ready) for paragraph 2",
@@ -844,6 +881,7 @@ async function main() {
     await dispatchTrustedClick(articlePage, pillCenter2.x, pillCenter2.y);
 
     await chromeHandle.browserCdp.send("Target.activateTarget", { targetId: optionsTargetId });
+    activePageCdp = optionsPage;
     await pollUntil(
       "chrome.storage.local outbox length === 1",
       async () => {
@@ -868,6 +906,7 @@ async function main() {
 
     await closeChromeCleanly(chromeHandle);
     chromeHandle = null;
+    activePageCdp = null;
 
     memosHandle = await startMemosServer({
       dbPath: memosDbPath,
@@ -901,8 +940,10 @@ async function main() {
 
     const { pageCdp: optionsPageAfterRestart } = await openTab(
       chromeHandle,
-      `chrome-extension://${activeExtensionId}/options.html`
+      `chrome-extension://${activeExtensionId}/options.html`,
+      { consoleLogs }
     );
+    activePageCdp = optionsPageAfterRestart;
     await waitForOptionsInitialized(optionsPageAfterRestart);
 
     const restartState = await readOptionsStatus(optionsPageAfterRestart);
@@ -941,6 +982,24 @@ async function main() {
     if (jsonOutput) {
       console.log(JSON.stringify({ ok: true, suite: "chrome-extension-e2e", checks }, null, 2));
     }
+  } catch (err) {
+    if (artifactDir) {
+      try {
+        await captureSanitizedCdpFailure({
+          pageCdp: activePageCdp,
+          outDir: artifactDir,
+          suite: "chrome-extension-e2e",
+          error: err,
+          extraSecrets: suiteSecrets,
+          steps: checks,
+          consoleLogs,
+          networkFailures,
+          memosUrl,
+          memosToken: runToken
+        });
+      } catch {}
+    }
+    throw err;
   } finally {
     await closeChromeCleanly(chromeHandle);
     if (memosHandle) {
@@ -955,10 +1014,13 @@ async function main() {
 
 main().catch((err) => {
   const jsonOutput = process.argv.includes("--json");
+  const safeMessage = redactText(err?.message || String(err), suiteSecrets);
+  const safeStack = err?.stack ? redactText(err.stack, suiteSecrets) : "";
+  const safeError = safeStack || safeMessage;
   if (jsonOutput) {
-    console.log(JSON.stringify({ ok: false, suite: "chrome-extension-e2e", error: err?.stack || String(err) }, null, 2));
+    console.log(JSON.stringify({ ok: false, suite: "chrome-extension-e2e", error: safeError }, null, 2));
   } else {
-    console.error(`FAIL: ${err?.stack || String(err)}`);
+    console.error(`FAIL: ${safeError}`);
   }
   process.exit(1);
 });
