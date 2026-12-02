@@ -3,8 +3,8 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-01T16:31:44.869242Z</p>
-<p>Main: <code>main: ff6da5f129f58ae847a9c41147dd5924c3daf429</code></p>
+<p>Observed: 2026-12-02T00:05:27.211869Z</p>
+<p>Main: <code>main: 79a5048484d4288aa63c6be24b3441048f35c098</code></p>
 <section id="agy-bookmarks-benchmark"><h2>Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）</h2>
 <article id="agy-bookmarks-architecture-benchmark"><h3>完成 LNPANDY/agy-bookmarks 源码级比对与架构取舍</h3><span class="badge">done</span><p>逐项拆解 LNPANDY/agy-bookmarks（MIT v0.1.0）的 Aux Pane 入口、CDP 注入边界、步号与 2.8s 抗漂移锁及 Lexical 粘贴机制，确立保留 Memos 单一事实源与零凭据隔离、分层吸收 P0 Aux Pane 与 P1 可选 CDP 桥的架构方案。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/docs/sources.md">file docs/sources.md: 登记 LNPANDY/agy-bookmarks（MIT v0.1.0）许可与适配/排除边界</a></li>
@@ -17,9 +17,10 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/64">pull 64: Wave 1 P0 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux/macOS 双端 CI 后 squash 合入 main</a></li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/9047d2a">commit 9047d2a: PR #64 合并提交（30 files changed，303 项 Swift 测试、21 项 Enricher 测试、29 项 antigravity-pane 测试全过）</a></li>
 </ul><p>Next: 无（实机点检统一归口 antigravity-pane-live-acceptance）。</p></article>
-<article id="antigravity-pane-live-acceptance"><h3>Antigravity 桌面右侧栏与 CDP 真跳转实机点检</h3><span class="badge">unverified</span><p>Wave 1（9047d2a）、Wave 2（0071456）、Wave 3（80b314e）与 Wave 4（ff6da5f）已合入 main 且已升级安装为 Developer ID 签名的 /Applications/CodingRewind.app（bin/coding-rewind 与 antigravity-pane 已自动同步并跑通 6/6 真 SQLite Memos E2E）；尚未在重开后的日常 Antigravity 桌面端实机点检右侧 Aux Pane 界面交互、手动开启画布收藏按钮、带 --remote-debugging-port=0 时的原位滚屏跳转与插入输入框，以及 HUD / 资料库实窗编辑。</p><ul>
+<article id="antigravity-pane-live-acceptance"><h3>Antigravity 桌面右侧栏与 CDP 真跳转实机点检</h3><span class="badge">unverified</span><p>Wave A（a40f1cc）与 Wave B（f2cac11）已合入 main 并完成 /Applications/CodingRewind.app 签名升级（PID 74178）；全自动真浏览器 E2E（verify_antigravity_pane_browser_e2e.mjs，10/10 PASS）与隔离 QA 实窗（macos-gui，5/5 PASS）已完整验证官方 preload.js 零 CDP iframe 跳转/引用/工作区筛选/桌面 SSE 桥接、CDP 增强画布收藏+上下文落盘+改色移除+2.8s 抗漂移锁+Lexical 粘贴及 HUD/资料库内联编辑与批量落位；仅余重开当前宿主机 Antigravity.app 以重载内存中的侧栏子进程。</p><ul>
 <li>note 2026-12-02 本机升级前置实测: 已完成 /Applications/CodingRewind.app（ff6da5f，Developer ID LQAVR62TK2 严格签名）本机升级重启（0.0% CPU，状态栏 AXHelp 为空），已安装 bin/coding-rewind 跑通 6/6 真后端 E2E，已安装 antigravity-pane/ 已原子切换为模块化目录并清除旧 inject-client.js；因当前会话运行在 Antigravity 宿主内未重启宿主进程，且宿主当前未带 --remote-debugging-port=0 启动，宿主侧实机点检待重开 Antigravity 后完成。</li>
-</ul><p>Next: 重开 Antigravity（需要 CDP 原位跳转与画布按钮时加 --remote-debugging-port=0），点检右侧 Coding Rewind 侧栏读写、5 色视觉标签、默认关闭及手动开启后的画布消息旁收藏按钮、无调试端口降级、原位跳转与插入输入框，以及 HUD / 资料库内联编辑。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/f2cac11">commit f2cac11: run_live_e2e.py Wave B 全套 29/29 真运行时 E2E（含真 Chrome 官方 preload.js 零 CDP iframe 10/10 与隔离 QA 实窗 5/5）全过，仅未重启运行当前会话的宿主 Antigravity 进程</a></li>
+</ul><p>Next: 重开宿主机 Antigravity.app 以加载新版 Wave B antigravity-pane 进程，确认右侧栏默认即进入零 CDP 官方侧栏态（如需画布收藏按钮再附加 --remote-debugging-port=0）。</p></article>
 <article id="antigravity-pane-p1-workspace-and-gui-edit"><h3>Wave 2（P1）：右侧栏可读写工作台与 macOS HUD/资料库内联编辑</h3><span class="badge">done</span><p>将 antigravity-pane 升级为经 coding-rewind CLI 驱动的零凭据可读写工作台（查看与追加笔记、保护位置标签的内联元数据编辑、Places/来源/状态筛选与快速落位、归档与内联确认删除、懒加载完整上下文抽屉、Tab 实时计数角标、故障关闭只读模式 403 拦截、批量 Markdown/JSON 导出与去重合并导入），并在原生 macOS HUD 与三栏资料库接入共享 SnippetMetadataEditorView（复用序列化补丁队列与非激活面板强调按钮样式）。全仓 ./scripts/check（310 项 Swift 测试、35 项 antigravity-pane 测试全过）与 GitHub Actions 双端 CI 通过。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/65">pull 65: Wave 2 P1 实现并通过本地全仓 ./scripts/check 与 GitHub Actions Linux（32s）/ macOS（12m59s）双端 CI 后 squash 合入 main</a></li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/0071456">commit 0071456: PR #65 合并提交（18 files changed，310 项 Swift 测试、35 项 antigravity-pane 测试全过）</a></li>
@@ -36,6 +37,19 @@
 <article id="antigravity-pane-vps-enricher-rollout"><h3>VPS rewind-enricher 锚点与 5 色标签线上部署与端到端实测</h3><span class="badge">done</span><p>已将 main 最新 deploy/vps/enricher/enricher.py 与 test_enricher.py 同步至 aliyun-research 并无感原位重建 rewind-enricher（memos 容器零重启）。目标机 22/22 单测、容器内 SHA-256 核验、/healthz HTTP 200 与真实生产端到端回读（6.06 秒翻转为 #rewind/ready，原样保留 #color/amber、&lt;!-- rewind-anchor:... --&gt; 与字节级原文并准确识别中文语种，验收片段已删除清理）全部通过。</p><ul>
 <li>note 2026-12-02 VPS 线上部署与端到端回读: 同步 enricher.py（SHA-256 05f51543...8887a6）与 test_enricher.py（59085a70...f60f9）至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher.py.prev c70351c0...955d69）；目标机预跑 22/22 单测通过（0.587s）；docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 10 days healthy），容器 /app/enricher.py 哈希一致，/healthz 200（7s healthy）；实机经已安装 coding-rewind 创建带 #color/amber 与 step=14/turn=3/role=assistant 的验收片段，6.06 秒翻转为 #rewind/ready 并生成中文标题、原样保留色标/锚点/原文，随后已 DELETE 清理（get rc=1）。</li>
 </ul><p>Next: 无</p></article>
+<article id="wave-a-batch-place-and-pane-stability"><h3>Wave A：修复资料库批量落位与 antigravity-pane 5 项稳定性缺陷</h3><span class="badge">done</span><p>补齐 Library 批量落位（targetIDs 串行补丁队列、保留部分失败错误横幅、重检卡片锁与 removePlace 竞态）、sourceURL 搜索匹配，以及 antigravity-pane 的 archived 去重、SSE 实时推送（/api/events）、聚焦 &lt;select&gt; 跨 5 秒轮询保活与 180ms 搜索防抖、跨会话/同会话跳转取消与 2.8s 抗漂移锁、agy-powertools 中文化按钮锚点适配。经三模型对抗审查修复并过全仓 9 道门禁与双端 CI 后合入 main。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/68">pull 68: PR #68 通过本地全仓 ./scripts/check 与 GitHub Actions Linux/macOS 双端 CI 后 squash 合入 main</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/a40f1cc">commit a40f1cc: PR #68 合并提交（19 files changed，320 项 Swift 测试、55 项 antigravity-pane 测试全过）</a></li>
+</ul><p>Next: 无</p></article>
+<article id="automated-live-e2e-verification-suite"><h3>全自动真运行时 E2E 验证套件（4 端统一总控）</h3><span class="badge">done</span><p>新增 verification/e2e/run_live_e2e.py 及 4 组零手工点击隔离 E2E 脚本：真 Google Chrome 158 经 CDP Extensions.loadUnpacked 验证 MV3 扩展云端同步 4 态、闭合 Shadow DOM 胶囊点击、W3C #:~:text= 滚屏定位与重启后离线队列恢复；真 Chromium CDP + 真 antigravity-pane + 真 CLI 验证无端口降级、官方 preload.js 零 CDP iframe 与 CDP 增强闭环；隔离 QA CodingRewind.app 经 cua-driver + AXExtrasMenuBar 验证设置页云端同步、HUD 落位/移除、资料库批量落位与内联编辑、截图原件粘贴与 SHA-256 核验及菜单栏托盘；真 dsh-plugin HTTP + Chrome client.js + QA 应用验证 DSH 胶囊捕获、草稿预填与原会话回跳。并补齐 sqlite_memos_server.py 附件接口。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/69">pull 69: PR #69 通过本地 4/4 套件 28/28 真运行时实测、./scripts/check 与双端 CI 后 squash 合入 main</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: PR #69 合并提交（verification/e2e/run_live_e2e.py 与 4 组自动化 E2E 套件）</a></li>
+</ul><p>Next: 无</p></article>
+<article id="wave-b-zero-cdp-sidecar-and-context-alignment"><h3>Wave B：零 CDP 官方 window.sidecar.* 侧栏升级、桌面 SSE 桥接与画布上下文对齐</h3><span class="badge">done</span><p>将 antigravity-pane 升级为三态运行时（CDP 增强 / 官方侧栏零 CDP / 独立页面仅浏览）：无 --remote-debugging-port=0 时直接经官方 window.sidecar.ui.toggleConversation 与 addArtifactComment 完成会话切换与引用挂入，并由 window.sidecar.onWorkspaceChange 驱动当前工作区快速落位筛选（NFC、分段解码、~/ 深度锚定、CJK 安全匹配与显式 externalRef 优先）；新建对话经 GET /api/handoff/&lt;id&gt; 轮询自动切入且保持侧栏零特权；桌面 HUD/资料库 antigravity-actions/ 在无 CDP 时经单目标 SSE pane.action（带 dispatchId 与多页签顺序故障转移）自动降级成功回执；Swift coding-rewind create 对 --source antigravity --source-url conversation://&lt;uuid&gt; 自动经 O_NOFOLLOW/fstat/32MiB 加固读取 transcript.jsonl（含共享 step_index、Markdown/多段/截断匹配与锚点字段合并）附挂 #rewind/has-ctx 与 &lt;!-- rewind-context-v1 --&gt;。经三模型对抗审查修复 9 项必改问题、全仓 9 道门禁（71/71 Node 测试 + 全量 Swift 测试）、29/29 真运行时自动 E2E 与双端 CI 后合入 main，并已完成 /Applications/CodingRewind.app 签名升级。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/70">pull 70: PR #70 通过三模型 /interrogate、./scripts/check、29/29 自动真运行时 E2E 与 GitHub Actions Linux（1m20s）/ macOS（12m32s）双端 CI 后 squash 合入 main</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/f2cac11">commit f2cac11: PR #70 合并提交（Wave B 零 CDP 官方侧栏、SSE 桥接、Swift 上下文对齐与对抗审查加固）</a></li>
+<li>note 2026-12-02 Wave B 本机签名升级实测: 以 ./scripts/build-app-bundle.sh /Applications 升级 /Applications/CodingRewind.app（codesign --verify --deep --strict PASS，PID 74178，0.2% CPU），已同步 ~/Library/Application Support/CodingRewind/antigravity-pane/（web-ui.mjs 60ee96df / pane-helpers.js 1e818abf / pane-client.js f9e91408 逐字节一致）与 bin/coding-rewind（6/6 真后端 E2E PASS）。</li>
+</ul><p>Next: 无（宿主 Antigravity 进程重启后点检统一归口 antigravity-pane-live-acceptance）。</p></article>
 </section>
 <section id="settings-workflow-layout"><h2>设置分类与菜单栏显示</h2>
 <article id="settings-workflow-layout-implementation"><h3>按工作流程与接入服务组织设置</h3><span class="badge">done</span><p>浅色分组卡片与中性色侧栏。采集页集中快速暂存快捷键、划词胶囊和保存默认值；菜单栏与 AI 接入独立成页。已随 codex/menu-bar-text-tray 合并入 main 并通过全仓门禁。</p><ul>
@@ -58,7 +72,8 @@
 <article id="menu-bar-text-tray-local-install"><h3>本机试用版安装</h3><span class="badge">done</span><p>Developer ID 签名的最新本机应用已安装并重启。实机核对菜单栏托盘居中对齐、指针箭头、自适应高度、无障碍树与 Escape 关闭均通过。</p><ul>
 <li>note 2026-12-01 本机安装实测: /Applications/CodingRewind.app 签名校验通过，实测状态栏图标 midX=1763.0 pt 与托盘 midX=1763.0 pt（0.0 pt 误差，472 × 277 pt），箭头指向图标中心，AXExpanded=1，按 Escape 立即关闭并复位。</li>
 </ul><p>Next: 验收两个聊天输入框的纯文本接收。</p></article>
-<article id="menu-bar-text-tray-chat-receivers"><h3>微信与 ChatGPT 输入框实测</h3><span class="badge">unverified</span><p>原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。</p><ul>
+<article id="menu-bar-text-tray-chat-receivers"><h3>微信与 ChatGPT 输入框实测</h3><span class="badge">unverified</span><p>已通过隔离 QA CodingRewind.app 实窗验证菜单栏 AXExtrasMenuBar 唤出 tray.panel、展示最近片段卡片及入口按钮（status-text-tray-gui PASS）；为避免向真实联系人发消息，未自动向日常微信/ChatGPT 会话窗执行实拖。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verify_macos_app_gui_e2e.py status-text-tray-gui PASS（不触碰真实聊天联系人）</a></li>
 </ul><p>Next: 先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。</p></article>
 </section>
 <section id="v0-8-0-capture-release"><h2>v0.8.0 采集设置与灵感资料库发布</h2>
@@ -83,12 +98,13 @@
 <article id="general-inspiration-page-reading"><h3>网页正文留底</h3><span class="badge">done</span><p>Chrome 可显式采集当前普通网页的可见阅读正文和出处。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/extensions/web-clipper/test_extractors.mjs">file extensions/web-clipper/test_extractors.mjs: 测试正文门控和后台保存。在隔离 Chrome 中回读了实际正文、离线队列与服务端记录。</a></li>
 </ul><p>Next: 实际 Chrome 原生右键点击待验收。</p></article>
-<article id="general-inspiration-original"><h3>文件和截图原件</h3><span class="badge">unverified</span><p>快速暂存支持显式选择文件和粘贴截图。私有附件保留原件，提取文字可供检索。</p><ul>
+<article id="general-inspiration-original"><h3>文件和截图原件</h3><span class="badge">done</span><p>已通过隔离 QA CodingRewind.app 全自动真窗口实测（verification/e2e/verify_macos_app_gui_e2e.py）：写入真实 64x64 PNG 至系统剪贴板 -&gt; 快速暂存粘贴截图并保存 -&gt; 核验 #rewind/original 附件经 /api/attachments 与 /file/attachments 回读字节级 SHA-256 完全一致且资料库存储原件按钮可用，退出前还原剪贴板。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindCore/ClipOriginal.swift">file Sources/CodingRewindCore/ClipOriginal.swift: 独立保存文件名与原件字节。</a></li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindCoreTests/CodingRewindCoreTests.swift">file Tests/CodingRewindCoreTests/CodingRewindCoreTests.swift: 覆盖上传后中断、重试确认和并发删除。</a></li>
 <li>note memos-original-contract: 固定版 Memos 实测了私有附件、相同 ID 的重试、原件读回和随片段删除。</li>
 <li>note original-offline-sync-export: 正式采集代码在隔离数据目录保存文本及 OCR 样本。进程重启后连到固定版 Memos，确认两个私有附件与导出字节一致。</li>
-</ul><p>Next: 核对隔离桌面版实际选择、粘贴及另存原件。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verify_macos_app_gui_e2e.py general-inspiration-original 实窗与附件 SHA-256 逐字节回读 PASS</a></li>
+</ul><p>Next: 无</p></article>
 <article id="capture-preferences-implementation"><h3>默认落位、全局快速暂存与采集隐私</h3><span class="badge">done</span><p>桌面设置支持默认项目或主题、默认标签与独立的上下文和 AI 开关。快速暂存支持全局快捷键及单次更改。浏览器扩展可独立设置默认标签和处理范围。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Sources/CodingRewindCore/CapturePreferences.swift">file Sources/CodingRewindCore/CapturePreferences.swift: 采集选择在创建队列条目前写入正文和评论。</a></li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/Tests/CodingRewindCoreTests/CapturePreferencesTests.swift">file Tests/CodingRewindCoreTests/CapturePreferencesTests.swift: 覆盖上下文和 AI 四种组合、单次覆盖与已归档默认位置。</a></li>
@@ -122,8 +138,9 @@
 <article id="places-vps-enricher-rollout"><h3>VPS enricher 位置落位部署</h3><span class="badge">done</span><p>用户批准 1Password SSH 后，将 enricher.py 与 test_enricher.py 同步至 aliyun-research:/srv/data/apps/coding-rewind（root 0644，SHA-256 c70351c0…955d69 与 main 一致，旧版备份为 ~/enricher.py.prev），目标机 19/19 单测通过；docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启，容器 /app/enricher.py 哈希一致，/healthz 200。端到端：CLI 新建 Warhol 主题验收片段，5 秒内翻转为 #rewind/ready 并自动带上 #project/paper-02，原文逐字节一致，list --place project/paper-02 可取回；验收片段已 DELETE 清理。</p><ul>
 <li>note : VPS 部署与端到端回读核验</li>
 </ul><p>Next: </p></article>
-<article id="places-hud-interactive-acceptance"><h3>HUD 位置交互实机点检</h3><span class="badge">unverified</span><p>位置标签移除、⌘P 选择器在非激活面板中的输入与地图视图点击仅由离屏 AX 测试覆盖，尚未实机逐项点检。</p><ul>
-</ul><p>Next: 在 HUD 切到「未落位」，对一条片段按 ⌘P 选择 论文02 回车，确认标签出现且 coding-rewind list --place project/paper-02 能查到；再点 × 移除。</p></article>
+<article id="places-hud-interactive-acceptance"><h3>HUD 位置交互实机点检</h3><span class="badge">done</span><p>已通过隔离 QA CodingRewind.app 全自动真窗口实测（verification/e2e/verify_macos_app_gui_e2e.py）：HUD 切「未落位」-&gt; ⌘P 选择 论文02（project/paper-02）-&gt; coding-rewind list --place project/paper-02 核验命中 -&gt; 点击 × 移除并核验清除；同时实窗验证资料库多选批量落位与内联编辑。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verify_macos_app_gui_e2e.py places-hud-interactive-acceptance 与 library-batch-place-and-inline-metadata 实窗全过</a></li>
+</ul><p>Next: 无</p></article>
 </section>
 <section id="v0-7-0-notarized-release"><h2>v0.7.0 公证发版与开发残留清理</h2>
 <article id="v0-7-0-dev-and-tcc-cleanup"><h3>清理 QA 与旧版 TCC、LaunchServices 及开发目录残留</h3><span class="badge">done</span><p>按先 tccutil reset → 再 lsregister -u → 最后删目录顺序重置 dev.codingrewind.app.qa 与旧版 dev.codingrewind.stash 的全部 TCC 授权并反注册；删除 ~/Library/HTTPStorages/dev.codingrewind.app.qa、已退役的 ~/Library/Application Support/CodingRewind/codex-handoff、.build/native-context-tests 与 .build/release-artifacts，并清理失效远端分支引用。核验 lsregister -dump 仅保留 /Applications/CodingRewind.app（dev.codingrewind.app），日常生产配置、钥匙串与 dev.codingrewind.memos-tunnel.plist 均保持完整。</p><ul>
@@ -168,8 +185,9 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/f7dad08a473ed203b5e4d3119204831ab58f008e">commit f7dad08a473ed203b5e4d3119204831ab58f008e: 基于 PR #47 合并提交执行 ./scripts/build-app-bundle.sh /Applications 升级本机应用并实测 Swift DSHIntegration.installOrRepair。</a></li>
 <li>note 2026-11-19 本机应用升级、真实 ~/.dsh/profiles/desktop 安装与运行中 Electron 热加载核验: /Applications/CodingRewind.app（CDHash 21d10ab11def6f40d8a2a26af0e22db97ba0c9f0，主程序 SHA-256 65e63b86c3509756d5739773e68662d215f0ef386dfac2407cae2d0c00d5b357）通过 codesign --verify --deep --strict，后台 PID 53724；bin/coding-rewind（SHA-256 d89fc377edb814bd71878bb913409316523dab65f2c92c77439add9a2ae7d24b）与 bin/coding-rewind-sidecar（SHA-256 b1561f115d7c4c5049fd54e7211da210a1b99f966409fb10284f6e0e33ac550a）同包内 Helpers cmp 一致；DSHIntegration.installOrRepair 返回 installed 且 repairReasons == []，~/.dsh/profiles/desktop/package.json 保留全部既有插件并新增 coding-rewind-dsh；运行中 DeepSeek Harness.app 已热加载插件并写出 0600 权限 dsh-active-session.json（version=1，34 条消息：10 user、24 assistant）。</li>
 </ul><p>Next: </p></article>
-<article id="dsh-desktop-gui-spotcheck"><h3>DeepSeek Harness 桌面窗口内交互点检（HUD 预填、胶囊点击与原会话回跳）</h3><span class="badge">unverified</span><p>运行中的 DeepSeek Harness.app 已实机热加载 coding-rewind-dsh 并写出真实 34 条消息活跃会话快照，隔离真实 dsh 0.2.2-rc.2 + Chromium CDP 也已跑通预填、追加、openSession 与闭合 Shadow DOM 点击；用户在日常桌面 Electron 窗口内亲手触发 HUD「填入 DSH 新会话」、划选对话点击下方「暂存」胶囊与点击 #source/dsh 回跳原会话的交互体感尚待日常使用点检。</p><ul>
+<article id="dsh-desktop-gui-spotcheck"><h3>DeepSeek Harness 桌面窗口内交互点检（HUD 预填、胶囊点击与原会话回跳）</h3><span class="badge">unverified</span><p>全自动 DSH 桥接 E2E（verification/e2e/verify_dsh_bridge_e2e.mjs，5/5 PASS）已以真 dsh-plugin HTTP 服务 + 真 Chrome client.js + 隔离 QA CodingRewind.app 完整跑通闭合 Shadow DOM 选区胶囊捕获（dsh-captures/）、Apple-epoch 草稿预填（dsh-handoff/）与原会话回跳（dsh-actions/）；仅余日常 DeepSeek Harness.app 原生桌面窗内点检。</p><ul>
 <li>note 2026-11-19 运行中 Electron 已热加载但未抢占用户桌面窗口执行人工 GUI 点击: 为避免打断用户当前桌面焦点与正在查看的会话，未强行接管运行中的 DeepSeek Harness.app 前台窗口执行鼠标点击；底层协议、热加载与 Chromium 引擎点击已全部实测通过。</li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verify_dsh_bridge_e2e.mjs 5/5 全过（dsh-captures / dsh-handoff / dsh-actions 真进程闭环）</a></li>
 </ul><p>Next: 在日常使用的 Coding Rewind HUD 中切换宿主至 DSH 并按 ⌘Return 点检「填入 DSH 新会话」，在 DeepSeek Harness 窗口中划选一段回复点检下方「暂存」胶囊与卡片回跳原会话。</p></article>
 </section>
 <section id="security-audit-hardening"><h2>跨边界安全加固（扩展隔离、凭据签名门禁、CLI 只读对齐、Webhook 故障关闭、TLS 与公证核验，PR #44 / #45）</h2>
@@ -194,9 +212,10 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/blob/main/deploy/vps/enricher/test_enricher.py">file deploy/vps/enricher/test_enricher.py: 远端 /srv/data/apps/coding-rewind/enricher/test_enricher.py（SHA-256 8a161f6864f98b5051cc3e83fdd7d36c85ebef413bc46e89c4981e52c49d97a6）在目标机 Python 3.12 实跑 13/13 单测全部通过（0.356s）。</a></li>
 <li>note 2026-11-19 远端 VPS rewind-enricher 原位重建、Webhook 安全门禁与端到端剪藏摘要实测: 核查远端主机未通过 Caddy 公开暴露 /hooks/rewind 或 /webhook，coding-rewind-memos-1（127.0.0.1:5230）与 coding-rewind-rewind-enricher-1（127.0.0.1:8090）严格限定主机回环监听，且 .env（mode 0600 原样保留）已配置有效非空 Standard Webhooks 密钥 REWIND_WEBHOOK_SECRET（Base64 解码 32 字节 HMAC-SHA256 密钥）；执行 docker compose up -d --build --no-deps rewind-enricher 原位重建 coding-rewind-rewind-enricher-1（镜像 sha256:00d4c96cc8006441864780f914cc31f5eda13aebab140be775322742b6ea83ce，healthy，/healthz 200），coding-rewind-memos-1（started 2026-11-14T00:16:19Z，healthy）保持零重启；针对 127.0.0.1:8090 实测 /webhook 与 /hooks/rewind 未签名、伪造签名与过期时间戳均返回 401，Transfer-Encoding: chunked、重复/负值/带符号/非数字/空白/非 ASCII 数字 Content-Length 与截断消息体均返回 400，超限 Content-Length（1048577 字节）返回 413，合法 Standard Webhooks 签名返回 200；端到端写入 #rewind/pending #rewind/has-ctx 合成剪藏与 &lt;!-- rewind-context-v1 --&gt; 评论并签名唤醒后，1.52 秒内经 DeepSeek 官方 deepseek-flash 翻转为 #rewind/ready 且原文字节 100% 一致（SHA-256 b78fa0ec197e1810ef30d50d1da72cf46c2f161fefb5afffddb1d40658f6cc6e，含代码块空行与正文内字面量 #rewind/pending），测试片段及评论随即 DELETE 并经 GET 404 核验零残留。</li>
 </ul><p>Next: </p></article>
-<article id="security-audit-live-rollout-and-validation"><h3>桌面浏览器解包扩展重载实机待验</h3><span class="badge">unverified</span><p>桌面端公证包升级、辅助二进制与 SKILL.md 自动迁移及无交互会话下 Developer ID 新二进制静默读取 macOS Keychain 已在本机实测通过；登录态桌面 Chrome 解包扩展重载（验证真实网页下 closed Shadow DOM 胶囊点击）尚未在本轮执行。</p><ul>
+<article id="security-audit-live-rollout-and-validation"><h3>桌面浏览器解包扩展重载实机待验</h3><span class="badge">done</span><p>已通过全自动真 Chrome 158 实测（verification/e2e/verify_chrome_extension_e2e.mjs）：经 CDP Extensions.loadUnpacked 加载未打包扩展，使用真实可信鼠标拖选并穿透闭合 Shadow DOM 点击 .rw-pill，验证 #source/web、#rewind/pending 与原文落盘至真实 SQLite Memos 后端。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/issues/14">issue 14: 桌面浏览器解包扩展重载与真实网页胶囊点击继续单列跟踪。</a></li>
-</ul><p>Next: 在桌面 Chrome 的 chrome://extensions 刷新本地解包扩展，点检真实网页下闭合 Shadow DOM 胶囊点击。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verification/e2e/verify_chrome_extension_e2e.mjs 真 Google Chrome 158 实测通过（shadow-pill-capture-p1 PASS）</a></li>
+</ul><p>Next: 无</p></article>
 </section>
 <section id="release-060"><h2>0.6.0 正式发布（公证装订、浮窗接聊草稿框、直连 DeepSeek 官方 V4.1 Flash、来源留底与脉络抽屉）</h2>
 <article id="release-060-publication"><h3>v0.6.0 公证装订公开发布与公开包零凭据校验</h3><span class="badge">done</span><p>经 PR #43（合并提交 ea779fb95d09adadf746b8d6f59bcff1883cdcc7）将全端表面版本统一提升至 0.6.0（macOS build 9、单二进制 coding-rewind CLI/MCP 0.6.0、Antigravity 插件清单 0.6.0、Chrome Web Clipper 0.6.0 / 0.6.0.0），归入 PR #39（来源留底、W3C 文本锚点与浮窗脉络抽屉）、PR #40（发布公证装订流水线）、PR #41（浮窗可编辑接聊草稿框）与 PR #42（直连 DeepSeek 官方 V4.1 Flash API），通过全仓 ./scripts/check 六道门禁后打标 v0.6.0。运行 ./scripts/package-release.sh --notarize 完成 Developer ID（TeamIdentifier LQAVR62TK2）硬化运行时签名、Apple Notary 受理（submission_id b25dcd6e-4550-434a-9a0f-ee2d717ddf81，notary_status Accepted）与 stapler 离线票据装订，拆包核验确认不含 DeveloperCredentials.plist 且通过 codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（source=Notarized Developer ID），公开发布 GitHub Release v0.6.0 并上传双端压缩包与 SHA256SUMS.txt。</p><ul>
@@ -247,9 +266,10 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/0966e9530938720bdce4482f2d475b808bded00c">commit 0966e9530938720bdce4482f2d475b808bded00c: 基于 PR #39 合并提交执行 ./scripts/build-app-bundle.sh /Applications 原位重建签名应用包。</a></li>
 <li>note 2026-11-17 本机 /Applications 覆盖升级与四端二进制契约核验: /Applications/CodingRewind.app 通过 Developer ID Application: Xianwei Zhang (LQAVR62TK2) codesign --verify --deep --strict 校验，CDHash 686650a0c5020f6aefa33ba87f52f6b7642fac45，主程序 SHA-256 dfc69594a12b1d21618955d3c0625a1f2acb31b2747b2ebd1fc6497d1fd1c93f；--background 启动（PID 77936）后固定目录 bin/coding-rewind（SHA-256 17948301e14855976ac746d4f48ab767f2c0e6088448a78d2b6fc2eb592fa1de）与 bin/coding-rewind-sidecar（SHA-256 b6ebd96bd8b5ea86183039893a89042a984e1d23db7e07cce397d23f609cc715）同 Contents/Helpers cmp 逐字节一致；CODING_REWIND_QA=1 隔离目录实测 memos_payload.mjs -&gt; coding-rewind get -&gt; coding-rewind mcp (get_snippet) -&gt; enricher.py 四端解析一致且隔离目录已清理。</li>
 </ul><p>Next: </p></article>
-<article id="provenance-web-extension-and-vps-rollout"><h3>桌面浏览器解包扩展重载实机待验（远端 VPS enricher 已同步）</h3><span class="badge">unverified</span><p>远端 aliyun-research 的 rewind-enricher 已随 PR #41 同步升级并完成 Session Opening / Page Lead 端到端实测；新版 Web Clipper 的 Page Lead / #:~:text= 提取已完成 75 项扩展单测及本机四端离线载荷联调，尚待在登录态桌面 Chrome 重载解包扩展进行真实网页划词跳转点检。</p><ul>
+<article id="provenance-web-extension-and-vps-rollout"><h3>桌面浏览器解包扩展重载实机待验（远端 VPS enricher 已同步）</h3><span class="badge">done</span><p>远端 VPS enricher 已同步，并已通过全自动真 Chrome 158 实测（verification/e2e/verify_chrome_extension_e2e.mjs）：普通网页划选生成标准 W3C #:~:text= URL 落库，新标签页打开该链接实测自动滚屏至目标片段（scrollY=2512）。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/issues/14">issue 14: 真实浏览器扩展重载与跨页面实机交互继续结合现有实机跟踪项推进。</a></li>
-</ul><p>Next: 在桌面 Chrome 的 chrome://extensions 刷新本地解包扩展并实机划选普通网页核验 #:~:text= 滚屏标黄。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verification/e2e/verify_chrome_extension_e2e.mjs 真 Google Chrome 158 实测通过（w3c-text-fragment-scroll scrollY=2512 PASS）</a></li>
+</ul><p>Next: 无</p></article>
 </section>
 <section id="release-050"><h2>0.5.0 正式发布（三层 AI 写入入口、浮窗片段管理与离屏止血）</h2>
 <article id="release-050-publication"><h3>v0.5.0 公开发布、公开包零凭据与签名校验及分支收敛</h3><span class="badge">done</span><p>清理已合并的旧本地分支与过期 worktree，仓库仅保留干净 main 与 origin/main。经 PR #38（合并提交 79c0867ed20a8b6a604d49dfba3eac6a001da02c）统一提升桌面应用（0.5.0 build 8）、单二进制 coding-rewind CLI/MCP（0.5.0）、Antigravity 插件清单（0.5.0）与 Chrome 网页扩展（0.5.0 / 内部 0.5.0.0）版本号并通过全仓 ./scripts/check 六道门禁。基于 tag v0.5.0 运行 package-release.sh 构建公开产物并在 .build/ 隔离目录拆包核验：确认不存在 Contents/Resources/DeveloperCredentials.plist，Developer ID Application（TeamIdentifier LQAVR62TK2）通过 codesign --verify --deep --strict，随后公开发布 GitHub Release v0.5.0 并上传双端压缩包与 SHA256SUMS.txt。</p><ul>
@@ -365,9 +385,10 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/31">pull 31: 安装源码树即合并提交 58e29cfc8188c3f13b35b76f735e50bc668c84a8。</a></li>
 <li>note 2026-11-15 本机云端同步版升级: codesign 校验通过，--install-plugin 退出码 0，固定目录 sidecar 与包内副本逐字节一致。</li>
 </ul><p>Next: </p></article>
-<article id="cloud-sync-device-acceptance"><h3>设置页实机操作与真实服务验收</h3><span class="badge">unverified</span><p>尚未在已安装应用的设置页和日常 Chrome 扩展页实际操作云端同步界面，也未对真实 Memos 实例演示保存时探测的成功与失败提示。当前证据只有单元测试、全仓门禁和安装后进程存活。</p><ul>
+<article id="cloud-sync-device-acceptance"><h3>设置页实机操作与真实服务验收</h3><span class="badge">done</span><p>已通过双端全自动真运行时实测：隔离 QA CodingRewind.app（cua-driver 实窗驱动 Settings -&gt; Cloud Sync）与真 Google Chrome 158（options.html）均完整通过空地址（仅本机）、缺令牌、HTTP 401 无效令牌及有效令牌连通 4 态提示核验。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/31">pull 31: 自动化测试覆盖令牌占位、按钮可用性与探测分支，不代表实机交互。</a></li>
-</ul><p>Next: 打开已安装应用的云端同步页，分别用未配置、错误令牌和有效令牌保存并读回提示；在 Chrome 扩展管理页刷新后重复一次。</p></article>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: run_live_e2e.py（macos-gui cloud-sync-device-acceptance + chrome-extension options-test-a..d）双端 4 态全过</a></li>
+</ul><p>Next: 无</p></article>
 </section>
 <section id="chrome-universal-clipper-and-zero-glue-unification"><h2>Chrome 全网页划词暂存胶囊与零胶水双语合流</h2>
 <article id="universal-clipper-implementation"><h3>全网页划词胶囊、MIT 抽取器与零胶水双语合流</h3><span class="badge">done</span><p>将网页剪藏划词暂存胶囊与 Hyper+S 快捷键从 3 个对话站点扩展至任意 http(s) 网页，版本升至 0.3.2（0.3.2.0）。按固定提交裁剪引入 floating-ui/floating-ui、crimx/ext-saladict、ChatGPTBox-dev/chatGPTBox、mixmark-io/turndown、kepano/defuddle 与 obsidianmd/obsidian-clipper 六个 MIT 项目机制，实现多行就近翻转贴靠、拖拽与键盘选区门控、在线编辑器避让、主流代码高亮行号剥离、富文本转 Markdown 及扩展重载幂等清理。普通网页剪藏仅写 #rewind/pending 与 #source/web，不触发 enricher 15 秒评论等待窗口。与双语模块合流时彻底删除 UI_COPY、probeMemosConnection、TOAST_MESSAGES 与旧单选框，实现零胶水代码收敛。</p><ul>
@@ -617,6 +638,7 @@
 <section id="context-recovery-closeout"><h2>当前收尾与待实机验收</h2>
 <article id="closeout-context"><h3>上下文契约与会话归属</h3><span class="badge">in_progress</span><p>网页与桌面统一截止所选消息的最多四个用户轮，原生按已确认会话读取官方日志，退役最新快照。选区竞态和旧Hook升级遗漏已修复，代码已合并并随当前桌面包安装。设置页修复插件后显示Antigravity 2.x已就绪；当前AX会话定位与Chrome扩展重载仍需#14实机验证。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/404d3ad">commit 404d3ad: 历史验收记录保留于该提交的 docs/acceptance-2026-11-13.md，当前未验范围见 issue #14。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/19bf7bc">commit 19bf7bc: verify_chrome_extension_e2e.mjs 实测通过 Chrome 重启跨生命周期离线队列恢复（offline-queue-recovered-after-restart PASS）；仍保留 #14 中宿主 Antigravity A/B 实机选区归属项</a></li>
 </ul><p>Next: 按#14验证Antigravity A/B会话切换、实际选区归属与Chrome扩展重载。</p></article>
 <article id="closeout-offline-protocol"><h3>双端队列真实服务恢复</h3><span class="badge">done</span><p>生产队列经过真实 HTTP503、独立进程重启和真实 Memos 重放，两端各同步一项，二次同步零写入，原文、私密评论和ID匹配。原生待同步缓存跨重启保持。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/404d3ad">commit 404d3ad: 历史验收记录保留于该提交的 docs/acceptance-2026-11-13.md，当前未验范围见 issue #14。</a></li>

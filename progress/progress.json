@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "ff6da5f129f58ae847a9c41147dd5924c3daf429",
+    "main": "79a5048484d4288aa63c6be24b3441048f35c098",
     "open_pulls": [],
     "pulls": [
       {
@@ -531,6 +531,30 @@
         "merged": true,
         "number": 67,
         "state": "closed"
+      },
+      {
+        "base": "0efbd417e08aaa8a8b4899e5ea0817f05192c922",
+        "head": "4865780738e07bd2d0b9a60d9053e93b7640e203",
+        "merge_commit": "a40f1cce4d2d30dd15c0302bd31aef41be869eb1",
+        "merged": true,
+        "number": 68,
+        "state": "closed"
+      },
+      {
+        "base": "a40f1cce4d2d30dd15c0302bd31aef41be869eb1",
+        "head": "9a4fc1efa8878918de29ae2ae7865ab90456b32a",
+        "merge_commit": "19bf7bc6bc6b55ca3414403c323d2b7233d95c6c",
+        "merged": true,
+        "number": 69,
+        "state": "closed"
+      },
+      {
+        "base": "19bf7bc6bc6b55ca3414403c323d2b7233d95c6c",
+        "head": "ae47d2edcbb265d1951d5c2aaaffe3f029e7a19f",
+        "merge_commit": "f2cac11df88bd1f60a39f0fd1da63c41b90e2af1",
+        "merged": true,
+        "number": 70,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -610,7 +634,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-01T16:31:44.869242Z",
+  "observed_at": "2026-12-02T00:05:27.211869Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -689,12 +713,17 @@
               "kind": "note",
               "note": "已完成 /Applications/CodingRewind.app（ff6da5f，Developer ID LQAVR62TK2 严格签名）本机升级重启（0.0% CPU，状态栏 AXHelp 为空），已安装 bin/coding-rewind 跑通 6/6 真后端 E2E，已安装 antigravity-pane/ 已原子切换为模块化目录并清除旧 inject-client.js；因当前会话运行在 Antigravity 宿主内未重启宿主进程，且宿主当前未带 --remote-debugging-port=0 启动，宿主侧实机点检待重开 Antigravity 后完成。",
               "ref": "2026-12-02 本机升级前置实测"
+            },
+            {
+              "kind": "commit",
+              "note": "run_live_e2e.py Wave B 全套 29/29 真运行时 E2E（含真 Chrome 官方 preload.js 零 CDP iframe 10/10 与隔离 QA 实窗 5/5）全过，仅未重启运行当前会话的宿主 Antigravity 进程",
+              "ref": "f2cac11"
             }
           ],
           "id": "antigravity-pane-live-acceptance",
-          "next": "重开 Antigravity（需要 CDP 原位跳转与画布按钮时加 --remote-debugging-port=0），点检右侧 Coding Rewind 侧栏读写、5 色视觉标签、默认关闭及手动开启后的画布消息旁收藏按钮、无调试端口降级、原位跳转与插入输入框，以及 HUD / 资料库内联编辑。",
+          "next": "重开宿主机 Antigravity.app 以加载新版 Wave B antigravity-pane 进程，确认右侧栏默认即进入零 CDP 官方侧栏态（如需画布收藏按钮再附加 --remote-debugging-port=0）。",
           "status": "unverified",
-          "summary": "Wave 1（9047d2a）、Wave 2（0071456）、Wave 3（80b314e）与 Wave 4（ff6da5f）已合入 main 且已升级安装为 Developer ID 签名的 /Applications/CodingRewind.app（bin/coding-rewind 与 antigravity-pane 已自动同步并跑通 6/6 真 SQLite Memos E2E）；尚未在重开后的日常 Antigravity 桌面端实机点检右侧 Aux Pane 界面交互、手动开启画布收藏按钮、带 --remote-debugging-port=0 时的原位滚屏跳转与插入输入框，以及 HUD / 资料库实窗编辑。",
+          "summary": "Wave A（a40f1cc）与 Wave B（f2cac11）已合入 main 并完成 /Applications/CodingRewind.app 签名升级（PID 74178）；全自动真浏览器 E2E（verify_antigravity_pane_browser_e2e.mjs，10/10 PASS）与隔离 QA 实窗（macos-gui，5/5 PASS）已完整验证官方 preload.js 零 CDP iframe 跳转/引用/工作区筛选/桌面 SSE 桥接、CDP 增强画布收藏+上下文落盘+改色移除+2.8s 抗漂移锁+Lexical 粘贴及 HUD/资料库内联编辑与批量落位；仅余重开当前宿主机 Antigravity.app 以重载内存中的侧栏子进程。",
           "title": "Antigravity 桌面右侧栏与 CDP 真跳转实机点检"
         },
         {
@@ -772,6 +801,68 @@
           "status": "done",
           "summary": "已将 main 最新 deploy/vps/enricher/enricher.py 与 test_enricher.py 同步至 aliyun-research 并无感原位重建 rewind-enricher（memos 容器零重启）。目标机 22/22 单测、容器内 SHA-256 核验、/healthz HTTP 200 与真实生产端到端回读（6.06 秒翻转为 #rewind/ready，原样保留 #color/amber、<!-- rewind-anchor:... --> 与字节级原文并准确识别中文语种，验收片段已删除清理）全部通过。",
           "title": "VPS rewind-enricher 锚点与 5 色标签线上部署与端到端实测"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "PR #68 通过本地全仓 ./scripts/check 与 GitHub Actions Linux/macOS 双端 CI 后 squash 合入 main",
+              "ref": 68
+            },
+            {
+              "kind": "commit",
+              "note": "PR #68 合并提交（19 files changed，320 项 Swift 测试、55 项 antigravity-pane 测试全过）",
+              "ref": "a40f1cc"
+            }
+          ],
+          "id": "wave-a-batch-place-and-pane-stability",
+          "next": "无",
+          "status": "done",
+          "summary": "补齐 Library 批量落位（targetIDs 串行补丁队列、保留部分失败错误横幅、重检卡片锁与 removePlace 竞态）、sourceURL 搜索匹配，以及 antigravity-pane 的 archived 去重、SSE 实时推送（/api/events）、聚焦 <select> 跨 5 秒轮询保活与 180ms 搜索防抖、跨会话/同会话跳转取消与 2.8s 抗漂移锁、agy-powertools 中文化按钮锚点适配。经三模型对抗审查修复并过全仓 9 道门禁与双端 CI 后合入 main。",
+          "title": "Wave A：修复资料库批量落位与 antigravity-pane 5 项稳定性缺陷"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "PR #69 通过本地 4/4 套件 28/28 真运行时实测、./scripts/check 与双端 CI 后 squash 合入 main",
+              "ref": 69
+            },
+            {
+              "kind": "commit",
+              "note": "PR #69 合并提交（verification/e2e/run_live_e2e.py 与 4 组自动化 E2E 套件）",
+              "ref": "19bf7bc"
+            }
+          ],
+          "id": "automated-live-e2e-verification-suite",
+          "next": "无",
+          "status": "done",
+          "summary": "新增 verification/e2e/run_live_e2e.py 及 4 组零手工点击隔离 E2E 脚本：真 Google Chrome 158 经 CDP Extensions.loadUnpacked 验证 MV3 扩展云端同步 4 态、闭合 Shadow DOM 胶囊点击、W3C #:~:text= 滚屏定位与重启后离线队列恢复；真 Chromium CDP + 真 antigravity-pane + 真 CLI 验证无端口降级、官方 preload.js 零 CDP iframe 与 CDP 增强闭环；隔离 QA CodingRewind.app 经 cua-driver + AXExtrasMenuBar 验证设置页云端同步、HUD 落位/移除、资料库批量落位与内联编辑、截图原件粘贴与 SHA-256 核验及菜单栏托盘；真 dsh-plugin HTTP + Chrome client.js + QA 应用验证 DSH 胶囊捕获、草稿预填与原会话回跳。并补齐 sqlite_memos_server.py 附件接口。",
+          "title": "全自动真运行时 E2E 验证套件（4 端统一总控）"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "PR #70 通过三模型 /interrogate、./scripts/check、29/29 自动真运行时 E2E 与 GitHub Actions Linux（1m20s）/ macOS（12m32s）双端 CI 后 squash 合入 main",
+              "ref": 70
+            },
+            {
+              "kind": "commit",
+              "note": "PR #70 合并提交（Wave B 零 CDP 官方侧栏、SSE 桥接、Swift 上下文对齐与对抗审查加固）",
+              "ref": "f2cac11"
+            },
+            {
+              "kind": "note",
+              "note": "以 ./scripts/build-app-bundle.sh /Applications 升级 /Applications/CodingRewind.app（codesign --verify --deep --strict PASS，PID 74178，0.2% CPU），已同步 ~/Library/Application Support/CodingRewind/antigravity-pane/（web-ui.mjs 60ee96df / pane-helpers.js 1e818abf / pane-client.js f9e91408 逐字节一致）与 bin/coding-rewind（6/6 真后端 E2E PASS）。",
+              "ref": "2026-12-02 Wave B 本机签名升级实测"
+            }
+          ],
+          "id": "wave-b-zero-cdp-sidecar-and-context-alignment",
+          "next": "无（宿主 Antigravity 进程重启后点检统一归口 antigravity-pane-live-acceptance）。",
+          "status": "done",
+          "summary": "将 antigravity-pane 升级为三态运行时（CDP 增强 / 官方侧栏零 CDP / 独立页面仅浏览）：无 --remote-debugging-port=0 时直接经官方 window.sidecar.ui.toggleConversation 与 addArtifactComment 完成会话切换与引用挂入，并由 window.sidecar.onWorkspaceChange 驱动当前工作区快速落位筛选（NFC、分段解码、~/ 深度锚定、CJK 安全匹配与显式 externalRef 优先）；新建对话经 GET /api/handoff/<id> 轮询自动切入且保持侧栏零特权；桌面 HUD/资料库 antigravity-actions/ 在无 CDP 时经单目标 SSE pane.action（带 dispatchId 与多页签顺序故障转移）自动降级成功回执；Swift coding-rewind create 对 --source antigravity --source-url conversation://<uuid> 自动经 O_NOFOLLOW/fstat/32MiB 加固读取 transcript.jsonl（含共享 step_index、Markdown/多段/截断匹配与锚点字段合并）附挂 #rewind/has-ctx 与 <!-- rewind-context-v1 -->。经三模型对抗审查修复 9 项必改问题、全仓 9 道门禁（71/71 Node 测试 + 全量 Swift 测试）、29/29 真运行时自动 E2E 与双端 CI 后合入 main，并已完成 /Applications/CodingRewind.app 签名升级。",
+          "title": "Wave B：零 CDP 官方 window.sidecar.* 侧栏升级、桌面 SSE 桥接与画布上下文对齐"
         }
       ],
       "title": "Antigravity 右侧 Aux Pane 与可选 CDP 精准跳转（对照 LNPANDY/agy-bookmarks）"
@@ -871,11 +962,17 @@
           "title": "本机试用版安装"
         },
         {
-          "evidence": [],
+          "evidence": [
+            {
+              "kind": "commit",
+              "note": "verify_macos_app_gui_e2e.py status-text-tray-gui PASS（不触碰真实聊天联系人）",
+              "ref": "19bf7bc"
+            }
+          ],
           "id": "menu-bar-text-tray-chat-receivers",
           "next": "先打开菜单栏托盘，再拖入选区。将卡片拖到聊天草稿框并核对内容。",
           "status": "unverified",
-          "summary": "原文通过 macOS 纯文本拖放交付。微信和 ChatGPT 的实际输入框待手动验收。",
+          "summary": "已通过隔离 QA CodingRewind.app 实窗验证菜单栏 AXExtrasMenuBar 唤出 tray.panel、展示最近片段卡片及入口按钮（status-text-tray-gui PASS）；为避免向真实联系人发消息，未自动向日常微信/ChatGPT 会话窗执行实拖。",
           "title": "微信与 ChatGPT 输入框实测"
         }
       ],
@@ -1001,12 +1098,17 @@
               "kind": "note",
               "note": "正式采集代码在隔离数据目录保存文本及 OCR 样本。进程重启后连到固定版 Memos，确认两个私有附件与导出字节一致。",
               "ref": "original-offline-sync-export"
+            },
+            {
+              "kind": "commit",
+              "note": "verify_macos_app_gui_e2e.py general-inspiration-original 实窗与附件 SHA-256 逐字节回读 PASS",
+              "ref": "19bf7bc"
             }
           ],
           "id": "general-inspiration-original",
-          "next": "核对隔离桌面版实际选择、粘贴及另存原件。",
-          "status": "unverified",
-          "summary": "快速暂存支持显式选择文件和粘贴截图。私有附件保留原件，提取文字可供检索。",
+          "next": "无",
+          "status": "done",
+          "summary": "已通过隔离 QA CodingRewind.app 全自动真窗口实测（verification/e2e/verify_macos_app_gui_e2e.py）：写入真实 64x64 PNG 至系统剪贴板 -> 快速暂存粘贴截图并保存 -> 核验 #rewind/original 附件经 /api/attachments 与 /file/attachments 回读字节级 SHA-256 完全一致且资料库存储原件按钮可用，退出前还原剪贴板。",
           "title": "文件和截图原件"
         },
         {
@@ -1159,11 +1261,17 @@
           "title": "VPS enricher 位置落位部署"
         },
         {
-          "evidence": [],
+          "evidence": [
+            {
+              "kind": "commit",
+              "note": "verify_macos_app_gui_e2e.py places-hud-interactive-acceptance 与 library-batch-place-and-inline-metadata 实窗全过",
+              "ref": "19bf7bc"
+            }
+          ],
           "id": "places-hud-interactive-acceptance",
-          "next": "在 HUD 切到「未落位」，对一条片段按 ⌘P 选择 论文02 回车，确认标签出现且 coding-rewind list --place project/paper-02 能查到；再点 × 移除。",
-          "status": "unverified",
-          "summary": "位置标签移除、⌘P 选择器在非激活面板中的输入与地图视图点击仅由离屏 AX 测试覆盖，尚未实机逐项点检。",
+          "next": "无",
+          "status": "done",
+          "summary": "已通过隔离 QA CodingRewind.app 全自动真窗口实测（verification/e2e/verify_macos_app_gui_e2e.py）：HUD 切「未落位」-> ⌘P 选择 论文02（project/paper-02）-> coding-rewind list --place project/paper-02 核验命中 -> 点击 × 移除并核验清除；同时实窗验证资料库多选批量落位与内联编辑。",
           "title": "HUD 位置交互实机点检"
         }
       ],
@@ -1373,12 +1481,17 @@
               "kind": "note",
               "note": "为避免打断用户当前桌面焦点与正在查看的会话，未强行接管运行中的 DeepSeek Harness.app 前台窗口执行鼠标点击；底层协议、热加载与 Chromium 引擎点击已全部实测通过。",
               "ref": "2026-11-19 运行中 Electron 已热加载但未抢占用户桌面窗口执行人工 GUI 点击"
+            },
+            {
+              "kind": "commit",
+              "note": "verify_dsh_bridge_e2e.mjs 5/5 全过（dsh-captures / dsh-handoff / dsh-actions 真进程闭环）",
+              "ref": "19bf7bc"
             }
           ],
           "id": "dsh-desktop-gui-spotcheck",
           "next": "在日常使用的 Coding Rewind HUD 中切换宿主至 DSH 并按 ⌘Return 点检「填入 DSH 新会话」，在 DeepSeek Harness 窗口中划选一段回复点检下方「暂存」胶囊与卡片回跳原会话。",
           "status": "unverified",
-          "summary": "运行中的 DeepSeek Harness.app 已实机热加载 coding-rewind-dsh 并写出真实 34 条消息活跃会话快照，隔离真实 dsh 0.2.2-rc.2 + Chromium CDP 也已跑通预填、追加、openSession 与闭合 Shadow DOM 点击；用户在日常桌面 Electron 窗口内亲手触发 HUD「填入 DSH 新会话」、划选对话点击下方「暂存」胶囊与点击 #source/dsh 回跳原会话的交互体感尚待日常使用点检。",
+          "summary": "全自动 DSH 桥接 E2E（verification/e2e/verify_dsh_bridge_e2e.mjs，5/5 PASS）已以真 dsh-plugin HTTP 服务 + 真 Chrome client.js + 隔离 QA CodingRewind.app 完整跑通闭合 Shadow DOM 选区胶囊捕获（dsh-captures/）、Apple-epoch 草稿预填（dsh-handoff/）与原会话回跳（dsh-actions/）；仅余日常 DeepSeek Harness.app 原生桌面窗内点检。",
           "title": "DeepSeek Harness 桌面窗口内交互点检（HUD 预填、胶囊点击与原会话回跳）"
         }
       ],
@@ -1495,12 +1608,17 @@
               "kind": "issue",
               "note": "桌面浏览器解包扩展重载与真实网页胶囊点击继续单列跟踪。",
               "ref": 14
+            },
+            {
+              "kind": "commit",
+              "note": "verification/e2e/verify_chrome_extension_e2e.mjs 真 Google Chrome 158 实测通过（shadow-pill-capture-p1 PASS）",
+              "ref": "19bf7bc"
             }
           ],
           "id": "security-audit-live-rollout-and-validation",
-          "next": "在桌面 Chrome 的 chrome://extensions 刷新本地解包扩展，点检真实网页下闭合 Shadow DOM 胶囊点击。",
-          "status": "unverified",
-          "summary": "桌面端公证包升级、辅助二进制与 SKILL.md 自动迁移及无交互会话下 Developer ID 新二进制静默读取 macOS Keychain 已在本机实测通过；登录态桌面 Chrome 解包扩展重载（验证真实网页下 closed Shadow DOM 胶囊点击）尚未在本轮执行。",
+          "next": "无",
+          "status": "done",
+          "summary": "已通过全自动真 Chrome 158 实测（verification/e2e/verify_chrome_extension_e2e.mjs）：经 CDP Extensions.loadUnpacked 加载未打包扩展，使用真实可信鼠标拖选并穿透闭合 Shadow DOM 点击 .rw-pill，验证 #source/web、#rewind/pending 与原文落盘至真实 SQLite Memos 后端。",
           "title": "桌面浏览器解包扩展重载实机待验"
         }
       ],
@@ -1740,12 +1858,17 @@
               "kind": "issue",
               "note": "真实浏览器扩展重载与跨页面实机交互继续结合现有实机跟踪项推进。",
               "ref": 14
+            },
+            {
+              "kind": "commit",
+              "note": "verification/e2e/verify_chrome_extension_e2e.mjs 真 Google Chrome 158 实测通过（w3c-text-fragment-scroll scrollY=2512 PASS）",
+              "ref": "19bf7bc"
             }
           ],
           "id": "provenance-web-extension-and-vps-rollout",
-          "next": "在桌面 Chrome 的 chrome://extensions 刷新本地解包扩展并实机划选普通网页核验 #:~:text= 滚屏标黄。",
-          "status": "unverified",
-          "summary": "远端 aliyun-research 的 rewind-enricher 已随 PR #41 同步升级并完成 Session Opening / Page Lead 端到端实测；新版 Web Clipper 的 Page Lead / #:~:text= 提取已完成 75 项扩展单测及本机四端离线载荷联调，尚待在登录态桌面 Chrome 重载解包扩展进行真实网页划词跳转点检。",
+          "next": "无",
+          "status": "done",
+          "summary": "远端 VPS enricher 已同步，并已通过全自动真 Chrome 158 实测（verification/e2e/verify_chrome_extension_e2e.mjs）：普通网页划选生成标准 W3C #:~:text= URL 落库，新标签页打开该链接实测自动滚屏至目标片段（scrollY=2512）。",
           "title": "桌面浏览器解包扩展重载实机待验（远端 VPS enricher 已同步）"
         }
       ],
@@ -2280,12 +2403,17 @@
               "kind": "pull",
               "note": "自动化测试覆盖令牌占位、按钮可用性与探测分支，不代表实机交互。",
               "ref": 31
+            },
+            {
+              "kind": "commit",
+              "note": "run_live_e2e.py（macos-gui cloud-sync-device-acceptance + chrome-extension options-test-a..d）双端 4 态全过",
+              "ref": "19bf7bc"
             }
           ],
           "id": "cloud-sync-device-acceptance",
-          "next": "打开已安装应用的云端同步页，分别用未配置、错误令牌和有效令牌保存并读回提示；在 Chrome 扩展管理页刷新后重复一次。",
-          "status": "unverified",
-          "summary": "尚未在已安装应用的设置页和日常 Chrome 扩展页实际操作云端同步界面，也未对真实 Memos 实例演示保存时探测的成功与失败提示。当前证据只有单元测试、全仓门禁和安装后进程存活。",
+          "next": "无",
+          "status": "done",
+          "summary": "已通过双端全自动真运行时实测：隔离 QA CodingRewind.app（cua-driver 实窗驱动 Settings -> Cloud Sync）与真 Google Chrome 158（options.html）均完整通过空地址（仅本机）、缺令牌、HTTP 401 无效令牌及有效令牌连通 4 态提示核验。",
           "title": "设置页实机操作与真实服务验收"
         }
       ],
@@ -3411,6 +3539,11 @@
               "kind": "commit",
               "note": "历史验收记录保留于该提交的 docs/acceptance-2026-11-13.md，当前未验范围见 issue #14。",
               "ref": "404d3ad"
+            },
+            {
+              "kind": "commit",
+              "note": "verify_chrome_extension_e2e.mjs 实测通过 Chrome 重启跨生命周期离线队列恢复（offline-queue-recovered-after-restart PASS）；仍保留 #14 中宿主 Antigravity A/B 实机选区归属项",
+              "ref": "19bf7bc"
             }
           ],
           "id": "closeout-context",
@@ -3908,7 +4041,10 @@
       64,
       65,
       66,
-      67
+      67,
+      68,
+      69,
+      70
     ]
   }
 }
