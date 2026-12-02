@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MIT
+
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import vm from 'node:vm';
+import { createCliBridge } from '../lib/cli-bridge.mjs';
+import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
+
+function fakeCli(t, mode = 'mcp') {
+  const buildDir = new URL('../../.build/', import.meta.url);
+  mkdirSync(buildDir, { recursive: true });
+  const dir = mkdtempSync(fileURLToPath(new URL('slice3-', buildDir)));
+  const cliBin = join(dir, 'cli.mjs');
+  const log = join(dir, 'calls.jsonl');
+  writeFileSync(cliBin, `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const args = process.argv.slice(2);
+const record = (entry) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + '\\n');
+record({ args, pid: process.pid, hasSidecarEnv: ['SIDECAR_TOKEN', 'ANTIGRAVITY_SIDECAR_UI_TOKEN']
+  .some((key) => Object.hasOwn(process.env, key)) });
+if (args[0] !== 'mcp') {
+  console.log(JSON.stringify(args[0] === 'delete' ? { deleted: true } : { snippets: [], places: [] }));
+} else if (${JSON.stringify(mode)} === 'cli') {
+  process.exitCode = 2;
+} else {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line);
+    record({ method, params });
+    if (id === undefined || ${JSON.stringify(mode)} === 'timeout') continue;
+    if (params?.arguments?.query === 'crash') process.exit(9);
+    const payload = params?.name === 'list_places' ? { places: [] }
+      : params?.name?.endsWith('_snippets') ? { snippets: [] } : params?.arguments;
+    const result = method === 'initialize'
+      ? { protocolVersion: '2024-11-05', capabilities: { tools: {} } }
+      : { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  }
+}
+`, { mode: 0o700 });
+  const bridge = createCliBridge({
+    dataDir: dir,
+    cliBin,
+    timeoutMs: mode === 'timeout' ? 1200 : 4000,
+    env: { ...process.env, SIDECAR_TOKEN: 'fixture', ANTIGRAVITY_SIDECAR_UI_TOKEN: 'fixture' },
+  });
+  t.after(async () => {
+    try {
+      await bridge.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  return {
+    bridge,
+    calls: () => readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse),
+  };
+}
+
+test('bridge reuses one MCP process, maps arguments, keeps delete on CLI and reaps the worker', async (t) => {
+  const { bridge, calls } = fakeCli(t);
+  await Promise.all([
+    bridge.listPlaces({ includeArchived: true }),
+    bridge.listSnippets({ conversationId: 'conv-current', limit: 50, unplaced: true }),
+  ]);
+  await bridge.searchSnippets('-needle', { window: 'all', conversationId: 'conv-current' });
+  await bridge.updateSnippet('clip-51', { title: 'x=y', keywords: null, archived: false, color: null });
+  await bridge.getSnippet('clip-51', { includeContext: false });
+  await bridge.createSnippet({ text: '  first\nsecond  ', contextSummary: 'Context', tags: ['project/sample'], stepIndex: 0 });
+  await bridge.appendNote('clip-51', { text: '  note\nbody  ', author: 'Alice' });
+  await bridge.archiveSnippet('clip-51');
+
+  assert.deepEqual(calls().filter((entry) => entry.method === 'tools/call').map(({ params }) => params), [
+    { name: 'list_places', arguments: { include_archived: true } },
+    { name: 'list_snippets', arguments: { window: '72h', conversation_id: 'conv-current', limit: 50, unplaced: true } },
+    { name: 'search_snippets', arguments: { query: '-needle', window: 'all', conversation_id: 'conv-current' } },
+    { name: 'update_snippet_metadata', arguments: { id: 'clip-51', title: 'x=y', keywords: [], archived: false, clear_color: true } },
+    { name: 'get_snippet', arguments: { id: 'clip-51', include_context: false } },
+    { name: 'create_snippet', arguments: { text: '  first\nsecond  ', context_summary: 'Context', tags: ['project/sample'], step_index: 0 } },
+    { name: 'append_snippet_note', arguments: { id: 'clip-51', note: '  note\nbody  ', author: 'Alice' } },
+    { name: 'archive_snippet', arguments: { id: 'clip-51' } },
+  ]);
+  assert.equal(calls().filter(({ method }) => method === 'notifications/initialized').length, 1);
+  assert.equal((await bridge.deleteSnippet('clip-51')).deleted, true);
+  const workers = calls().filter(({ args }) => args);
+  assert.deepEqual(workers.map(({ args }) => args), [['mcp'], ['delete', 'clip-51', '--json']]);
+  assert.equal(workers.some(({ hasSidecarEnv }) => hasSidecarEnv), false);
+  await bridge.close();
+  assert.throws(() => process.kill(workers[0].pid, 0), { code: 'ESRCH' });
+});
+
+for (const mode of ['cli', 'timeout']) {
+  test(`bridge disables MCP after a ${mode} handshake failure`, async (t) => {
+    const { bridge, calls } = fakeCli(t, mode);
+    assert.deepEqual((await bridge.listPlaces()).places, []);
+    assert.deepEqual((await bridge.listSnippets({ conversationId: 'conv-current' })).snippets, []);
+    assert.deepEqual(calls().filter(({ args }) => args).map(({ args }) => args), [
+      ['mcp'],
+      ['place', 'list', '--json'],
+      ['list', '--window', '72h', '--conversation-id', 'conv-current', '--json'],
+    ]);
+  });
+}
+
+test('bridge rejects interrupted MCP calls and respawns on the next request', async (t) => {
+  const { bridge, calls } = fakeCli(t);
+  await bridge.listPlaces();
+  const interrupted = await Promise.allSettled([bridge.searchSnippets('crash'), bridge.listSnippets()]);
+  assert.deepEqual(interrupted.map(({ status }) => status), ['rejected', 'rejected']);
+  await bridge.listPlaces();
+  assert.deepEqual(calls().filter(({ args }) => args).map(({ args }) => args), [['mcp'], ['mcp']]);
+});
+
+test('web UI publishes one SSE mutation event and reaps its live MCP worker on close', async (t) => {
+  const { bridge, calls } = fakeCli(t);
+  const ui = await startWebUi({ port: 0, allowUnauthenticated: true, cliBridge: bridge });
+  try {
+    const events = await fetch(`${ui.url}/api/events`, { signal: AbortSignal.timeout(5000) });
+    const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      const response = await fetch(`${ui.url}/api/snippets/clip-51`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Updated' }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).snippet.title, 'Updated');
+      let streamed = '';
+      while (!streamed.includes('event: snippets.changed')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        streamed += value;
+      }
+      assert.match(streamed, /event: snippets.changed\ndata: \{"id":"clip-51"\}/);
+      assert.equal(streamed.match(/event: snippets.changed/g).length, 1);
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    await ui.close();
+  }
+  assert.throws(() => process.kill(calls().find(({ args }) => args?.[0] === 'mcp').pid, 0), { code: 'ESRCH' });
+});
+
+const clip = {
+  id: 'clip-51',
+  title: 'Needle',
+  status: 'ready',
+  verbatimText: 'needle text',
+  sourceURL: 'conversation://conv-current',
+};
+
+test('current query filters before limit and export and import report both sides of their limits', async (t) => {
+  const otherClips = Array.from({ length: 500 }, (_, index) => ({
+    ...clip, id: `other-${index}`, sourceURL: 'conversation://other',
+  }));
+  let records = [...otherClips, clip];
+  const queries = [];
+  const list = async (options, q) => {
+    queries.push({ ...options, q });
+    return { snippets: records.filter((item) =>
+      !options.conversationId || item.sourceURL === `conversation://${options.conversationId}`
+    ).slice(0, options.limit ?? 50) };
+  };
+  const ui = await startWebUi({
+    port: 0,
+    allowUnauthenticated: true,
+    host: { getActiveConversation: async () => ({ conversationId: 'conv-current' }) },
+    cliBridge: {
+      listSnippets: list,
+      searchSnippets: (q, options) => list(options, q),
+      createSnippet: async () => assert.fail('existing snippet should be skipped'),
+    },
+  });
+  t.after(ui.close);
+
+  for (const q of ['', '&q=needle']) {
+    const result = await (await fetch(`${ui.url}/api/snippets?scope=current&limit=50${q}`)).json();
+    assert.deepEqual(result.snippets.map(({ id }) => id), [clip.id]);
+    assert.deepEqual(result.counts, { current: 1, all: 50 });
+  }
+  assert.deepEqual(queries.filter(({ conversationId }) => conversationId), [
+    { window: '72h', limit: 50, conversationId: 'conv-current', q: undefined },
+    { window: '72h', limit: 50, conversationId: 'conv-current', q: 'needle' },
+  ]);
+
+  async function exportHeader(query) {
+    const response = await fetch(`${ui.url}/api/export?${query}`);
+    assert.equal(response.status, 200);
+    await response.text();
+    return response.headers.get('X-Coding-Rewind-Truncated');
+  }
+  async function importReport() {
+    const response = await fetch(`${ui.url}/api/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([otherClips[0]]),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  assert.equal(await exportHeader('format=md'), 'true');
+  assert.equal(await exportHeader('format=json&scope=current'), 'false');
+  assert.equal(await exportHeader('format=json&scope=current&limit=1'), 'true');
+  assert.equal((await importReport()).existingTruncated, true);
+  records = [otherClips[0]];
+  assert.equal((await importReport()).existingTruncated, false);
+});
+
+class Element extends EventTarget {
+  children = [];
+  attributes = new Map();
+  classList = { add() {}, remove() {}, toggle() {} };
+  style = {};
+  set textContent(text) { this.text = text; this.children.length = 0; }
+  get textContent() { return this.text; }
+  setAttribute(key, value) { this.attributes.set(key, value); }
+  getAttribute(key) { return this.attributes.get(key); }
+  removeAttribute(key) { this.attributes.delete(key); }
+  appendChild(child) { this.children.push(child); return child; }
+}
+
+function runPane() {
+  const html = renderAuxPaneHtml({ language: 'en' });
+  const elements = new Map();
+  const document = Object.assign(new EventTarget(), {
+    documentElement: { lang: 'en' },
+    visibilityState: 'hidden',
+    createElement: () => new Element(),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element());
+      return elements.get(id);
+    },
+  });
+  const requests = [];
+  const timers = new Map();
+  let timerId = 0;
+  let poll;
+  let sse;
+  let pausePlaces;
+  const sandbox = {
+    document,
+    URLSearchParams,
+    localStorage: { getItem: () => null },
+    location: { search: '' },
+    EventSource: class extends EventTarget {
+      readyState = 1;
+      constructor() { super(); sse = this; }
+    },
+    setInterval(fn, ms) { poll = { fn, ms }; return 1; },
+    setTimeout(fn, ms) { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    async fetch(url, { method = 'GET' } = {}) {
+      requests.push({ url, method });
+      if (url === '/api/places' && pausePlaces) await pausePlaces;
+      const payload = method === 'PATCH'
+        ? { snippet: { ...clip, status: 'synthesized' } }
+        : { snippets: [clip], places: [], settings: {} };
+      return { ok: true, json: async () => payload };
+    },
+  };
+  sandbox.window = sandbox;
+  for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInNewContext(script, sandbox);
+  return {
+    document, requests, poll, sse,
+    setPausePlaces(promise) { pausePlaces = promise; },
+    clickArchive() {
+      function findArchive(node) {
+        if (node.getAttribute('data-action') === 'toggle-archive') return node;
+        return node.children.map(findArchive).find(Boolean);
+      }
+      const button = findArchive(elements.get('snippetList'));
+      assert.ok(button);
+      button.dispatchEvent(new Event('click'));
+    },
+    flushSseTimer() {
+      for (const [id, timer] of timers) {
+        if (timer.ms !== 80) continue;
+        timers.delete(id);
+        timer.fn();
+      }
+    },
+  };
+}
+
+test('idle refresh runs every 30 seconds and coalesces overlapping ticks and visibility', async () => {
+  const pane = runPane();
+  await setImmediate();
+  assert.equal(pane.poll.ms, 30000);
+  pane.requests.length = 0;
+  pane.document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(pane.requests, []);
+  const blocked = Promise.withResolvers();
+  pane.setPausePlaces(blocked.promise);
+  pane.document.visibilityState = 'visible';
+  pane.document.dispatchEvent(new Event('visibilitychange'));
+  await setImmediate();
+  pane.poll.fn();
+  pane.document.dispatchEvent(new Event('visibilitychange'));
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url }) => url === '/api/places').length, 1);
+  blocked.resolve();
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url }) => url.startsWith('/api/snippets')).length, 1);
+  pane.poll.fn();
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url }) => url.startsWith('/api/snippets')).length, 2);
+});
+
+test('archive with open SSE fetches once via the event and falls back when SSE is closed', async () => {
+  const pane = runPane();
+  await setImmediate();
+  pane.requests.length = 0;
+  pane.clickArchive();
+  await setImmediate();
+  assert.deepEqual(pane.requests, [{ url: '/api/snippets/clip-51', method: 'PATCH' }]);
+  pane.sse.dispatchEvent(new Event('snippets.changed'));
+  pane.flushSseTimer();
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url, method }) => url.startsWith('/api/snippets?') && method === 'GET').length, 1);
+  pane.sse.readyState = 2;
+  pane.requests.length = 0;
+  pane.clickArchive();
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url, method }) => url.startsWith('/api/snippets?') && method === 'GET').length, 1);
+});
+
+test('a mutation event during a slow background refresh queues one follow-up', async () => {
+  const pane = runPane();
+  await setImmediate();
+  pane.requests.length = 0;
+  const blocked = Promise.withResolvers();
+  pane.setPausePlaces(blocked.promise);
+  pane.poll.fn();
+  await setImmediate();
+  for (let i = 0; i < 2; i += 1) {
+    pane.sse.dispatchEvent(new Event('snippets.changed'));
+    pane.flushSseTimer();
+  }
+  assert.equal(pane.requests.filter(({ url }) => url === '/api/places').length, 1);
+  blocked.resolve();
+  await setImmediate();
+  assert.equal(pane.requests.filter(({ url }) => url === '/api/places').length, 2);
+  assert.equal(pane.requests.filter(({ url }) => url.startsWith('/api/snippets?')).length, 2);
+});

@@ -24,6 +24,7 @@ import {
 } from './cli-bridge.mjs';
 import { DEFAULT_PANE_SETTINGS, normalizePaneSettings } from './pane-settings.mjs';
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
+import { getCurrentUid, validatePrivateDir } from './private-fs.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_SSE_CLIENTS = 16;
@@ -122,28 +123,14 @@ function isTruthyParam(value) {
   return norm === '1' || norm === 'true' || norm === 'yes';
 }
 
-function getCurrentUid() {
-  return typeof process.getuid === 'function' ? process.getuid() : 0;
-}
-
 function checkPrivateDirIfPresent(dirPath) {
-  let st;
   try {
-    st = fs.lstatSync(dirPath);
+    validatePrivateDir(dirPath, 'Unsafe directory');
+    return { status: 'ok' };
   } catch (error) {
     if (error?.code === 'ENOENT') return { status: 'missing' };
     return { status: 'unsafe', error: error?.message || 'Directory check failed' };
   }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    return { status: 'unsafe', error: `Unsafe directory: ${dirPath}` };
-  }
-  if (st.uid !== getCurrentUid()) {
-    return { status: 'unsafe', error: `Directory owner mismatch: ${dirPath}` };
-  }
-  if ((st.mode & 0o077) !== 0) {
-    return { status: 'unsafe', error: `Directory permissions too open: ${dirPath}` };
-  }
-  return { status: 'ok' };
 }
 
 function readHandoffReceiptFile(baseDataDir, rawRequestId) {
@@ -789,6 +776,7 @@ export async function startWebUi({
         };
 
   const notifyMutation = async (eventName, payload) => {
+    broadcast(eventName, payload);
     if (typeof onMutation !== 'function') return;
     try {
       await onMutation(eventName, payload);
@@ -819,7 +807,7 @@ export async function startWebUi({
     sendJson(res, 502, { ok: false, error: err?.message || fallbackMessage });
   }
 
-  async function querySnippets(params, { defaultLimit } = {}) {
+  async function querySnippets(params, { defaultLimit, includeGlobalCount = true } = {}) {
     const queryOptions = { window: params.window };
     if (params.status) queryOptions.status = params.status;
     if (params.source) queryOptions.source = params.source;
@@ -829,41 +817,44 @@ export async function startWebUi({
     const effectiveLimit = params.limit ?? defaultLimit;
     if (effectiveLimit !== undefined) queryOptions.limit = effectiveLimit;
 
+    let activeConversationId = params.conversationId;
+    if (!activeConversationId && host && typeof host.getActiveConversation === 'function') {
+      try {
+        const active = await host.getActiveConversation();
+        activeConversationId = typeof active?.conversationId === 'string' ? active.conversationId.trim() : '';
+      } catch {
+      }
+    }
+
+    const scoped = params.scope === 'current' && Boolean(activeConversationId);
+    const query = (options) => params.q
+      ? cliBridge.searchSnippets(params.q, options)
+      : cliBridge.listSnippets(options);
     let result;
+    let globalResult;
     try {
-      result = params.q
-        ? await cliBridge.searchSnippets(params.q, queryOptions)
-        : await cliBridge.listSnippets(queryOptions);
+      result = await query(scoped ? { ...queryOptions, conversationId: activeConversationId } : queryOptions);
+      globalResult = scoped && includeGlobalCount ? await query(queryOptions) : result;
     } catch (err) {
       if (err && typeof err.statusCode === 'number') throw err;
       throw makeHttpError(502, err?.message || 'Failed to query snippets');
     }
 
-    const allSnippets = Array.isArray(result?.snippets) ? result.snippets : [];
-    let activeConversationId = params.conversationId;
-    if (!activeConversationId && host && typeof host.getActiveConversation === 'function') {
-      try {
-        const active = await host.getActiveConversation();
-        activeConversationId = active?.conversationId || '';
-      } catch {
-      }
-    }
-
-    const currentSnippets = activeConversationId
-      ? allSnippets
-          .filter((s) => snippetMatchesConversation(s, activeConversationId))
-          .sort(compareSnippetsByPosition)
-      : [];
-    const snippets = params.scope === 'current' ? currentSnippets : allSnippets;
+    const matchedSnippets = Array.isArray(result?.snippets) ? result.snippets : [];
+    const totalCount = Array.isArray(globalResult?.snippets) ? globalResult.snippets.length : 0;
+    const currentSnippets = scoped
+      ? matchedSnippets.slice().sort(compareSnippetsByPosition)
+      : matchedSnippets.filter((snippet) => snippetMatchesConversation(snippet, activeConversationId));
+    const snippets = params.scope === 'current' ? currentSnippets : matchedSnippets;
     const counts = {
       current: currentSnippets.length,
-      all: allSnippets.length,
+      all: totalCount,
     };
 
     return {
       snippets,
       counts,
-      totalCount: allSnippets.length,
+      totalCount,
       filteredCount: snippets.length,
       scope: params.scope,
       activeConversationId,
@@ -1072,7 +1063,8 @@ export async function startWebUi({
           }
           const lang = (url.searchParams.get('lang') || 'zh-CN').trim() || 'zh-CN';
           const params = parseSnippetQueryParams(url);
-          const queried = await querySnippets(params, { defaultLimit: 500 });
+          const queried = await querySnippets(params, { defaultLimit: 500, includeGlobalCount: false });
+          res.setHeader('X-Coding-Rewind-Truncated', String(queried.snippets.length >= (params.limit ?? 500)));
           if (format === 'json') {
             const body = JSON.stringify(exportSnippetsJson(queried.snippets), null, 2);
             res.writeHead(200, {
@@ -1130,12 +1122,13 @@ export async function startWebUi({
           }
 
           try {
+            const existingSnippets = Array.isArray(existingResult?.snippets) ? existingResult.snippets : [];
             const report = await importSnippets(body, {
-              existingSnippets: Array.isArray(existingResult?.snippets) ? existingResult.snippets : [],
+              existingSnippets,
               createSnippet: (input) => cliBridge.createSnippet(input),
             });
             await notifyMutation('snippets.changed', { imported: report.imported });
-            sendJson(res, 200, { ok: true, ...report });
+            sendJson(res, 200, { ok: true, ...report, existingTruncated: existingSnippets.length >= 500 });
           } catch (err) {
             sendMappedWriteError(res, err, 'Failed to import snippets');
           }
@@ -1460,7 +1453,7 @@ export async function startWebUi({
   actualPort = typeof addr === 'object' && addr ? addr.port : effectivePort;
   const baseUrl = `http://127.0.0.1:${actualPort}`;
 
-  const close = () => {
+  const close = async () => {
     cancelPendingActions('Web UI server closed');
     for (const client of Array.from(sseClients)) {
       sseClients.delete(client);
@@ -1474,9 +1467,10 @@ export async function startWebUi({
       } catch {
       }
     }
-    return new Promise((resolve, reject) => {
-      server.close((err) => (err ? reject(err) : resolve()));
-    });
+    await Promise.all([
+      new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+      cliBridge?.close?.(),
+    ]);
   };
 
   close.port = actualPort;

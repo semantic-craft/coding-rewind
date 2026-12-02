@@ -34,7 +34,11 @@ fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
 const items = JSON.parse(fs.readFileSync(${JSON.stringify(dataPath)}, 'utf8'));
 const cmd = args[0];
 if (cmd === 'list') {
-  console.log(JSON.stringify({ snippets: items, resolution: { online: {} }, pendingOutboxCount: 0 }));
+  const scopeFlag = args.indexOf('--conversation-id');
+  const matches = scopeFlag < 0 ? items : items.filter((snippet) =>
+    snippet.sourceURL === 'conversation://' + args[scopeFlag + 1]
+  );
+  console.log(JSON.stringify({ snippets: matches, resolution: { online: {} }, pendingOutboxCount: 0 }));
 } else if (cmd === 'search') {
   const q = (args[1] === '--json' && args[2] === '--') ? args[3] : args[1];
   const lower = String(q || '').toLowerCase();
@@ -288,9 +292,14 @@ test('webUi serves /preload.js, /api/snippets scope/search, /api/jump, /api/inse
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    assert.deepEqual(cliLog[0], ['list', '--window', '72h', '--json']);
-    assert.deepEqual(cliLog[2], ['search', 'citation', '--window', '72h', '--json']);
-    assert.deepEqual(cliLog[3], ['get', 'rw-1', '--json']);
+    assert.deepEqual(cliLog.slice(0, 6), [
+      ['mcp'],
+      ['list', '--window', '72h', '--json'],
+      ['list', '--window', '72h', '--conversation-id', 'conv-alpha', '--json'],
+      ['list', '--window', '72h', '--json'],
+      ['search', 'citation', '--window', '72h', '--json'],
+      ['get', 'rw-1', '--json'],
+    ]);
   } finally {
     await ui.close();
     fs.rmSync(dir, { recursive: true, force: true });
