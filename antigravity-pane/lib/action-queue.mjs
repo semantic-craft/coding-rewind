@@ -361,6 +361,7 @@ export function validateAntigravityActionRequest(raw, fileStem) {
 export function startActionQueue({
   dataDir,
   cdpHost = null,
+  fallbackDispatcher = null,
   pollIntervalMs = 200,
   now = () => Date.now(),
   watch = true,
@@ -427,9 +428,33 @@ export function startActionQueue({
     }
   };
 
+  const runFallback = async (req, primaryError) => {
+    if (typeof fallbackDispatcher !== 'function') {
+      return { state: 'unavailable', error: primaryError };
+    }
+    try {
+      const res = await fallbackDispatcher(req);
+      if (res && res.ok === true) {
+        return {
+          state: 'succeeded',
+          strategy: typeof res.strategy === 'string' && res.strategy
+            ? res.strategy
+            : (typeof res.method === 'string' && res.method ? res.method : undefined),
+        };
+      }
+      const errMsg = String(res?.error || res?.reason || primaryError || 'Action failed');
+      if (res?.unavailable === true || /No connected/i.test(errMsg)) {
+        return { state: 'unavailable', error: errMsg };
+      }
+      return { state: 'failed', error: errMsg };
+    } catch (err) {
+      return { state: 'failed', error: err?.message || String(err) };
+    }
+  };
+
   const dispatchRequest = async (req) => {
     if (!cdpHost) {
-      return { state: 'unavailable', error: 'No connected Antigravity window' };
+      return runFallback(req, 'No connected Antigravity window');
     }
     try {
       const res =
@@ -447,7 +472,7 @@ export function startActionQueue({
       }
       const errMsg = String(res?.error || res?.reason || 'Action failed');
       if (res?.unavailable === true || /No connected/i.test(errMsg)) {
-        return { state: 'unavailable', error: errMsg };
+        return runFallback(req, errMsg);
       }
       return { state: 'failed', error: errMsg };
     } catch (err) {

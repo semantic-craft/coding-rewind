@@ -1,9 +1,43 @@
 // SPDX-License-Identifier: MIT
 
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 public struct AntigravityConversationID: Equatable, Sendable {
     fileprivate let uuid: UUID
+
+    package init?(conversationID rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("/"),
+              let uuid = UUID(uuidString: trimmed) else {
+            return nil
+        }
+        self.uuid = uuid
+    }
+
+    package init?(sourceURL: String) {
+        let trimmed = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "conversation://"
+        guard trimmed.count > prefix.count,
+              trimmed.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame else {
+            return nil
+        }
+        let rawRemainder = String(trimmed.dropFirst(prefix.count))
+        guard rawRemainder.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !rawRemainder.hasPrefix("/") else {
+            return nil
+        }
+        let remainder = rawRemainder.hasSuffix("/") ? String(rawRemainder.dropLast()) : rawRemainder
+        guard !remainder.isEmpty, !remainder.contains("/") else {
+            return nil
+        }
+        self.init(conversationID: remainder)
+    }
 
     package init?(webAreaURL: URL) {
         guard let components = URLComponents(url: webAreaURL, resolvingAgainstBaseURL: false),
@@ -29,6 +63,8 @@ public struct AntigravityConversationID: Equatable, Sendable {
 }
 
 public struct AntigravityCaptureContext: Sendable {
+    package static let maximumTranscriptBytes = 32 * 1024 * 1024
+
     private let brainDirectory: URL
 
     public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -38,14 +74,40 @@ public struct AntigravityCaptureContext: Sendable {
     package func resolve(
         conversationID: AntigravityConversationID,
         selectedText: String,
-        sessionTitle: String
+        sessionTitle: String,
+        preferredStepIndex: Int? = nil,
+        preferredRole: ConversationContextSlicer.Role? = nil
     ) async -> CaptureContext? {
         let rawSessionID = conversationID.rawValue
-        let transcript = brainDirectory
-            .appendingPathComponent(rawSessionID, isDirectory: true)
-            .appendingPathComponent(".system_generated/logs/transcript.jsonl", isDirectory: false)
+        let sessionDirectory = brainDirectory.appendingPathComponent(rawSessionID, isDirectory: true)
+        let systemGeneratedDirectory = sessionDirectory.appendingPathComponent(".system_generated", isDirectory: true)
+        let logsDirectory = systemGeneratedDirectory.appendingPathComponent("logs", isDirectory: true)
+        let transcript = logsDirectory.appendingPathComponent("transcript.jsonl", isDirectory: false)
         let task = Task.detached {
-            guard let messages = try? Self.readMessages(from: transcript) else { return nil as CaptureContext? }
+            guard Self.isRealDirectory(sessionDirectory),
+                  Self.isRealDirectory(systemGeneratedDirectory),
+                  Self.isRealDirectory(logsDirectory),
+                  let messages = try? Self.readMessages(from: transcript) else {
+                return nil as CaptureContext?
+            }
+            if let preferredStepIndex, preferredStepIndex >= 0 {
+                for index in messages.indices {
+                    let message = messages[index]
+                    guard message.stepIndex == preferredStepIndex,
+                          preferredRole == nil || message.role == preferredRole else {
+                        continue
+                    }
+                    if let anchored = ConversationContextSlicer.slice(
+                        selectedText: selectedText,
+                        messages: messages,
+                        anchor: .explicitIndex(index),
+                        sessionTitle: sessionTitle,
+                        sessionID: rawSessionID
+                    ) {
+                        return anchored
+                    }
+                }
+            }
             return ConversationContextSlicer.slice(
                 selectedText: selectedText,
                 messages: messages,
@@ -108,15 +170,37 @@ public struct AntigravityCaptureContext: Sendable {
         return value
     }
 
+    private static func isRealDirectory(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+    }
+
     package static func readMessages(from transcript: URL) throws -> [ConversationContextSlicer.Message] {
-        let handle = try FileHandle(forReadingFrom: transcript)
-        defer { try? handle.close() }
-        let size = Int(try handle.seekToEnd())
-        guard size > 0 else { return [] }
-        try handle.seek(toOffset: 0)
-        guard let bytes = try handle.read(upToCount: size), !bytes.isEmpty else {
-            return []
+        let fd = open(transcript.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw CocoaError(.fileReadNoSuchFile)
         }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_nlink == 1,
+              st.st_uid == getuid(),
+              st.st_size >= 0 else {
+            close(fd)
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard st.st_size <= Int64(maximumTranscriptBytes) else {
+            close(fd)
+            throw CocoaError(.fileReadTooLarge)
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard st.st_size > 0 else { return [] }
+        let bytes = try handle.read(upToCount: maximumTranscriptBytes + 1) ?? Data()
+        guard bytes.count <= maximumTranscriptBytes else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        guard !bytes.isEmpty else { return [] }
         return bytes.split(separator: 0x0a).compactMap { line in
             guard !line.isEmpty,
                   let record = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else {

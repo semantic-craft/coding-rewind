@@ -182,6 +182,7 @@ public struct SnippetCreateInput: Equatable, Sendable {
     public var sourceTitle: String?
     public var sourceURL: String?
     public var messageAnchor: MessageAnchor?
+    public var conversationContext: CaptureContext?
 
     public init(
         text: String,
@@ -194,7 +195,8 @@ public struct SnippetCreateInput: Equatable, Sendable {
         sourcePlatform: String = "agent",
         sourceTitle: String? = nil,
         sourceURL: String? = nil,
-        messageAnchor: MessageAnchor? = nil
+        messageAnchor: MessageAnchor? = nil,
+        conversationContext: CaptureContext? = nil
     ) {
         self.text = text
         self.title = title
@@ -207,6 +209,7 @@ public struct SnippetCreateInput: Equatable, Sendable {
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
         self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
+        self.conversationContext = conversationContext.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
@@ -774,6 +777,13 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     public func createSnippet(_ input: SnippetCreateInput, now: Date = Date()) async throws -> SnippetRecord {
         let clientClipId = MemosWireFormat.makeClientClipID(now: now)
+        let effectiveContext = input.conversationContext.flatMap { $0.isEmpty ? nil : $0 }
+        let contextComment = effectiveContext?.formattedCommentMarkdown()
+        let explicitAnchor = input.messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
+        let effectiveAnchor = Self.mergeMessageAnchor(
+            explicit: explicitAnchor,
+            context: effectiveContext?.messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
+        )
         let rawContent = try MemosWireFormat.formatAgentCreatedContent(
             verbatimText: input.text,
             sourcePlatform: input.sourcePlatform,
@@ -786,11 +796,18 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             keywords: input.keywords,
             tags: input.tags,
             color: input.color,
-            messageAnchor: input.messageAnchor
+            messageAnchor: effectiveAnchor,
+            hasContext: contextComment != nil
         )
 
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment) else {
-            return try enqueueLocalCreatedClip(clientClipId: clientClipId, rawContent: rawContent, now: now)
+            return try enqueueLocalCreatedClip(
+                clientClipId: clientClipId,
+                rawContent: rawContent,
+                conversationContext: effectiveContext,
+                contextComment: contextComment,
+                now: now
+            )
         }
 
         let token: String
@@ -803,14 +820,20 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             if isQAMode {
                 throw RewindError.missingCredentials
             }
-            return try enqueueLocalCreatedClip(clientClipId: clientClipId, rawContent: rawContent, now: now)
+            return try enqueueLocalCreatedClip(
+                clientClipId: clientClipId,
+                rawContent: rawContent,
+                conversationContext: effectiveContext,
+                contextComment: contextComment,
+                now: now
+            )
         }
 
         do {
             let savedCard = try await client.createClip(
                 clientClipId: clientClipId,
                 content: rawContent,
-                contextComment: nil,
+                contextComment: contextComment,
                 baseURL: baseURL,
                 token: token,
                 fallbackCreatedAt: now
@@ -828,15 +851,28 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 id: savedCard.id,
                 rawContent: savedCard.rawContent,
                 createdAt: savedCard.createdAt,
-                dataOrigin: .remote
+                dataOrigin: .remote,
+                conversationContext: effectiveContext
             ) else {
                 throw RewindError.invalidServerResponse
             }
             return record
         } catch is URLError {
-            return try enqueueLocalCreatedClip(clientClipId: clientClipId, rawContent: rawContent, now: now)
+            return try enqueueLocalCreatedClip(
+                clientClipId: clientClipId,
+                rawContent: rawContent,
+                conversationContext: effectiveContext,
+                contextComment: contextComment,
+                now: now
+            )
         } catch RewindError.networkFailure {
-            return try enqueueLocalCreatedClip(clientClipId: clientClipId, rawContent: rawContent, now: now)
+            return try enqueueLocalCreatedClip(
+                clientClipId: clientClipId,
+                rawContent: rawContent,
+                conversationContext: effectiveContext,
+                contextComment: contextComment,
+                now: now
+            )
         }
     }
 
@@ -1263,12 +1299,14 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     private func enqueueLocalCreatedClip(
         clientClipId: String,
         rawContent: String,
+        conversationContext: CaptureContext?,
+        contextComment: String?,
         now: Date
     ) throws -> SnippetRecord {
         let entry = OutboxEntry(
             clientClipId: clientClipId,
             memoContent: rawContent,
-            commentContent: nil,
+            commentContent: contextComment,
             createdAt: now
         )
         try outbox.enqueue(entry)
@@ -1286,6 +1324,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             rawContent: rawContent,
             createdAt: now,
             dataOrigin: .offlinePending,
+            conversationContext: conversationContext,
             notes: localNotesStore.loadNotes(for: clientClipId)
         ) else {
             throw RewindError.ioError("Failed to parse created local snippet")
@@ -1561,6 +1600,29 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         case .unbounded:
             return sorted
         }
+    }
+
+    private static func mergeMessageAnchor(
+        explicit explicitAnchor: MessageAnchor?,
+        context contextAnchor: MessageAnchor?
+    ) -> MessageAnchor? {
+        guard let ctxAnchor = contextAnchor else {
+            return explicitAnchor
+        }
+        guard let explicitAnchor else {
+            return ctxAnchor
+        }
+        if let explicitStep = explicitAnchor.stepIndex,
+           let ctxStep = ctxAnchor.stepIndex,
+           explicitStep != ctxStep {
+            return ctxAnchor
+        }
+        let merged = MessageAnchor(
+            stepIndex: explicitAnchor.stepIndex ?? ctxAnchor.stepIndex,
+            turnIndex: explicitAnchor.turnIndex ?? ctxAnchor.turnIndex,
+            role: explicitAnchor.role ?? ctxAnchor.role
+        )
+        return merged.isEmpty ? nil : merged
     }
 
     private static func describeFallbackReason(_ error: any Error) -> String {

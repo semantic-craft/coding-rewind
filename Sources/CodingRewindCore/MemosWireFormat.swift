@@ -565,7 +565,8 @@ public enum MemosWireFormat {
         keywords: [String] = [],
         tags: [String] = [],
         color: SnippetColor? = nil,
-        messageAnchor: MessageAnchor? = nil
+        messageAnchor: MessageAnchor? = nil,
+        hasContext: Bool = false
     ) throws -> String {
         let cleanedBody = verbatimText.replacingOccurrences(of: "\0", with: "")
         guard !cleanedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -586,7 +587,12 @@ public enum MemosWireFormat {
             || !cleanKeywords.isEmpty
 
         let statusTag = hasMetadataHeaders ? "#rewind/ready" : "#rewind/pending"
-        let tagTokens = [statusTag, "#source/\(safePlatform)"] + customTags.map { "#\($0)" }
+        var tagTokens = [statusTag]
+        if !hasMetadataHeaders && hasContext {
+            tagTokens.append("#rewind/has-ctx")
+        }
+        tagTokens.append("#source/\(safePlatform)")
+        tagTokens.append(contentsOf: customTags.map { "#\($0)" })
         let tagLine = tagTokens.joined(separator: " ")
 
         var headerLines: [String] = []

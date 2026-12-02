@@ -304,17 +304,12 @@ export async function startAntigravityPane({
       })
     : null;
 
-  const actionQueue = startActionQueue({
-    dataDir: resolvedDataDir,
-    cdpHost,
-    pollIntervalMs: actionPollIntervalMs,
-  });
-
   webUi = await startWebUi({
     port: webPort,
     token: webToken,
     allowUnauthenticated,
     version,
+    dataDir: resolvedDataDir,
     cliBridge,
     host: cdpHost,
     paneSettings,
@@ -322,17 +317,49 @@ export async function startAntigravityPane({
     env,
   });
 
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    await actionQueue.stop();
-    if (cdpHost) {
-      await cdpHost.stop();
-    }
+  let actionQueue;
+  try {
+    actionQueue = startActionQueue({
+      dataDir: resolvedDataDir,
+      cdpHost,
+      fallbackDispatcher: (req) =>
+        webUi && typeof webUi.dispatchPaneAction === 'function'
+          ? webUi.dispatchPaneAction(req)
+          : Promise.resolve({ ok: false, unavailable: true, error: 'Web UI unavailable' }),
+      pollIntervalMs: actionPollIntervalMs,
+    });
+  } catch (err) {
     if (webUi && typeof webUi.close === 'function') {
-      await webUi.close();
+      try {
+        await webUi.close();
+      } catch {
+      }
     }
+    if (cdpHost) {
+      try {
+        await cdpHost.stop();
+      } catch {
+      }
+    }
+    throw err;
+  }
+
+  let shutdownPromise = null;
+  const shutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      if (webUi && typeof webUi.cancelPendingActions === 'function') {
+        webUi.cancelPendingActions('Pane shutting down');
+      }
+      await actionQueue.stop();
+      if (cdpHost) {
+        await cdpHost.stop();
+      }
+      if (webUi && typeof webUi.close === 'function') {
+        await webUi.close();
+      }
+    })();
+    return shutdownPromise;
   };
 
   return {

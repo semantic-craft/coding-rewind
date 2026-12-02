@@ -3,8 +3,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isSafeRequestId, readPrivateActionFile } from './action-queue.mjs';
 import {
   buildPromptForSnippet,
   buildQuoteForSnippet,
@@ -26,6 +27,8 @@ import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_SSE_CLIENTS = 16;
+const DEFAULT_PANE_ACTION_TIMEOUT_MS = 1500;
+const HANDOFF_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PANE_ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'pane-assets');
 const PANE_CSS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane.css'), 'utf8');
 const PANE_HELPERS_JS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane-helpers.js'), 'utf8');
@@ -62,11 +65,16 @@ function isAuthorized(req, url, token, allowUnauthenticated) {
 
 function isSameOriginWriteAllowed(req, actualPort) {
   const secFetchSite = req.headers['sec-fetch-site'];
-  if (typeof secFetchSite === 'string' && secFetchSite.trim().toLowerCase() === 'cross-site') {
+  const normFetchSite = typeof secFetchSite === 'string' ? secFetchSite.trim().toLowerCase() : '';
+  if (normFetchSite === 'cross-site') {
     return false;
   }
   const origin = req.headers.origin;
-  if (typeof origin === 'string' && origin.trim()) {
+  const hasOrigin = typeof origin === 'string' && origin.trim().length > 0;
+  if (normFetchSite === 'same-site' && !hasOrigin) {
+    return false;
+  }
+  if (hasOrigin) {
     const normalized = origin.trim().toLowerCase();
     const allowed = new Set([
       `http://127.0.0.1:${actualPort}`,
@@ -112,6 +120,80 @@ function assertObjectBody(body) {
 function isTruthyParam(value) {
   const norm = String(value || '').trim().toLowerCase();
   return norm === '1' || norm === 'true' || norm === 'yes';
+}
+
+function getCurrentUid() {
+  return typeof process.getuid === 'function' ? process.getuid() : 0;
+}
+
+function checkPrivateDirIfPresent(dirPath) {
+  let st;
+  try {
+    st = fs.lstatSync(dirPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'unsafe', error: error?.message || 'Directory check failed' };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return { status: 'unsafe', error: `Unsafe directory: ${dirPath}` };
+  }
+  if (st.uid !== getCurrentUid()) {
+    return { status: 'unsafe', error: `Directory owner mismatch: ${dirPath}` };
+  }
+  if ((st.mode & 0o077) !== 0) {
+    return { status: 'unsafe', error: `Directory permissions too open: ${dirPath}` };
+  }
+  return { status: 'ok' };
+}
+
+function readHandoffReceiptFile(baseDataDir, rawRequestId) {
+  const resolvedRoot = resolve(baseDataDir);
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(resolvedRoot);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ok: true, pending: true };
+    throw makeHttpError(500, error?.message || 'Failed to inspect data directory');
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory() || rootStat.uid !== getCurrentUid()) {
+    throw makeHttpError(500, 'Unsafe data directory');
+  }
+  const rootReal = fs.realpathSync(resolvedRoot);
+  const handoffDir = join(rootReal, 'handoff');
+  const handoffCheck = checkPrivateDirIfPresent(handoffDir);
+  if (handoffCheck.status === 'missing') return { ok: true, pending: true };
+  if (handoffCheck.status !== 'ok') throw makeHttpError(500, handoffCheck.error);
+
+  const receiptsDir = join(handoffDir, 'receipts');
+  const receiptsCheck = checkPrivateDirIfPresent(receiptsDir);
+  if (receiptsCheck.status === 'missing') return { ok: true, pending: true };
+  if (receiptsCheck.status !== 'ok') throw makeHttpError(500, receiptsCheck.error);
+
+  const upper = rawRequestId.toUpperCase();
+  const candidates = [upper];
+  if (rawRequestId !== upper) candidates.push(rawRequestId);
+  const lower = rawRequestId.toLowerCase();
+  if (!candidates.includes(lower)) candidates.push(lower);
+
+  for (const stem of candidates) {
+    const filePath = join(receiptsDir, `${stem}.json`);
+    const readRes = readPrivateActionFile(filePath);
+    if (readRes.status === 'missing') continue;
+    if (readRes.status !== 'ok') {
+      throw makeHttpError(502, readRes.error || 'Invalid handoff receipt');
+    }
+    if (!readRes.value || typeof readRes.value !== 'object' || Array.isArray(readRes.value)) {
+      throw makeHttpError(502, 'Invalid handoff receipt payload');
+    }
+    if (
+      typeof readRes.value.requestId !== 'string' ||
+      readRes.value.requestId.trim().toUpperCase() !== upper
+    ) {
+      throw makeHttpError(502, 'Handoff receipt requestId mismatch');
+    }
+    return { ok: true, receipt: readRes.value };
+  }
+  return { ok: true, pending: true };
 }
 
 function isSnippetNotFoundError(err) {
@@ -260,13 +342,15 @@ function escapeHtmlAttr(str) {
 
 export function snippetMatchesConversation(snippet, conversationId) {
   if (!snippet || !conversationId) return false;
+  const convLower = String(conversationId).trim().toLowerCase();
+  if (!convLower) return false;
   const fromUrl = parseAntigravitySessionId(snippet.sourceURL);
-  if (fromUrl && fromUrl === conversationId) return true;
+  if (fromUrl && fromUrl.toLowerCase() === convLower) return true;
   const fromContext =
     typeof snippet.conversationContext?.sessionID === 'string'
       ? snippet.conversationContext.sessionID.trim()
       : '';
-  return Boolean(fromContext && fromContext === conversationId);
+  return Boolean(fromContext && fromContext.toLowerCase() === convLower);
 }
 
 export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}) {
@@ -345,6 +429,7 @@ ${PANE_CSS}
         </div>
         <button type="button" class="btn" id="windowBtn"></button>
       </div>
+      <button type="button" class="workspace-pill hidden" id="workspacePlaceBtn" aria-pressed="false"></button>
       <div class="search-row">
         <input type="search" class="search-input" id="searchInput" />
         <button type="button" class="btn" id="refreshBtn"></button>
@@ -382,6 +467,7 @@ export async function startWebUi({
   token,
   allowUnauthenticated = false,
   version = '0.8.0',
+  dataDir = null,
   cliBridge = null,
   host = null,
   paneSettings = null,
@@ -398,14 +484,39 @@ export async function startWebUi({
       ? String(token)
       : String(env.SIDECAR_TOKEN || env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '');
   const effectiveToken = rawToken.trim();
+  const effectiveDataDir =
+    typeof dataDir === 'string' && dataDir.trim()
+      ? dataDir.trim()
+      : (cliBridge && typeof cliBridge.dataDir === 'string' ? cliBridge.dataDir : '');
   const effectiveManualCommand = manualCommand || manualLaunchCommand();
   const preloadPath = findPreloadJs(env);
   let actualPort = effectivePort;
+  let nextSseClientId = 0;
+  let acceptingActions = true;
   const sseClients = new Set();
+  const pendingPaneActions = new Map();
 
-  const broadcast = (eventName, payload = {}) => {
+  const pruneDeadSseClients = () => {
+    for (const client of Array.from(sseClients)) {
+      if (!client || !client.res || client.res.writableEnded || client.res.destroyed) {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const getCapableSseClients = (capability) => {
+    pruneDeadSseClients();
+    return Array.from(sseClients)
+      .reverse()
+      .filter((client) => Boolean(client.capabilities && client.capabilities[capability] === true));
+  };
+
+  const sendEventToClient = (client, eventName, payload = {}) => {
     const name = String(eventName || '').replace(/[\r\n]/g, '').trim();
-    if (!name || sseClients.size === 0) return;
+    if (!name || !client || !client.res || client.res.writableEnded || client.res.destroyed) {
+      sseClients.delete(client);
+      return false;
+    }
     let serialized = '{}';
     try {
       serialized = JSON.stringify(payload ?? {});
@@ -413,21 +524,256 @@ export async function startWebUi({
       serialized = '{}';
     }
     const frame = `event: ${name}\ndata: ${serialized}\n\n`;
+    try {
+      client.res.write(frame);
+      return true;
+    } catch {
+      sseClients.delete(client);
+      try {
+        client.res.destroy();
+      } catch {
+      }
+      return false;
+    }
+  };
+
+  const handleSseClientDisconnect = (clientId) => {
+    for (const entry of Array.from(pendingPaneActions.values())) {
+      entry.onClientDisconnect(clientId);
+    }
+  };
+
+  const broadcast = (eventName, payload = {}, predicate = null) => {
+    const name = String(eventName || '').replace(/[\r\n]/g, '').trim();
+    if (!name || sseClients.size === 0) return 0;
+    let serialized = '{}';
+    try {
+      serialized = JSON.stringify(payload ?? {});
+    } catch {
+      serialized = '{}';
+    }
+    const frame = `event: ${name}\ndata: ${serialized}\n\n`;
+    let delivered = 0;
     for (const client of Array.from(sseClients)) {
-      if (client.writableEnded || client.destroyed) {
+      if (!client || !client.res || client.res.writableEnded || client.res.destroyed) {
         sseClients.delete(client);
         continue;
       }
+      if (typeof predicate === 'function' && !predicate(client)) {
+        continue;
+      }
       try {
-        client.write(frame);
+        client.res.write(frame);
+        delivered += 1;
       } catch {
         sseClients.delete(client);
         try {
-          client.destroy();
+          client.res.destroy();
         } catch {
         }
       }
     }
+    return delivered;
+  };
+
+  const cancelPendingActions = (reason = 'Web UI server closed', { stopAccepting = true } = {}) => {
+    if (stopAccepting) {
+      acceptingActions = false;
+    }
+    for (const entry of Array.from(pendingPaneActions.values())) {
+      entry.finish({
+        ok: false,
+        unavailable: true,
+        error: reason,
+      });
+    }
+  };
+
+  const dispatchPaneAction = (actionReq, { timeoutMs = DEFAULT_PANE_ACTION_TIMEOUT_MS } = {}) => {
+    if (!acceptingActions) {
+      return Promise.resolve({
+        ok: false,
+        unavailable: true,
+        error: 'Pane shutting down',
+      });
+    }
+    if (!actionReq || typeof actionReq !== 'object' || Array.isArray(actionReq)) {
+      return Promise.resolve({ ok: false, error: 'Invalid pane action request' });
+    }
+    const requestId = typeof actionReq.requestId === 'string' ? actionReq.requestId.trim() : '';
+    if (!requestId || !isSafeRequestId(requestId)) {
+      return Promise.resolve({ ok: false, error: 'Invalid pane action requestId' });
+    }
+    const action = typeof actionReq.action === 'string' ? actionReq.action.trim() : '';
+    let requiredCap = '';
+    let payload = null;
+    if (action === 'jumpToSnippet') {
+      const sessionId = typeof actionReq.sessionId === 'string' ? actionReq.sessionId.trim() : '';
+      if (!sessionId) {
+        return Promise.resolve({
+          ok: false,
+          unavailable: true,
+          error: 'Missing sessionId for sidecar jumpToSnippet',
+        });
+      }
+      requiredCap = 'toggleConversation';
+      payload = {
+        requestId,
+        action,
+        sessionId,
+        ...(typeof actionReq.fingerprint === 'string' && actionReq.fingerprint.trim()
+          ? { fingerprint: actionReq.fingerprint.trim() }
+          : {}),
+      };
+    } else if (action === 'insertQuote') {
+      const text = typeof actionReq.text === 'string' ? actionReq.text : '';
+      if (!text.trim()) {
+        return Promise.resolve({
+          ok: false,
+          unavailable: true,
+          error: 'Missing text for sidecar insertQuote',
+        });
+      }
+      requiredCap = 'addArtifactComment';
+      payload = {
+        requestId,
+        action,
+        text,
+      };
+    } else {
+      return Promise.resolve({ ok: false, error: `Unsupported pane action: ${action}` });
+    }
+
+    if (getCapableSseClients(requiredCap).length === 0) {
+      return Promise.resolve({
+        ok: false,
+        unavailable: true,
+        error: 'No connected Antigravity window or sidecar UI',
+      });
+    }
+
+    const existing = pendingPaneActions.get(requestId);
+    if (existing) {
+      existing.finish({
+        ok: false,
+        unavailable: true,
+        error: 'Superseded by newer pane action request',
+      });
+    }
+
+    const effectiveTimeoutMs =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : DEFAULT_PANE_ACTION_TIMEOUT_MS;
+
+    return new Promise((resolvePromise) => {
+      let settled = false;
+      const triedClientIds = new Set();
+      let activeClientId = null;
+      let activeDispatchId = null;
+      let lastFailure = null;
+      let entry = null;
+
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (pendingPaneActions.get(requestId) === entry) {
+          pendingPaneActions.delete(requestId);
+        }
+        resolvePromise(outcome);
+      };
+
+      const tryNextClient = () => {
+        if (settled) return;
+        if (!acceptingActions) {
+          finish({
+            ok: false,
+            unavailable: true,
+            error: 'Pane shutting down',
+          });
+          return;
+        }
+        const candidates = getCapableSseClients(requiredCap).filter(
+          (client) => !triedClientIds.has(client.id)
+        );
+        for (const candidate of candidates) {
+          triedClientIds.add(candidate.id);
+          const dispatchId = crypto.randomUUID();
+          const delivered = sendEventToClient(candidate, 'pane.action', {
+            ...payload,
+            dispatchId,
+          });
+          if (delivered) {
+            activeClientId = candidate.id;
+            activeDispatchId = dispatchId;
+            return;
+          }
+        }
+        activeClientId = null;
+        activeDispatchId = null;
+        if (lastFailure) {
+          finish({
+            ok: false,
+            ...(lastFailure.unavailable ? { unavailable: true } : {}),
+            error: lastFailure.error,
+          });
+        } else {
+          finish({
+            ok: false,
+            unavailable: true,
+            error: 'No connected Antigravity window or sidecar UI',
+          });
+        }
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          unavailable: true,
+          error: 'Timed out waiting for sidecar UI action',
+        });
+      }, effectiveTimeoutMs);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      entry = {
+        finish,
+        requiredCap,
+        handleResult: ({ dispatchId, ok, strategy, error, unavailable }) => {
+          if (settled) return false;
+          if (dispatchId && dispatchId !== activeDispatchId) {
+            return false;
+          }
+          if (ok) {
+            finish({
+              ok: true,
+              ...(strategy ? { strategy } : {}),
+            });
+            return true;
+          }
+          lastFailure = {
+            error: error || 'Sidecar UI action failed',
+            unavailable: unavailable === true,
+          };
+          activeClientId = null;
+          activeDispatchId = null;
+          tryNextClient();
+          return true;
+        },
+        onClientDisconnect: (clientId) => {
+          if (settled) return;
+          if (activeClientId === clientId) {
+            activeClientId = null;
+            activeDispatchId = null;
+            tryNextClient();
+          }
+        },
+      };
+      pendingPaneActions.set(requestId, entry);
+      tryNextClient();
+    });
   };
 
   let memorySettings = normalizePaneSettings(null, DEFAULT_PANE_SETTINGS);
@@ -603,6 +949,7 @@ export async function startWebUi({
         }
 
         if (method === 'GET' && pathname === '/api/events') {
+          pruneDeadSseClients();
           if (sseClients.size >= MAX_SSE_CLIENTS) {
             sendJson(res, 503, { ok: false, error: 'Too many SSE clients' });
             return;
@@ -616,9 +963,19 @@ export async function startWebUi({
           if (typeof res.flushHeaders === 'function') {
             res.flushHeaders();
           }
-          sseClients.add(res);
+          const client = {
+            id: `sse-${++nextSseClientId}`,
+            res,
+            capabilities: {
+              toggleConversation: isTruthyParam(url.searchParams.get('toggleConversation')),
+              addArtifactComment: isTruthyParam(url.searchParams.get('addArtifactComment')),
+            },
+          };
+          sseClients.add(client);
           const removeClient = () => {
-            sseClients.delete(res);
+            if (sseClients.delete(client)) {
+              handleSseClientDisconnect(client.id);
+            }
           };
           req.on('close', removeClient);
           res.on('close', removeClient);
@@ -1028,6 +1385,58 @@ export async function startWebUi({
           return;
         }
 
+        if (method === 'POST' && pathname === '/api/action-result') {
+          const body = assertObjectBody(await readJsonBody(req));
+          const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : '';
+          if (!requestId || !isSafeRequestId(requestId)) {
+            sendJson(res, 400, { ok: false, error: 'Invalid requestId' });
+            return;
+          }
+          const entry = pendingPaneActions.get(requestId);
+          if (!entry) {
+            sendJson(res, 200, { ok: true, matched: false });
+            return;
+          }
+          const dispatchId =
+            typeof body.dispatchId === 'string' && body.dispatchId.trim()
+              ? body.dispatchId.trim()
+              : '';
+          const ok = body.ok === true;
+          const strategy =
+            typeof body.strategy === 'string' && body.strategy.trim()
+              ? body.strategy.trim()
+              : undefined;
+          const error =
+            typeof body.error === 'string' && body.error.trim()
+              ? body.error.trim()
+              : (ok ? undefined : 'Sidecar UI action failed');
+          const matched = entry.handleResult({
+            dispatchId,
+            ok,
+            strategy,
+            error,
+            unavailable: body.unavailable === true,
+          });
+          sendJson(res, 200, { ok: true, matched });
+          return;
+        }
+
+        const handoffMatch = /^\/api\/handoff\/([^/]+)$/.exec(pathname);
+        if (method === 'GET' && handoffMatch) {
+          const requestId = safeDecodeParam(handoffMatch[1]).trim();
+          if (!HANDOFF_UUID_RE.test(requestId)) {
+            sendJson(res, 400, { ok: false, error: 'Invalid handoff requestId UUID' });
+            return;
+          }
+          if (!effectiveDataDir) {
+            sendJson(res, 503, { ok: false, error: 'Handoff data directory unavailable' });
+            return;
+          }
+          const result = readHandoffReceiptFile(effectiveDataDir, requestId);
+          sendJson(res, 200, result);
+          return;
+        }
+
         sendJson(res, 404, { ok: false, error: 'Not Found' });
         return;
       }
@@ -1052,14 +1461,16 @@ export async function startWebUi({
   const baseUrl = `http://127.0.0.1:${actualPort}`;
 
   const close = () => {
+    cancelPendingActions('Web UI server closed');
     for (const client of Array.from(sseClients)) {
       sseClients.delete(client);
+      if (!client || !client.res) continue;
       try {
-        client.end();
+        client.res.end();
       } catch {
       }
       try {
-        client.destroy();
+        client.res.destroy();
       } catch {
       }
     }
@@ -1072,6 +1483,8 @@ export async function startWebUi({
   close.url = baseUrl;
   close.server = server;
   close.broadcast = broadcast;
+  close.dispatchPaneAction = dispatchPaneAction;
+  close.cancelPendingActions = cancelPendingActions;
   close.close = close;
 
   return close;

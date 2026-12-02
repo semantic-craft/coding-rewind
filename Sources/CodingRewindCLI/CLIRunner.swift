@@ -142,6 +142,22 @@ public enum CLIRunner {
                 return 1
             }
             input.text = resolvedText
+            if input.sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
+               input.conversationContext == nil,
+               let sourceURL = input.sourceURL,
+               let convID = AntigravityConversationID(sourceURL: sourceURL),
+               let homeDirectory = resolveAntigravityHomeDirectory(environment: environment) {
+                let preferredRole: ConversationContextSlicer.Role? = input.messageAnchor?.role.map {
+                    $0 == .user ? .user : .assistant
+                }
+                input.conversationContext = await AntigravityCaptureContext(homeDirectory: homeDirectory).resolve(
+                    conversationID: convID,
+                    selectedText: resolvedText,
+                    sessionTitle: input.sourceTitle ?? "Antigravity",
+                    preferredStepIndex: input.messageAnchor?.stepIndex,
+                    preferredRole: preferredRole
+                )
+            }
             do {
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
@@ -445,6 +461,21 @@ public enum CLIRunner {
             environment: resolvedEnv
         )
         return (paths, resolvedEnv, bundledCredentialsURL)
+    }
+
+    package static func resolveAntigravityHomeDirectory(
+        environment: [String: String],
+        fallbackHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL? {
+        if let rawHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawHome.isEmpty,
+           rawHome.hasPrefix("/") {
+            return URL(fileURLWithPath: rawHome, isDirectory: true)
+        }
+        if environment[StoragePaths.qaEnvironmentKey] == "1" {
+            return nil
+        }
+        return fallbackHomeDirectory
     }
 
     package static func resolveBundledCredentialsURL(

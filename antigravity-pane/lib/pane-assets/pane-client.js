@@ -23,6 +23,16 @@
   var compareByCreatedAtDesc = H.compareByCreatedAtDesc;
   var formatTime = H.formatTime;
   var buildFilterQueryStringFrom = H.buildFilterQueryString;
+  var detectSidecarCapabilities = H.detectSidecarCapabilities;
+  var extractSessionIdFromSnippet = H.extractSessionIdFromSnippet;
+  var matchWorkspaceToPlace = H.matchWorkspaceToPlace;
+  var buildArtifactCommentPayload = H.buildArtifactCommentPayload;
+  var invokeSidecarToggleConversation = H.invokeSidecarToggleConversation;
+  var invokeSidecarAddArtifactComment = H.invokeSidecarAddArtifactComment;
+  var buildEventStreamUrl = H.buildEventStreamUrl;
+  var createBoundedIdSet = H.createBoundedIdSet;
+  var executePaneAction = H.executePaneAction;
+  var createHandoffReceiptPoller = H.createHandoffReceiptPoller;
 
   var initialLang = loadSavedLang(document.documentElement.lang === 'en' ? 'en' : 'zh-CN');
   document.documentElement.lang = initialLang;
@@ -56,7 +66,9 @@
     editingId: null,
     editDraft: null,
     deletingId: null,
-    scopeInitialized: false
+    scopeInitialized: false,
+    workspaceUris: [],
+    matchedWorkspacePlace: null
   };
 
   var elReadOnlyBadge = document.getElementById('readOnlyBadge');
@@ -83,6 +95,7 @@
   var elTabCurrent = document.getElementById('tabCurrent');
   var elTabAll = document.getElementById('tabAll');
   var elWindowBtn = document.getElementById('windowBtn');
+  var elWorkspacePlaceBtn = document.getElementById('workspacePlaceBtn');
   var elSearchInput = document.getElementById('searchInput');
   var elRefreshBtn = document.getElementById('refreshBtn');
   var elPlaceFilter = document.getElementById('placeFilter');
@@ -99,9 +112,61 @@
   var SEARCH_DEBOUNCE_MS = 180;
   var snippetRequestSeq = 0;
   var metaRequestSeq = 0;
+  var foregroundSnippetRequests = 0;
+  var newChatSeq = 0;
   var searchDebounceTimer = null;
   var sseRefreshTimer = null;
+  var pollIntervalId = null;
   var eventSource = null;
+  var workspaceUnsubscribe = null;
+  var workspaceSyncSeq = 0;
+  var handledActionIds = createBoundedIdSet(64);
+  var handoffPoller = createHandoffReceiptPoller({
+    intervalMs: 250,
+    maxAttempts: 128,
+    setTimer: setTimeout,
+    clearTimer: clearTimeout,
+    fetchReceipt: function (requestId) {
+      return apiFetch('/api/handoff/' + encodeURIComponent(requestId));
+    },
+    onSucceeded: function (convId) {
+      invokeSidecarToggleConversation(window, convId).then(function (ok) {
+        if (ok) showToast(dict().newChatSwitchedOk);
+      });
+    },
+    onTerminalFailure: function () {
+      showToast(dict().newChatFailed);
+    }
+  });
+
+  function getSidecarCaps() {
+    return detectSidecarCapabilities(window);
+  }
+
+  function renderWorkspacePlaceButton() {
+    if (!elWorkspacePlaceBtn) return;
+    var m = state.matchedWorkspacePlace;
+    if (!m || !m.tag) {
+      elWorkspacePlaceBtn.classList.add('hidden');
+      elWorkspacePlaceBtn.classList.remove('active');
+      elWorkspacePlaceBtn.setAttribute('aria-pressed', 'false');
+      elWorkspacePlaceBtn.removeAttribute('data-place-tag');
+      return;
+    }
+    var d = dict();
+    var labelName = (m.place && m.place.title) || m.workspaceName || ('#' + m.tag);
+    var active = state.placeFilter === m.tag;
+    elWorkspacePlaceBtn.textContent = d.workspaceFilterLabel.replace('{name}', labelName);
+    elWorkspacePlaceBtn.classList.remove('hidden');
+    elWorkspacePlaceBtn.classList.toggle('active', active);
+    elWorkspacePlaceBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    elWorkspacePlaceBtn.setAttribute('data-place-tag', m.tag);
+  }
+
+  function recomputeWorkspaceMatch() {
+    state.matchedWorkspacePlace = matchWorkspaceToPlace(state.workspaceUris, state.places);
+    renderWorkspacePlaceButton();
+  }
 
   function dict() {
     return I18N[state.lang] || I18N['zh-CN'];
@@ -433,12 +498,20 @@
     }
   }
 
+  function syncSetupCardCopy(d, useSidecarCopy) {
+    elSetupToggle.textContent = state.setupOpen
+      ? (useSidecarCopy ? d.sidecarSetupToggleOpen : d.setupToggleOpen)
+      : (useSidecarCopy ? d.sidecarSetupToggleClosed : d.setupToggleClosed);
+    elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
+    elSetupDesc.textContent = useSidecarCopy ? d.sidecarSetupDesc : d.setupDesc;
+  }
+
   function renderLabels() {
     var d = dict();
+    var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
+    var sidecarCaps = getSidecarCaps();
     elLangBtn.textContent = d.langSwitch;
-    elSetupToggle.textContent = state.setupOpen ? d.setupToggleOpen : d.setupToggleClosed;
-    elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
-    elSetupDesc.textContent = d.setupDesc;
+    syncSetupCardCopy(d, !cdpConnected && sidecarCaps.hasOfficialUi);
     elCopyCmdBtn.textContent = d.copyCmd;
     var currentCount = Number(state.counts && state.counts.current) || 0;
     var allCount = Number(state.counts && state.counts.all) || 0;
@@ -455,6 +528,7 @@
       elImportJsonBtn.textContent = d.importJson;
       elImportJsonBtn.disabled = isReadOnlyMode();
     }
+    renderWorkspacePlaceButton();
     renderFilterOptions();
     renderColorFilterBar();
     renderSettingsPanel();
@@ -463,6 +537,8 @@
   function renderHealth() {
     var d = dict();
     var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
+    var sidecarCaps = getSidecarCaps();
+    var useSidecarUi = !cdpConnected && sidecarCaps.hasOfficialUi;
     var ro = isReadOnlyMode();
     if (elReadOnlyBadge) {
       elReadOnlyBadge.textContent = d.readOnly;
@@ -471,16 +547,15 @@
     if (elImportJsonBtn) {
       elImportJsonBtn.disabled = ro;
     }
-    elStatusBadge.className = 'status-badge ' + (cdpConnected ? 'connected' : '');
-    elSetupToggle.textContent = state.setupOpen ? d.setupToggleOpen : d.setupToggleClosed;
-    elSetupToggle.setAttribute('aria-expanded', state.setupOpen ? 'true' : 'false');
+    elStatusBadge.className = 'status-badge' + (cdpConnected ? ' connected' : (useSidecarUi ? ' sidecar' : ''));
+    syncSetupCardCopy(d, useSidecarUi);
     if (cdpConnected) {
       var title = state.health.activeConversationTitle || '';
       elStatusText.textContent = title ? d.connected + ' · ' + title : d.connected;
       elSetupCard.classList.add('hidden');
       elSetupCard.classList.remove('open');
     } else {
-      elStatusText.textContent = d.browseOnly;
+      elStatusText.textContent = useSidecarUi ? d.sidecarUi : d.browseOnly;
       elManualCmd.textContent =
         (state.health && state.health.manualCommand) ||
         'open -a Antigravity --args --remote-debugging-port=0';
@@ -543,6 +618,7 @@
     }
 
     var cdpConnected = Boolean(state.health && state.health.cdp && state.health.cdp.connected);
+    var sidecarCaps = getSidecarCaps();
     var activePlaces = state.places.filter(function (p) {
       return p && !p.archived && Boolean(placeTagOfRecord(p));
     });
@@ -636,17 +712,23 @@
       var actions = document.createElement('div');
       actions.className = 'card-actions';
 
-      var hasSession = Boolean(
-        (s.sourceURL && s.sourceURL.indexOf('conversation://') === 0) ||
-        (s.conversationContext && s.conversationContext.sessionID)
-      );
-      if (hasSession && cdpConnected) {
+      var sessionId = extractSessionIdFromSnippet(s);
+      if (sessionId && (cdpConnected || sidecarCaps.hasToggleConversation)) {
         var jumpBtn = document.createElement('button');
         jumpBtn.type = 'button';
         jumpBtn.className = 'btn btn-primary';
         jumpBtn.setAttribute('data-action', 'jump');
         jumpBtn.textContent = d.jump;
         jumpBtn.addEventListener('click', function () {
+          var fallbackToggle = function () {
+            return invokeSidecarToggleConversation(window, sessionId).then(function (ok) {
+              showToast(ok ? d.jumpedConversationOk : d.jumpFailed);
+            });
+          };
+          if (!cdpConnected) {
+            fallbackToggle();
+            return;
+          }
           var jumpPayload = { id: s.id };
           if (anchor.stepIndex !== undefined) jumpPayload.stepIndex = anchor.stepIndex;
           if (anchor.turnIndex !== undefined) jumpPayload.turnIndex = anchor.turnIndex;
@@ -655,10 +737,14 @@
             method: 'POST',
             body: JSON.stringify(jumpPayload)
           }).then(function (res) {
-            if (res.pending) showToast(d.jumpedPending);
-            else if (res.ok) showToast(d.jumpedOk);
+            if (res && res.pending) showToast(d.jumpedPending);
+            else if (res && res.ok) showToast(d.jumpedOk);
+            else if ((!res || res.unavailable === true) && getSidecarCaps().hasToggleConversation) fallbackToggle();
             else showToast(d.jumpFailed);
-          }).catch(function () { showToast(d.jumpFailed); });
+          }).catch(function () {
+            if (getSidecarCaps().hasToggleConversation) fallbackToggle();
+            else showToast(d.jumpFailed);
+          });
         });
         actions.appendChild(jumpBtn);
       }
@@ -669,21 +755,38 @@
       quoteBtn.setAttribute('data-action', 'quote');
       quoteBtn.textContent = d.quote;
       quoteBtn.addEventListener('click', function () {
+        var fallbackQuote = function (fallbackText) {
+          if (getSidecarCaps().hasAddArtifactComment) {
+            invokeSidecarAddArtifactComment(window, buildArtifactCommentPayload(s, fallbackText)).then(function (ok) {
+              if (ok) {
+                showToast(d.quotedCommentOk);
+              } else {
+                copyTextSafe(fallbackText).then(function (copied) {
+                  showToast(copied ? d.quotedCopied : d.copyFailed);
+                });
+              }
+            });
+            return;
+          }
+          copyTextSafe(fallbackText).then(function (ok) {
+            showToast(ok ? d.quotedCopied : d.copyFailed);
+          });
+        };
+        if (!cdpConnected && getSidecarCaps().hasAddArtifactComment) {
+          fallbackQuote(s.verbatimText || '');
+          return;
+        }
         apiFetch('/api/insert-quote', {
           method: 'POST',
           body: JSON.stringify({ id: s.id })
         }).then(function (res) {
-          if (res.ok && res.inserted) {
+          if (res && res.ok && res.inserted) {
             showToast(d.quotedOk);
           } else {
-            copyTextSafe(res.text || s.verbatimText || '').then(function (ok) {
-              showToast(ok ? d.quotedCopied : d.copyFailed);
-            });
+            fallbackQuote((res && res.text) || s.verbatimText || '');
           }
         }).catch(function () {
-          copyTextSafe(s.verbatimText || '').then(function (ok) {
-            showToast(ok ? d.quotedCopied : d.copyFailed);
-          });
+          fallbackQuote(s.verbatimText || '');
         });
       });
       actions.appendChild(quoteBtn);
@@ -694,12 +797,19 @@
       newChatBtn.setAttribute('data-action', 'new-chat');
       newChatBtn.textContent = d.newChat;
       newChatBtn.addEventListener('click', function () {
+        var seq = ++newChatSeq;
+        handoffPoller.stop();
         apiFetch('/api/new-conversation', {
           method: 'POST',
           body: JSON.stringify({ id: s.id, language: state.lang })
-        }).then(function () {
+        }).then(function (res) {
+          if (seq !== newChatSeq) return;
           showToast(d.newChatOk);
+          if (res && typeof res.requestId === 'string' && res.requestId && getSidecarCaps().hasToggleConversation) {
+            handoffPoller.start(res.requestId);
+          }
         }).catch(function () {
+          if (seq !== newChatSeq) return;
           showToast(d.newChatFailed);
         });
       });
@@ -1381,13 +1491,24 @@
 
   function loadSnippetsOnly(opts) {
     var isBackground = Boolean(opts && opts.background);
+    if (isBackground && (foregroundSnippetRequests > 0 || searchDebounceTimer !== null)) {
+      return Promise.resolve();
+    }
     var seq = ++snippetRequestSeq;
+    if (!isBackground) foregroundSnippetRequests += 1;
+    var finishForeground = function () {
+      if (!isBackground && foregroundSnippetRequests > 0) {
+        foregroundSnippetRequests -= 1;
+      }
+    };
     return apiFetch('/api/snippets' + buildFilterQueryString())
       .then(function (data) {
+        finishForeground();
         if (seq !== snippetRequestSeq) return;
         commitSnippetsResponse(data, isBackground);
       })
       .catch(function (err) {
+        finishForeground();
         if (seq !== snippetRequestSeq) return;
         if (!isBackground) {
           showToast(err && err.message ? err.message : 'Error');
@@ -1397,18 +1518,31 @@
 
   function loadAll(opts) {
     var isBackground = Boolean(opts && opts.background);
+    if (isBackground && (foregroundSnippetRequests > 0 || searchDebounceTimer !== null)) {
+      return Promise.resolve();
+    }
     var seq = ++snippetRequestSeq;
     var mSeq = ++metaRequestSeq;
-    var scopeChanged = false;
+    if (!isBackground) foregroundSnippetRequests += 1;
+    var foregroundFinished = false;
+    var finishForeground = function () {
+      if (!isBackground && !foregroundFinished) {
+        foregroundFinished = true;
+        if (foregroundSnippetRequests > 0) foregroundSnippetRequests -= 1;
+      }
+    };
     return apiFetch('/api/health')
       .then(function (healthData) {
         if (mSeq !== metaRequestSeq) return;
         state.health = healthData || { cdp: { connected: false }, readOnly: false };
         if (!state.scopeInitialized) {
           var nextScope = getActiveConversationId() ? 'current' : 'all';
-          scopeChanged = nextScope !== state.scope;
+          var scopeChanged = nextScope !== state.scope;
           state.scope = nextScope;
           state.scopeInitialized = true;
+          if (scopeChanged && !isBackground && seq !== snippetRequestSeq) {
+            seq = ++snippetRequestSeq;
+          }
         }
         if (isReadOnlyMode()) {
           state.editingId = null;
@@ -1427,6 +1561,7 @@
             if (placesData && Array.isArray(placesData.places)) {
               state.places = placesData.places;
               renderFilterOptions();
+              recomputeWorkspaceMatch();
             }
           })
           .catch(function () {});
@@ -1449,17 +1584,19 @@
           .catch(function () {});
       })
       .then(function () {
-        if (scopeChanged && seq !== snippetRequestSeq && mSeq === metaRequestSeq) {
-          seq = ++snippetRequestSeq;
+        if (isBackground && (foregroundSnippetRequests > 0 || searchDebounceTimer !== null)) {
+          return null;
         }
         if (seq !== snippetRequestSeq) return null;
         return apiFetch('/api/snippets' + buildFilterQueryString());
       })
       .then(function (data) {
+        finishForeground();
         if (!data || seq !== snippetRequestSeq) return;
         commitSnippetsResponse(data, isBackground);
       })
       .catch(function (err) {
+        finishForeground();
         if (seq !== snippetRequestSeq) return;
         if (!isBackground) {
           showToast(err && err.message ? err.message : 'Error');
@@ -1475,14 +1612,62 @@
     }, 80);
   }
 
+  function handlePaneActionEvent(ev) {
+    var payload;
+    try {
+      payload = JSON.parse(String((ev && ev.data) || ''));
+    } catch (_) {
+      return;
+    }
+    var requestId = payload && typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+    var dispatchId = payload && typeof payload.dispatchId === 'string' ? payload.dispatchId.trim() : '';
+    var dedupKey = dispatchId || requestId;
+    if (!requestId || !handledActionIds.claim(dedupKey)) return;
+    executePaneAction(window, payload).then(function (result) {
+      var body = Object.assign({}, result, { requestId: requestId });
+      if (dispatchId) body.dispatchId = dispatchId;
+      return apiFetch('/api/action-result', {
+        method: 'POST',
+        body: JSON.stringify(body)
+      });
+    }).catch(function () {});
+  }
+
+  function connectWorkspaceSync() {
+    if (!getSidecarCaps().hasWorkspaceSync) return;
+    var sc = window.sidecar;
+    if (!sc || typeof sc !== 'object') return;
+    var applyUris = function (uris) {
+      state.workspaceUris = Array.isArray(uris) ? uris.slice() : [];
+      recomputeWorkspaceMatch();
+    };
+    if (typeof sc.onWorkspaceChange === 'function') {
+      try {
+        workspaceUnsubscribe = sc.onWorkspaceChange(function (uris) {
+          workspaceSyncSeq += 1;
+          applyUris(uris);
+        });
+      } catch (_) {
+      }
+    }
+    if (typeof sc.getWorkspaceUris === 'function') {
+      try {
+        var initSeq = workspaceSyncSeq;
+        Promise.resolve(sc.getWorkspaceUris()).then(function (uris) {
+          if (workspaceSyncSeq === initSeq) applyUris(uris);
+        }).catch(function () {});
+      } catch (_) {
+      }
+    }
+  }
+
   function connectEventStream() {
     if (typeof EventSource !== 'function') return;
     try {
-      var token = getToken();
-      var url = token ? ('/api/events?token=' + encodeURIComponent(token)) : '/api/events';
-      eventSource = new EventSource(url);
+      eventSource = new EventSource(buildEventStreamUrl(getToken(), getSidecarCaps()));
       eventSource.addEventListener('snippets.changed', scheduleSseRefresh);
       eventSource.addEventListener('settings.changed', scheduleSseRefresh);
+      eventSource.addEventListener('pane.action', handlePaneActionEvent);
     } catch (_) {
     }
   }
@@ -1583,9 +1768,31 @@
     }, SEARCH_DEBOUNCE_MS);
   });
 
+  if (elWorkspacePlaceBtn) {
+    elWorkspacePlaceBtn.addEventListener('click', function () {
+      var m = state.matchedWorkspacePlace;
+      if (!m || !m.tag) return;
+      var activating = state.placeFilter !== m.tag;
+      state.placeFilter = activating ? m.tag : '';
+      if (activating && state.scope === 'current') {
+        state.scope = 'all';
+        state.scopeInitialized = true;
+        renderLabels();
+      }
+      if (elPlaceFilter) {
+        renderFilterOptions();
+        elPlaceFilter.value = state.placeFilter;
+      }
+      renderWorkspacePlaceButton();
+      clearSearchDebounce();
+      loadSnippetsOnly();
+    });
+  }
+
   if (elPlaceFilter) {
     elPlaceFilter.addEventListener('change', function () {
       state.placeFilter = elPlaceFilter.value || '';
+      renderWorkspacePlaceButton();
       clearSearchDebounce();
       loadSnippetsOnly();
     });
@@ -1648,16 +1855,34 @@
 
   renderLabels();
   renderHealth();
+  connectWorkspaceSync();
   loadAll();
   connectEventStream();
+  pollIntervalId = setInterval(function () {
+    loadAll({ background: true });
+  }, 5000);
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('beforeunload', function () {
+      handoffPoller.stop();
+      if (pollIntervalId !== null) {
+        clearInterval(pollIntervalId);
+        pollIntervalId = null;
+      }
+      if (sseRefreshTimer !== null) {
+        clearTimeout(sseRefreshTimer);
+        sseRefreshTimer = null;
+      }
+      clearSearchDebounce();
+      if (toastTimer !== null) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      if (typeof workspaceUnsubscribe === 'function') {
+        try { workspaceUnsubscribe(); } catch (_) {}
+      }
       if (eventSource && typeof eventSource.close === 'function') {
         try { eventSource.close(); } catch (_) {}
       }
     });
   }
-  setInterval(function () {
-    loadAll({ background: true });
-  }, 5000);
 })(typeof window !== 'undefined' ? window : globalThis);

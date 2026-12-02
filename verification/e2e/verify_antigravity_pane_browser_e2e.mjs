@@ -4,8 +4,10 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -18,11 +20,16 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const JSON_MODE = process.argv.includes('--json');
 
+const CONV_A_ID = '11111111-2222-4333-8444-555555555501';
+const CONV_B_ID = '11111111-2222-4333-8444-555555555502';
+const CONV_A_OPENING = 'Explain the architecture tradeoff for alpha storage.';
+const CONV_A_PROMPT = 'How fast does canvas stashing appear in the auxiliary pane?';
 const SNIPPET_A_TEXT = 'Alpha architecture uses single-writer SQLite WAL with deterministic replay.';
 const SNIPPET_B_TEXT = 'Beta scroll target memo verifies cross-conversation navigation and anti-drift scroll lock.';
 const CANVAS_STASH_TEXT = 'Live SSE push delivers canvas stashes to the auxiliary pane without waiting for the 5-second poll.';
 const UPDATED_TITLE_A = 'Alpha Architecture Updated via UI';
 const APPENDED_NOTE_TEXT = 'Browser E2E note appended directly through Aux Pane UI.';
+const DESKTOP_QUOTE_TEXT = '> Desktop HUD zero-CDP quote bridge verification';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -91,6 +98,72 @@ function allocateLoopbackPort() {
   });
 }
 
+function resolveOfficialPreloadJs() {
+  const candidates = [];
+  if (typeof process.env.ANTIGRAVITY_SIDECAR_PRELOAD_JS === 'string' && process.env.ANTIGRAVITY_SIDECAR_PRELOAD_JS.trim()) {
+    candidates.push(process.env.ANTIGRAVITY_SIDECAR_PRELOAD_JS.trim());
+  }
+  if (typeof process.env.ANTIGRAVITY_APP_DATA_DIR === 'string' && process.env.ANTIGRAVITY_APP_DATA_DIR.trim()) {
+    candidates.push(
+      path.join(process.env.ANTIGRAVITY_APP_DATA_DIR.trim(), 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
+    );
+  }
+  candidates.push(path.join(os.homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js'));
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+    }
+  }
+  throw new Error(`Official sidecar preload.js not found (checked: ${candidates.join(', ')})`);
+}
+
+function writePrivateJsonAtomic(filePath, value) {
+  const dir = path.dirname(filePath);
+  const tempPath = path.join(dir, `.write-${crypto.randomUUID()}.tmp`);
+  const payload = Buffer.from(JSON.stringify(value), 'utf8');
+  let fd;
+  let renamed = false;
+  try {
+    fd = fs.openSync(
+      tempPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0),
+      0o600
+    );
+    let written = 0;
+    while (written < payload.length) {
+      written += fs.writeSync(fd, payload, written, payload.length - written);
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tempPath, filePath);
+    renamed = true;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+      }
+    }
+    if (!renamed) {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch {
+      }
+    }
+  }
+}
+
+function writeIsolatedTranscript(homeDir, conversationId, records) {
+  const logsDir = path.join(homeDir, '.gemini', 'antigravity', 'brain', conversationId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+  const lines = records.map((rec) => JSON.stringify(rec)).join('\n') + '\n';
+  fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), lines, { encoding: 'utf8', mode: 0o600 });
+}
+
 function buildIsolatedEnv(overrides = {}) {
   const clean = { ...process.env };
   const stripKeys = [
@@ -105,6 +178,8 @@ function buildIsolatedEnv(overrides = {}) {
     'AGY_BROWSER_ACTIVE_PORT_FILE',
     'ANTIGRAVITY_SIDECAR_WEB_PORT',
     'ANTIGRAVITY_SIDECAR_UI_TOKEN',
+    'ANTIGRAVITY_SIDECAR_PRELOAD_JS',
+    'ANTIGRAVITY_APP_DATA_DIR',
     'SIDECAR_PORT',
     'SIDECAR_TOKEN',
   ];
@@ -183,13 +258,13 @@ async function generateSelfSignedCert(runRoot) {
 
 function buildSpaPageHtml() {
   const conversationsJson = JSON.stringify({
-    'conv-auto-a': {
+    [CONV_A_ID]: {
       title: 'Auto Conv A',
       messages: [
         {
           role: 'user',
           stepIndex: 0,
-          text: 'Explain the architecture tradeoff for alpha storage.',
+          text: CONV_A_OPENING,
           minHeight: 120,
         },
         {
@@ -201,7 +276,7 @@ function buildSpaPageHtml() {
         {
           role: 'user',
           stepIndex: 2,
-          text: 'How fast does canvas stashing appear in the auxiliary pane?',
+          text: CONV_A_PROMPT,
           minHeight: 120,
         },
         {
@@ -212,7 +287,7 @@ function buildSpaPageHtml() {
         },
       ],
     },
-    'conv-auto-b': {
+    [CONV_B_ID]: {
       title: 'Auto Conv B',
       messages: [
         {
@@ -271,8 +346,8 @@ function buildSpaPageHtml() {
 </head>
 <body>
   <aside id="sidebar">
-    <a href="/c/conv-auto-a" data-conv-link="conv-auto-a">Auto Conv A</a>
-    <a href="/c/conv-auto-b" data-conv-link="conv-auto-b">Auto Conv B</a>
+    <a href="/c/${CONV_A_ID}" data-conv-link="${CONV_A_ID}">Auto Conv A</a>
+    <a href="/c/${CONV_B_ID}" data-conv-link="${CONV_B_ID}">Auto Conv B</a>
   </aside>
   <main id="root">
     <div id="viewport" data-testid="autoscroll-viewport"></div>
@@ -281,6 +356,7 @@ function buildSpaPageHtml() {
   <script>
     (function () {
       var CONVERSATIONS = ${conversationsJson};
+      var DEFAULT_CONV_ID = ${JSON.stringify(CONV_A_ID)};
       var viewport = document.getElementById('viewport');
       var composer = document.getElementById('composer');
       var sidebar = document.getElementById('sidebar');
@@ -300,7 +376,7 @@ function buildSpaPageHtml() {
 
       function currentConvId() {
         var m = /^\\/c\\/([a-zA-Z0-9_-]+)/.exec(window.location.pathname || '');
-        return m && CONVERSATIONS[m[1]] ? m[1] : 'conv-auto-a';
+        return m && CONVERSATIONS[m[1]] ? m[1] : DEFAULT_CONV_ID;
       }
 
       function createActionButton(cnLabel, origLabel, text) {
@@ -313,7 +389,7 @@ function buildSpaPageHtml() {
       }
 
       function renderConversation(convId) {
-        var conv = CONVERSATIONS[convId] || CONVERSATIONS['conv-auto-a'];
+        var conv = CONVERSATIONS[convId] || CONVERSATIONS[DEFAULT_CONV_ID];
         document.title = conv.title + ' - Antigravity';
         var links = sidebar.querySelectorAll('a[data-conv-link]');
         for (var k = 0; k < links.length; k += 1) {
@@ -437,6 +513,94 @@ async function startHttpsAntigravityServer(certBundle) {
   };
 }
 
+function buildSidecarHostHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Antigravity Official Sidecar Host</title>
+</head>
+<body style="margin:0;padding:0;background:#0f1117;">
+  <iframe id="sidecarFrame" style="width:420px;height:820px;border:0;display:block;"></iframe>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var src = params.get('src') || '';
+      var frame = document.getElementById('sidecarFrame');
+      window.__hostMessages = [];
+      window.addEventListener('message', function (ev) {
+        var data = ev && ev.data;
+        if (data && typeof data === 'object' && typeof data.type === 'string') {
+          window.__hostMessages.push({
+            type: data.type,
+            payload: data.payload === undefined ? null : data.payload,
+          });
+        }
+      });
+      window.__pushWorkspaceUris = function (uris) {
+        if (!frame || !frame.contentWindow) return false;
+        frame.contentWindow.postMessage(
+          {
+            type: 'workspace-change',
+            payload: { workspaceUris: Array.isArray(uris) ? uris : [] },
+          },
+          '*'
+        );
+        return true;
+      };
+      if (/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\//.test(src)) {
+        frame.src = src;
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+async function startSidecarHostServer() {
+  const html = buildSidecarHostHtml();
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (url.pathname === '/favicon.ico') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Length': Buffer.byteLength(html, 'utf8'),
+    });
+    res.end(html);
+  });
+  server.on('connection', (sock) => {
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    port,
+    close: async () => {
+      for (const sock of sockets) {
+        try {
+          sock.destroy();
+        } catch {
+        }
+      }
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 function connectCdpSocket(wsUrl, { timeoutMs = 8000 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(wsUrl);
@@ -524,12 +688,16 @@ function connectCdpSocket(wsUrl, { timeoutMs = 8000 } = {}) {
             socket.send(JSON.stringify({ id, method, params }));
           });
         },
-        async evalValue(expression) {
-          const result = await this.send('Runtime.evaluate', {
+        async evalValue(expression, contextId) {
+          const params = {
             expression,
             awaitPromise: true,
             returnByValue: true,
-          });
+          };
+          if (typeof contextId === 'number') {
+            params.contextId = contextId;
+          }
+          const result = await this.send('Runtime.evaluate', params);
           if (result?.exceptionDetails) {
             const detail =
               result.exceptionDetails.exception?.description ||
@@ -572,13 +740,61 @@ async function openTabAndConnect(browserClient, cdpPort, url) {
     { timeoutMs: 8000, intervalMs: 60, label: `CDP target ${targetId}` }
   );
   const pageClient = await connectCdpSocket(target.webSocketDebuggerUrl);
+  const contexts = new Map();
+  pageClient.onEvent((msg) => {
+    if (msg?.method === 'Runtime.executionContextCreated' && msg.params?.context) {
+      contexts.set(msg.params.context.id, msg.params.context);
+    } else if (msg?.method === 'Runtime.executionContextDestroyed') {
+      contexts.delete(msg.params?.executionContextId);
+    } else if (msg?.method === 'Runtime.executionContextsCleared') {
+      contexts.clear();
+    }
+  });
   await pageClient.send('Page.enable');
   await pageClient.send('Runtime.enable');
   await waitFor(
     () => pageClient.evalValue(`document.readyState === 'complete'`),
     { timeoutMs: 10000, intervalMs: 80, label: `document load for ${url}` }
   );
-  return { targetId, client: pageClient };
+  return { targetId, client: pageClient, contexts };
+}
+
+async function connectIframeClient(parentTab, cdpPort, iframeOrigin) {
+  let dedicatedSocket = null;
+  const resolved = await waitFor(
+    async () => {
+      for (const ctx of parentTab.contexts.values()) {
+        if (ctx?.origin === iframeOrigin && ctx?.auxData?.isDefault === true) {
+          return { mode: 'context', contextId: ctx.id };
+        }
+      }
+      const targets = await listCdpTargets(cdpPort);
+      const iframeTarget = targets.find(
+        (t) =>
+          t.type === 'iframe' &&
+          typeof t.url === 'string' &&
+          t.url.startsWith(iframeOrigin) &&
+          t.webSocketDebuggerUrl
+      );
+      if (iframeTarget) {
+        return { mode: 'target', wsUrl: iframeTarget.webSocketDebuggerUrl };
+      }
+      return null;
+    },
+    { timeoutMs: 10000, intervalMs: 60, label: `sidecar iframe execution context for ${iframeOrigin}` }
+  );
+  if (resolved.mode === 'target') {
+    dedicatedSocket = await connectCdpSocket(resolved.wsUrl);
+    await dedicatedSocket.send('Runtime.enable');
+    return {
+      evalValue: (expr) => dedicatedSocket.evalValue(expr),
+      close: () => dedicatedSocket.close(),
+    };
+  }
+  return {
+    evalValue: (expr) => parentTab.client.evalValue(expr, resolved.contextId),
+    close: () => {},
+  };
 }
 
 async function closeTab(browserClient, tab) {
@@ -612,8 +828,18 @@ async function fetchMemosApi(memosUrl, memosToken, apiPath) {
   return { status: res.status, ok: res.ok, json, text };
 }
 
-async function startPaneProcess({ dataDir, cliBin, antigravityUserDataDir, webPort, webToken, memosUrl, memosToken }) {
-  const env = buildIsolatedEnv({
+async function startPaneProcess({
+  dataDir,
+  cliBin,
+  antigravityUserDataDir,
+  webPort,
+  webToken,
+  memosUrl,
+  memosToken,
+  homeDir,
+  preloadJsPath,
+}) {
+  const overrides = {
     CODING_REWIND_DATA_DIR: dataDir,
     CODING_REWIND_MEMOS_URL: memosUrl,
     CODING_REWIND_MEMOS_TOKEN: memosToken,
@@ -621,7 +847,14 @@ async function startPaneProcess({ dataDir, cliBin, antigravityUserDataDir, webPo
     ANTIGRAVITY_USER_DATA_DIR: antigravityUserDataDir,
     ANTIGRAVITY_SIDECAR_WEB_PORT: String(webPort),
     ANTIGRAVITY_SIDECAR_UI_TOKEN: webToken,
-  });
+  };
+  if (homeDir) {
+    overrides.HOME = homeDir;
+  }
+  if (preloadJsPath) {
+    overrides.ANTIGRAVITY_SIDECAR_PRELOAD_JS = preloadJsPath;
+  }
+  const env = buildIsolatedEnv(overrides);
   const stderrLines = [];
   const proc = spawn(
     process.execPath,
@@ -674,11 +907,21 @@ async function runSuite() {
 
   const cliBin = resolveCliBinary();
   const chromeBin = resolveChromeBinary();
+  const officialPreloadJs = resolveOfficialPreloadJs();
 
   const buildDir = path.join(REPO_ROOT, '.build');
   fs.mkdirSync(buildDir, { recursive: true });
   const runRoot = path.join(buildDir, `verify-pane-browser-${Date.now()}-${process.pid}`);
   fs.mkdirSync(runRoot, { recursive: true, mode: 0o700 });
+
+  const isolatedHome = path.join(runRoot, 'home');
+  fs.mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+  writeIsolatedTranscript(isolatedHome, CONV_A_ID, [
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 0, content: CONV_A_OPENING },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: SNIPPET_A_TEXT },
+    { type: 'USER_INPUT', source: 'USER_EXPLICIT', step_index: 2, content: CONV_A_PROMPT },
+    { type: 'PLANNER_RESPONSE', step_index: 3, content: CANVAS_STASH_TEXT },
+  ]);
 
   const dataDir = path.join(runRoot, 'data-dir');
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -689,12 +932,15 @@ async function runSuite() {
 
   let memosProc = null;
   let httpsServer = null;
+  let sidecarHostServer = null;
   let chromeProc = null;
   let phaseAPane = null;
   let phaseBPane = null;
   let browserClient = null;
   let tab1Client = null;
   let tab2A = null;
+  let tabSidecar = null;
+  let iframeClient = null;
   let tab2B = null;
 
   try {
@@ -734,6 +980,7 @@ async function runSuite() {
     const memosUrl = readyInfo.url;
 
     const cliEnv = buildIsolatedEnv({
+      HOME: isolatedHome,
       CODING_REWIND_DATA_DIR: dataDir,
       CODING_REWIND_MEMOS_URL: memosUrl,
       CODING_REWIND_MEMOS_TOKEN: memosToken,
@@ -742,7 +989,19 @@ async function runSuite() {
 
     await runCliJson(
       cliBin,
-      ['place', 'add', '--kind', 'project', '--slug', 'alpha', '--title', 'Project Alpha', '--json'],
+      [
+        'place',
+        'add',
+        '--kind',
+        'project',
+        '--slug',
+        'alpha',
+        '--title',
+        'Project Alpha',
+        '--ref',
+        '/Users/dev/alpha',
+        '--json',
+      ],
       cliEnv
     );
 
@@ -775,7 +1034,7 @@ async function runSuite() {
         '--source-title',
         'Auto Conv A',
         '--source-url',
-        'conversation://conv-auto-a',
+        `conversation://${CONV_A_ID}`,
         '--json',
       ],
       cliEnv
@@ -808,7 +1067,7 @@ async function runSuite() {
         '--source-title',
         'Auto Conv B',
         '--source-url',
-        'conversation://conv-auto-b',
+        `conversation://${CONV_B_ID}`,
         '--json',
       ],
       cliEnv
@@ -824,7 +1083,8 @@ async function runSuite() {
 
     const certBundle = await generateSelfSignedCert(runRoot);
     httpsServer = await startHttpsAntigravityServer(certBundle);
-    const convAUrl = `https://127.0.0.1:${httpsServer.port}/c/conv-auto-a`;
+    sidecarHostServer = await startSidecarHostServer();
+    const convAUrl = `https://127.0.0.1:${httpsServer.port}/c/${CONV_A_ID}`;
 
     const chromeStderr = [];
     chromeProc = spawn(
@@ -870,7 +1130,7 @@ async function runSuite() {
           (t) =>
             t.type === 'page' &&
             typeof t.url === 'string' &&
-            t.url.startsWith(`https://127.0.0.1:${httpsServer.port}/c/conv-auto-a`) &&
+            t.url.startsWith(`https://127.0.0.1:${httpsServer.port}/c/${CONV_A_ID}`) &&
             t.webSocketDebuggerUrl
         );
       },
@@ -899,6 +1159,8 @@ async function runSuite() {
       webToken: phaseAToken,
       memosUrl,
       memosToken,
+      homeDir: isolatedHome,
+      preloadJsPath: officialPreloadJs,
     });
 
     const phaseAUrl = `http://127.0.0.1:${phaseAPort}/?token=${encodeURIComponent(phaseAToken)}`;
@@ -913,14 +1175,22 @@ async function runSuite() {
           if (!badge || !text || !setup || cards.length < 2) return null;
           return {
             connected: badge.classList.contains('connected'),
+            sidecar: badge.classList.contains('sidecar'),
             statusText: text.textContent || '',
             setupVisible: !setup.classList.contains('hidden'),
+            jumpBtnCount: document.querySelectorAll('#snippetList button[data-action="jump"]').length,
             cardIds: cards.map((c) => c.getAttribute('data-snippet-id')),
           };
         })()`),
-      { timeoutMs: 12000, intervalMs: 100, label: 'Phase A degraded pane render' }
+      { timeoutMs: 12000, intervalMs: 100, label: 'Phase A degraded standalone pane render' }
     );
-    assert(phaseAState.connected === false, 'Phase A statusBadge must NOT be connected');
+    assert(phaseAState.connected === false, 'Phase A standalone statusBadge must NOT be connected');
+    assert(phaseAState.sidecar === false, 'Phase A standalone statusBadge must NOT have sidecar class');
+    assert(
+      phaseAState.statusText === '仅浏览' || phaseAState.statusText === 'Browse Only',
+      `Phase A standalone statusText must be browse-only, got ${phaseAState.statusText}`
+    );
+    assert(phaseAState.jumpBtnCount === 0, 'Phase A standalone tab must NOT render Jump buttons without CDP');
     assert(phaseAState.setupVisible === true, 'Phase A setupCard must be visible');
     assert(
       phaseAState.cardIds.includes(snippetA.id) && phaseAState.cardIds.includes(snippetB.id),
@@ -930,6 +1200,205 @@ async function runSuite() {
 
     await closeTab(browserClient, tab2A);
     tab2A = null;
+
+    const phaseAOrigin = `http://127.0.0.1:${phaseAPort}`;
+    const sidecarIframeSrc = `${phaseAOrigin}/?token=${encodeURIComponent(phaseAToken)}&conversationId=${encodeURIComponent(CONV_A_ID)}`;
+    const sidecarHostUrl = `http://127.0.0.1:${sidecarHostServer.port}/sidecar-host?src=${encodeURIComponent(sidecarIframeSrc)}`;
+    tabSidecar = await openTabAndConnect(browserClient, cdpInfo.port, sidecarHostUrl);
+    iframeClient = await connectIframeClient(tabSidecar, cdpInfo.port, phaseAOrigin);
+
+    const sidecarInitialState = await waitFor(
+      () =>
+        iframeClient.evalValue(`(() => {
+          const badge = document.getElementById('statusBadge');
+          const text = document.getElementById('statusText');
+          const cards = Array.from(document.querySelectorAll('#snippetList .card'));
+          if (!badge || !text || !badge.classList.contains('sidecar') || cards.length < 1) return null;
+          return {
+            connected: badge.classList.contains('connected'),
+            sidecar: badge.classList.contains('sidecar'),
+            statusText: text.textContent || '',
+            hasRealSidecarToggle: typeof window.sidecar?.ui?.toggleConversation === 'function',
+            hasRealSidecarComment: typeof window.sidecar?.ui?.addArtifactComment === 'function',
+            hasRealWorkspaceChange: typeof window.sidecar?.onWorkspaceChange === 'function',
+            jumpBtnCount: document.querySelectorAll('#snippetList button[data-action="jump"]').length,
+            currentCardIds: cards.map((c) => c.getAttribute('data-snippet-id')),
+          };
+        })()`),
+      { timeoutMs: 12000, intervalMs: 100, label: 'Phase A zero-CDP official sidecar iframe render' }
+    );
+    assert(sidecarInitialState.connected === false, 'Zero-CDP sidecar iframe must NOT be CDP connected');
+    assert(sidecarInitialState.sidecar === true, 'Zero-CDP sidecar iframe statusBadge must have class sidecar');
+    assert(
+      sidecarInitialState.statusText !== '仅浏览' && sidecarInitialState.statusText !== 'Browse Only',
+      `Zero-CDP sidecar iframe statusText must not be standalone browse-only, got ${sidecarInitialState.statusText}`
+    );
+    assert(sidecarInitialState.hasRealSidecarToggle, 'Official preload.js toggleConversation must be present');
+    assert(sidecarInitialState.hasRealSidecarComment, 'Official preload.js addArtifactComment must be present');
+    assert(sidecarInitialState.hasRealWorkspaceChange, 'Official preload.js onWorkspaceChange must be present');
+    assert(sidecarInitialState.jumpBtnCount >= 1, 'Zero-CDP sidecar iframe must render Jump button');
+
+    await iframeClient.evalValue(`document.getElementById('tabAll').click()`);
+    await waitFor(
+      () =>
+        iframeClient.evalValue(`(() => {
+          const ids = Array.from(document.querySelectorAll('#snippetList .card')).map((c) => c.getAttribute('data-snippet-id'));
+          return ids.includes(${JSON.stringify(snippetA.id)}) && ids.includes(${JSON.stringify(snippetB.id)}) ? ids : null;
+        })()`),
+      { timeoutMs: 8000, intervalMs: 80, label: 'Zero-CDP sidecar All tab rendering both snippets' }
+    );
+
+    await iframeClient.evalValue(`(() => {
+      const cardB = document.querySelector('article.card[data-snippet-id=' + ${JSON.stringify(snippetB.id)} + ']');
+      const jumpBtn = cardB && cardB.querySelector('button[data-action="jump"]');
+      if (!jumpBtn) throw new Error('Zero-CDP snippetB jump button not found');
+      jumpBtn.click();
+    })()`);
+    const uiJumpMessage = await waitFor(
+      () =>
+        tabSidecar.client.evalValue(`(() => {
+          const msgs = Array.isArray(window.__hostMessages) ? window.__hostMessages : [];
+          return msgs.find((m) => m.type === 'toggle-conversation' && m.payload && m.payload.conversationId === ${JSON.stringify(CONV_B_ID)}) || null;
+        })()`),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Zero-CDP UI Jump postMessage toggle-conversation' }
+    );
+    assert(uiJumpMessage.payload.conversationId === CONV_B_ID, 'Zero-CDP Jump must post snippetB conversationId');
+
+    await iframeClient.evalValue(`(() => {
+      const cardA = document.querySelector('article.card[data-snippet-id=' + ${JSON.stringify(snippetA.id)} + ']');
+      const quoteBtn = cardA && cardA.querySelector('button[data-action="quote"]');
+      if (!quoteBtn) throw new Error('Zero-CDP snippetA quote button not found');
+      quoteBtn.click();
+    })()`);
+    const uiQuoteMessage = await waitFor(
+      () =>
+        tabSidecar.client.evalValue(`(() => {
+          const msgs = Array.isArray(window.__hostMessages) ? window.__hostMessages : [];
+          return msgs.find((m) => m.type === 'add-artifact-comment' && m.payload && typeof m.payload.selection === 'string' && m.payload.selection.includes(${JSON.stringify(SNIPPET_A_TEXT)})) || null;
+        })()`),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Zero-CDP UI Quote postMessage add-artifact-comment' }
+    );
+    assert(
+      uiQuoteMessage.payload.selection.includes(SNIPPET_A_TEXT),
+      'Zero-CDP Quote must post snippetA verbatim selection'
+    );
+
+    await tabSidecar.client.evalValue(`window.__pushWorkspaceUris(['file:///Users/dev/alpha'])`);
+    const workspaceBtnState = await waitFor(
+      () =>
+        iframeClient.evalValue(`(() => {
+          const btn = document.getElementById('workspacePlaceBtn');
+          if (!btn || btn.classList.contains('hidden')) return null;
+          return {
+            placeTag: btn.getAttribute('data-place-tag') || '',
+            label: btn.textContent || '',
+          };
+        })()`),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Zero-CDP workspacePlaceBtn visible for project/alpha' }
+    );
+    assert(
+      workspaceBtnState.placeTag === 'project/alpha',
+      `Expected workspacePlaceBtn for project/alpha, got ${workspaceBtnState.placeTag}`
+    );
+
+    await iframeClient.evalValue(`document.getElementById('workspacePlaceBtn').click()`);
+    const workspaceFilteredIds = await waitFor(
+      () =>
+        iframeClient.evalValue(`(() => {
+          const cards = Array.from(document.querySelectorAll('#snippetList .card'));
+          if (cards.length !== 1) return null;
+          const id = cards[0].getAttribute('data-snippet-id');
+          return id === ${JSON.stringify(snippetA.id)} ? [id] : null;
+        })()`),
+      { timeoutMs: 8000, intervalMs: 80, label: 'Zero-CDP workspacePlaceBtn filtering card list' }
+    );
+    assert(workspaceFilteredIds[0] === snippetA.id, 'Workspace place filter must show only snippetA');
+
+    await iframeClient.evalValue(`document.getElementById('workspacePlaceBtn').click()`);
+    await waitFor(
+      () => iframeClient.evalValue(`document.querySelectorAll('#snippetList .card').length === 2`),
+      { timeoutMs: 8000, intervalMs: 80, label: 'Zero-CDP clearing workspace place filter' }
+    );
+
+    const msgCountBeforeDesktopActions = await tabSidecar.client.evalValue(
+      `Array.isArray(window.__hostMessages) ? window.__hostMessages.length : 0`
+    );
+
+    const actionsRequestsDir = path.join(dataDir, 'antigravity-actions', 'requests');
+    const actionsReceiptsDir = path.join(dataDir, 'antigravity-actions', 'receipts');
+    const reqJumpId = `e2e-zero-cdp-jump-${Date.now()}`;
+    const reqQuoteId = `e2e-zero-cdp-quote-${Date.now()}`;
+    const nowMs = Date.now();
+
+    writePrivateJsonAtomic(path.join(actionsRequestsDir, `${reqJumpId}.json`), {
+      version: 1,
+      requestId: reqJumpId,
+      action: 'jumpToSnippet',
+      sessionId: CONV_B_ID,
+      fingerprint: SNIPPET_B_TEXT.slice(0, 60),
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + 10000,
+    });
+    writePrivateJsonAtomic(path.join(actionsRequestsDir, `${reqQuoteId}.json`), {
+      version: 1,
+      requestId: reqQuoteId,
+      action: 'insertQuote',
+      text: DESKTOP_QUOTE_TEXT,
+      createdAtMs: nowMs + 1,
+      expiresAtMs: nowMs + 10000,
+    });
+
+    const jumpReceiptPath = path.join(actionsReceiptsDir, `${reqJumpId}.json`);
+    const quoteReceiptPath = path.join(actionsReceiptsDir, `${reqQuoteId}.json`);
+    const desktopJumpReceipt = await waitFor(
+      () => (fs.existsSync(jumpReceiptPath) ? JSON.parse(fs.readFileSync(jumpReceiptPath, 'utf8')) : null),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Desktop zero-CDP jumpToSnippet receipt' }
+    );
+    const desktopQuoteReceipt = await waitFor(
+      () => (fs.existsSync(quoteReceiptPath) ? JSON.parse(fs.readFileSync(quoteReceiptPath, 'utf8')) : null),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Desktop zero-CDP insertQuote receipt' }
+    );
+    assert(
+      desktopJumpReceipt.state === 'succeeded' && desktopJumpReceipt.strategy === 'sidecar:toggleConversation',
+      `Unexpected Desktop jump receipt: ${JSON.stringify(desktopJumpReceipt)}`
+    );
+    assert(
+      desktopQuoteReceipt.state === 'succeeded' && desktopQuoteReceipt.strategy === 'sidecar:addArtifactComment',
+      `Unexpected Desktop quote receipt: ${JSON.stringify(desktopQuoteReceipt)}`
+    );
+
+    const desktopHostMessages = await waitFor(
+      () =>
+        tabSidecar.client.evalValue(`(() => {
+          const tail = (Array.isArray(window.__hostMessages) ? window.__hostMessages : []).slice(${msgCountBeforeDesktopActions});
+          const jumpMsg = tail.find((m) => m.type === 'toggle-conversation' && m.payload && m.payload.conversationId === ${JSON.stringify(CONV_B_ID)});
+          const quoteMsg = tail.find((m) => m.type === 'add-artifact-comment' && m.payload && typeof m.payload.selection === 'string' && m.payload.selection.includes(${JSON.stringify(DESKTOP_QUOTE_TEXT)}));
+          if (!jumpMsg || !quoteMsg) return null;
+          return { jumpMsg, quoteMsg };
+        })()`),
+      { timeoutMs: 8000, intervalMs: 60, label: 'Parent host receiving Desktop SSE action postMessages' }
+    );
+    assert(desktopHostMessages.jumpMsg.payload.conversationId === CONV_B_ID, 'Desktop SSE jump must reach parent host');
+    assert(
+      desktopHostMessages.quoteMsg.payload.selection.includes(DESKTOP_QUOTE_TEXT),
+      'Desktop SSE quote must reach parent host'
+    );
+
+    recordCheck('phase_a_zero_cdp_sidecar_ui_and_sse_bridge', {
+      statusText: sidecarInitialState.statusText,
+      jumpBtnCount: sidecarInitialState.jumpBtnCount,
+      uiJumpConvId: uiJumpMessage.payload.conversationId,
+      uiQuoteUri: uiQuoteMessage.payload.uri,
+      workspacePlaceTag: workspaceBtnState.placeTag,
+      workspaceFilteredCount: workspaceFilteredIds.length,
+      desktopJumpStrategy: desktopJumpReceipt.strategy,
+      desktopQuoteStrategy: desktopQuoteReceipt.strategy,
+    });
+
+    iframeClient.close();
+    iframeClient = null;
+    await closeTab(browserClient, tabSidecar);
+    tabSidecar = null;
     await terminateProcess(phaseAPane.proc);
     phaseAPane = null;
 
@@ -943,6 +1412,8 @@ async function runSuite() {
       webToken: phaseBToken,
       memosUrl,
       memosToken,
+      homeDir: isolatedHome,
+      preloadJsPath: officialPreloadJs,
     });
 
     await waitFor(
@@ -958,7 +1429,7 @@ async function runSuite() {
       { timeoutMs: 15000, intervalMs: 150, label: 'Phase B CDP host attach' }
     );
 
-    const phaseBUrl = `http://127.0.0.1:${phaseBPort}/?token=${encodeURIComponent(phaseBToken)}&conversationId=conv-auto-a`;
+    const phaseBUrl = `http://127.0.0.1:${phaseBPort}/?token=${encodeURIComponent(phaseBToken)}&conversationId=${encodeURIComponent(CONV_A_ID)}`;
     tab2B = await openTabAndConnect(browserClient, cdpInfo.port, phaseBUrl);
     await tab2B.client.send('Page.bringToFront');
 
@@ -1288,7 +1759,23 @@ async function runSuite() {
     const stashedMemoRes = await fetchMemosApi(memosUrl, memosToken, `/api/memos/${stashedCardInPane.id}`);
     assert(stashedMemoRes.ok, 'Stashed memo must exist on sqlite_memos_server');
     assert(stashedMemoRes.json.content.includes('#color/amber'), 'Stashed memo must contain #color/amber');
+    assert(stashedMemoRes.json.content.includes('#rewind/has-ctx'), 'Stashed memo must include #rewind/has-ctx from Antigravity transcript');
     assert(stashedMemoRes.json.content.includes(CANVAS_STASH_TEXT), 'Stashed memo must preserve exact verbatim text');
+
+    const stashedCommentsRes = await fetchMemosApi(memosUrl, memosToken, `/api/memos/${stashedCardInPane.id}/comments`);
+    assert(stashedCommentsRes.ok, 'GET /comments for stashed memo must succeed');
+    const stashedCtxComment = (stashedCommentsRes.json?.memos || stashedCommentsRes.json?.comments || []).find(
+      (c) =>
+        typeof c.content === 'string' &&
+        c.content.includes('<!-- rewind-context-v1 -->') &&
+        c.content.includes(`Session ID: ${CONV_A_ID}`) &&
+        c.content.includes(CONV_A_OPENING) &&
+        c.content.includes(CONV_A_PROMPT)
+    );
+    assert(
+      Boolean(stashedCtxComment),
+      'Canvas bookmark stash must persist <!-- rewind-context-v1 --> context comment from isolated transcript.jsonl'
+    );
 
     await waitFor(
       () =>
@@ -1374,13 +1861,15 @@ async function runSuite() {
       initialBtnCount: initialCanvasState.btnCount,
       injectedTotalBtns: injectedCanvasInfo.totalBtns,
       stashedSnippetId: stashedCardInPane.id,
+      hasCtxTag: true,
+      contextCommentName: stashedCtxComment.name,
       sseLatencyMs,
       recoloredTo: 'purple',
       removedVerified404: true,
     });
 
     const convBeforeJump = await tab1Client.evalValue(`window.location.pathname`);
-    assert(convBeforeJump === '/c/conv-auto-a', `Expected Tab 1 on /c/conv-auto-a, got ${convBeforeJump}`);
+    assert(convBeforeJump === `/c/${CONV_A_ID}`, `Expected Tab 1 on /c/${CONV_A_ID}, got ${convBeforeJump}`);
 
     await tab2B.client.evalValue(`(() => {
       const cardB = document.querySelector('article.card[data-snippet-id=' + ${JSON.stringify(snippetB.id)} + ']');
@@ -1395,7 +1884,7 @@ async function runSuite() {
     const initialJumpAlign = await waitFor(
       () =>
         tab1Client.evalValue(`(() => {
-          if (window.location.pathname !== '/c/conv-auto-b') return null;
+          if (window.location.pathname !== ${JSON.stringify(`/c/${CONV_B_ID}`)}) return null;
           const vp = document.querySelector('[data-testid="autoscroll-viewport"]');
           const target = document.querySelector('[data-testid="agent-response"][data-step-index="2"]');
           if (!vp || !target) return null;
@@ -1412,7 +1901,7 @@ async function runSuite() {
             highlighted: true,
           };
         })()`),
-      { timeoutMs: 8000, intervalMs: 50, label: 'Cross-conversation jump alignment in conv-auto-b' }
+      { timeoutMs: 8000, intervalMs: 50, label: `Cross-conversation jump alignment in ${CONV_B_ID}` }
     );
 
     const perturbationMetrics = await tab1Client.evalValue(`(() => {
@@ -1491,6 +1980,11 @@ async function runSuite() {
       checks,
     };
   } finally {
+    try {
+      iframeClient?.close?.();
+    } catch {
+    }
+    await closeTab(browserClient, tabSidecar);
     await closeTab(browserClient, tab2A);
     await closeTab(browserClient, tab2B);
     try {
@@ -1505,6 +1999,12 @@ async function runSuite() {
     await terminateProcess(phaseBPane?.proc);
     await terminateProcess(chromeProc);
     await terminateProcess(memosProc);
+    if (sidecarHostServer) {
+      try {
+        await sidecarHostServer.close();
+      } catch {
+      }
+    }
     if (httpsServer) {
       try {
         await httpsServer.close();
