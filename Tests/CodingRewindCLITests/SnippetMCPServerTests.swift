@@ -107,7 +107,9 @@ struct SnippetMCPServerTests {
             "archive_snippet",
             "create_snippet",
             "update_snippet_metadata",
-            "append_snippet_note"
+            "append_snippet_note",
+            "list_places",
+            "upsert_place"
         ])
         #expect(!toolNames.contains("delete_snippet"))
         #expect(!toolNames.contains("delete"))

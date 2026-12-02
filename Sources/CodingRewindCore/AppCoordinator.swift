@@ -1047,10 +1047,15 @@ public final class AppCoordinator {
     }
 
     public func refresh() async {
+        await refresh(includeLibrary: false)
+    }
+
+    func refresh(includeLibrary: Bool) async {
         latestRefreshRequest += 1
         let ticket = RefreshTicket(request: latestRefreshRequest, localRevision: localCardsRevision)
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
               let token = KeychainTokenStore.resolveToken(environment: environment) else {
+            if includeLibrary { await refreshPlaceLibrary() }
             guard canPublishRefresh(ticket) else { return }
             cards = Self.mergeCards(cached: cards, pendingOutbox: activeOutboxEntries())
             if focusedCardID == nil {
@@ -1074,11 +1079,24 @@ public final class AppCoordinator {
                 }
             }
             await drainPendingRemoteDeletes(baseURL: baseURL, token: token)
-            let remoteCards = try await memosClient.listHotClips(baseURL: baseURL, token: token)
-                .filter { !deletedClipIDs.contains($0.id) && !archivedClipIDs.contains($0.id) }
+            let fetchedCards: [RewindCard]
+            if includeLibrary {
+                let repository = SnippetRepository(
+                    paths: paths, environment: environment, client: memosClient,
+                    preResolvedBaseURL: baseURL, preResolvedToken: .resolved(token)
+                )
+                guard let snapshot = try await refreshLibrarySnapshot(using: repository) else { return }
+                if case .offlineFallback(let reason) = snapshot.resolution {
+                    throw RewindError.networkFailure(reason)
+                }
+                fetchedCards = snapshot.hotCards
+            } else {
+                fetchedCards = try await memosClient.listHotClips(baseURL: baseURL, token: token)
+            }
             guard canPublishRefresh(ticket) else { return }
+            let remoteCards = fetchedCards.filter { !deletedClipIDs.contains($0.id) && !archivedClipIDs.contains($0.id) }
             cards = Self.mergeCards(cached: remoteCards, pendingOutbox: activeOutboxEntries())
-            try? hotCache.saveCards(cards)
+            if !includeLibrary { try? hotCache.saveCards(cards) }
             if focusedCardID == nil {
                 focusedCardID = cards.first?.id
             }

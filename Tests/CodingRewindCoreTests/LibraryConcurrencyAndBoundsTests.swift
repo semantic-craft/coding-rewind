@@ -480,7 +480,7 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.libraryRecords == nil)
         #expect(coord.cards.contains(where: { $0.id == "clip-delete" }))
 
-        await gate.arm(expectedCalls: 2)
+        await gate.arm(expectedCalls: 1)
         let firstRefresh = Task { @MainActor in
             await coord.refreshPlaceLibrary()
         }
@@ -498,7 +498,7 @@ struct LibraryConcurrencyAndBoundsTests {
         await coord.refreshPlaceLibrary()
         #expect(coord.libraryRecords?.first(where: { $0.id == "clip-archive" })?.status == .ready)
 
-        await gate.arm(expectedCalls: 2)
+        await gate.arm(expectedCalls: 1)
         let secondRefresh = Task { @MainActor in
             await coord.refreshPlaceLibrary()
         }

@@ -193,10 +193,13 @@ class LintInvariantsTest(unittest.TestCase):
         with self._make_temp_repo() as tmp:
             root = Path(tmp)
             target = root / "Sources/CodingRewindCore/AppCoordinator+Places.swift"
-            original = target.read_text(encoding="utf-8")
-            mutated = original.replace("resultLimit: .unbounded", "resultLimit: .bounded(200)", 1)
-            self.assertNotEqual(original, mutated)
-            target.write_text(mutated, encoding="utf-8")
+            target.write_text(
+                target.read_text(encoding="utf-8")
+                + "\nfunc boundedPlaceQuery() -> SnippetQuery {\n"
+                + "    SnippetQuery(resultLimit: .bounded(200))\n"
+                + "}\n",
+                encoding="utf-8",
+            )
 
             proc = run_linter(root)
             self.assertNotEqual(proc.returncode, 0)
@@ -211,9 +214,9 @@ class LintInvariantsTest(unittest.TestCase):
             original = target.read_text(encoding="utf-8")
             old_block = (
                 '        let lockURL = fileURL.appendingPathExtension("lock")\n'
-                '        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)'
+                '        let fd = open(lockURL.path,'
             )
-            new_block = "        let fd = open(fileURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)"
+            new_block = old_block.replace("open(lockURL.path,", "open(fileURL.path,")
             self.assertIn(old_block, original)
             target.write_text(original.replace(old_block, new_block, 1), encoding="utf-8")
 

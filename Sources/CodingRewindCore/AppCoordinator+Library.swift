@@ -20,11 +20,7 @@ extension AppCoordinator {
     }
 
     public func refreshLibraryWorkspace() async {
-        await refresh()
-        await refreshPlaceLibrary()
-        if case .place(let ref) = libraryScope {
-            await loadPlaceRecords(ref)
-        }
+        await refresh(includeLibrary: true)
         ensureLibraryInspectedDetailLoaded()
     }
 

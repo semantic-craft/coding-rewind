@@ -378,24 +378,20 @@ public enum LibraryProjector {
             let cardCustomTags = extractCustomTags(from: card)
             if var existing = entriesByID[card.id] {
                 existing.isInHotCards = true
-                existing.isQueuedOffline = card.isOfflinePending
-                if existing.status == .synthesized && archivedClipIDs.contains(card.id) {
-                    existing.status = .synthesized
-                } else {
-                    existing.status = card.status == .ready ? .ready : .pending
-                }
-                existing.title = card.title ?? existing.title
-                existing.sessionTopic = card.sessionTopic ?? existing.sessionTopic
-                existing.contextSummary = card.contextSummary ?? existing.contextSummary
-                if !card.keywords.isEmpty { existing.keywords = card.keywords }
-                existing.places = card.places
-                if card.color != nil || card.rawContent.hasPrefix("#rewind/") {
+                if card.isOfflinePending {
+                    existing.isQueuedOffline = true
+                    if existing.status != .synthesized || !archivedClipIDs.contains(card.id) {
+                        existing.status = card.status == .ready ? .ready : .pending
+                    }
+                    existing.title = card.title ?? existing.title
+                    existing.sessionTopic = card.sessionTopic ?? existing.sessionTopic
+                    existing.contextSummary = card.contextSummary ?? existing.contextSummary
+                    if !card.keywords.isEmpty { existing.keywords = card.keywords }
+                    existing.places = card.places
                     existing.color = card.color
-                }
-                if card.isOfflinePending || !cardCustomTags.isEmpty || card.rawContent.hasPrefix("#rewind/") {
                     existing.customTags = cardCustomTags
+                    existing.messageAnchor = card.messageAnchor ?? existing.messageAnchor
                 }
-                existing.messageAnchor = card.messageAnchor ?? existing.messageAnchor
                 entriesByID[card.id] = existing
             } else {
                 entriesByID[card.id] = RawClipEntry(

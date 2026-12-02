@@ -19,21 +19,25 @@ public struct MCPServer: Sendable {
         "create_snippet",
         "update_snippet_metadata",
         "append_snippet_note",
-        "archive_snippet"
+        "archive_snippet",
+        "upsert_place"
     ]
 
     private let repositoryProvider: @Sendable () throws -> any SnippetQuerying
     private let accessModeProvider: @Sendable () -> AIAccessMode
     private let now: @Sendable () -> Date
+    private let onMutation: @Sendable () -> Void
 
     public init(
         repositoryProvider: @escaping @Sendable () throws -> any SnippetQuerying,
         accessModeProvider: @escaping @Sendable () -> AIAccessMode = { .readWrite },
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        onMutation: @escaping @Sendable () -> Void = {}
     ) {
         self.repositoryProvider = repositoryProvider
         self.accessModeProvider = accessModeProvider
         self.now = now
+        self.onMutation = onMutation
     }
 
     public func run(inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO) async -> Int32 {
@@ -262,6 +266,7 @@ public struct MCPServer: Sendable {
             guard case .string(let toolName) = params["name"], !toolName.isEmpty else {
                 return makeErrorResponse(id: requestID, code: -32602, message: "Invalid params: missing tool 'name'")
             }
+            if Self.mutatingToolNames.contains(toolName) { onMutation() }
             let arguments: [String: JSONValue]
             if let rawArgs = params["arguments"] {
                 switch rawArgs {
@@ -296,62 +301,37 @@ public struct MCPServer: Sendable {
                 throw RewindError.aiWriteDisabled
             }
 
+            let payload: any Encodable
             switch name {
-            case "list_snippets":
-                let query = try Self.parseListArguments(arguments)
-                let repository = try repositoryProvider()
-                let result = try await repository.listSnippets(query, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(result)
-                return (json, false)
-
-            case "search_snippets":
-                let query = try Self.parseSearchArguments(arguments)
-                let repository = try repositoryProvider()
-                let result = try await repository.listSnippets(query, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(result)
-                return (json, false)
-
+            case "list_snippets", "search_snippets":
+                let query = try Self.parseQuery(arguments, toolName: name)
+                payload = try await repositoryProvider().listSnippets(query, now: now())
             case "get_snippet":
                 let (id, includeContext) = try Self.parseGetArguments(arguments)
-                let repository = try repositoryProvider()
-                let record = try await repository.getSnippet(id: id, includeContext: includeContext, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(record)
-                return (json, false)
-
+                payload = try await repositoryProvider().getSnippet(id: id, includeContext: includeContext, now: now())
             case "archive_snippet":
                 let id = try Self.parseArchiveArguments(arguments)
-                let repository = try repositoryProvider()
-                let record = try await repository.archiveSnippet(id: id)
-                let json = try SnippetFormatter.encodePrettyJSON(record)
-                return (json, false)
-
+                payload = try await repositoryProvider().archiveSnippet(id: id)
             case "create_snippet":
                 let input = try Self.parseCreateArguments(arguments)
-                let repository = try repositoryProvider()
-                let record = try await repository.createSnippet(input, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(record)
-                return (json, false)
-
+                payload = try await repositoryProvider().createSnippet(input, now: now())
             case "update_snippet_metadata":
                 let (id, patch) = try Self.parseUpdateMetadataArguments(arguments)
-                let repository = try repositoryProvider()
-                let record = try await repository.updateSnippetMetadata(id: id, patch: patch, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(record)
-                return (json, false)
-
+                payload = try await repositoryProvider().updateSnippetMetadata(id: id, patch: patch, now: now())
             case "append_snippet_note":
                 let (id, input) = try Self.parseAppendNoteArguments(arguments)
-                let repository = try repositoryProvider()
-                let record = try await repository.appendSnippetNote(id: id, input: input, now: now())
-                let json = try SnippetFormatter.encodePrettyJSON(record)
-                return (json, false)
-
+                payload = try await repositoryProvider().appendSnippetNote(id: id, input: input, now: now())
+            case "list_places":
+                try Self.rejectUnknownKeys(arguments, allowed: ["include_archived"], toolName: name)
+                let includeArchived = try Self.parseOptionalBool(arguments, key: "include_archived") ?? false
+                payload = try await repositoryProvider().listPlaces(includeArchived: includeArchived)
+            case "upsert_place":
+                let place = try Self.parsePlaceArguments(arguments)
+                payload = try await repositoryProvider().upsertPlace(place)
             default:
-                return (
-                    "Unknown tool '\(name)'. Supported tools: list_snippets, search_snippets, get_snippet, archive_snippet, create_snippet, update_snippet_metadata, append_snippet_note.",
-                    true
-                )
+                return ("Unknown tool '\(name)'. Supported tools: \(Self.toolNames.joined(separator: ", ")).", true)
             }
+            return (try SnippetFormatter.encodePrettyJSON(payload), false)
         } catch {
             return (Self.describeError(error), true)
         }
@@ -432,86 +412,48 @@ public struct MCPServer: Sendable {
         return 72.0
     }
 
-    private static func parseListArguments(_ arguments: [String: JSONValue]) throws -> SnippetQuery {
-        try rejectUnknownKeys(
-            arguments,
-            allowed: ["window", "window_hours", "status", "source", "limit"],
-            toolName: "list_snippets"
+    private static func parseQuery(_ arguments: [String: JSONValue], toolName: String) throws -> SnippetQuery {
+        let isSearch = toolName == "search_snippets"
+        let allowed = Set(queryProperties.keys)
+        try rejectUnknownKeys(arguments, allowed: isSearch ? allowed.union(["query"]) : allowed, toolName: toolName)
+        let queryText = isSearch ? try parseRequiredString(arguments, key: "query") : nil
+        let windowHours = try resolveWindowHours(
+            windowString: parseOptionalString(arguments, key: "window"),
+            windowHoursNumber: parseOptionalNumber(arguments, key: "window_hours")
         )
-        let windowRaw = try parseOptionalString(arguments, key: "window")
-        let windowHoursRaw = try parseOptionalNumber(arguments, key: "window_hours")
-        let windowHours = try resolveWindowHours(windowString: windowRaw, windowHoursNumber: windowHoursRaw)
-
-        let status: SnippetStatusFilter
-        if let statusRaw = try parseOptionalString(arguments, key: "status") {
-            status = try SnippetFilterParser.parseStatus(statusRaw)
-        } else {
-            status = .active
+        let place = try parseOptionalString(arguments, key: "place").map(SnippetFilterParser.parsePlaceRef)
+        let unplaced = try parseOptionalBool(arguments, key: "unplaced") ?? false
+        if place != nil && unplaced {
+            throw CLIValidationError("Specify either 'place' or 'unplaced', not both.")
         }
-
-        let sourcePlatform: String?
-        if let sourceRaw = try parseOptionalString(arguments, key: "source") {
-            let trimmed = sourceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            sourcePlatform = trimmed.isEmpty ? nil : trimmed
-        } else {
-            sourcePlatform = nil
-        }
-
-        let limit: Int
-        if let limitRaw = try parseOptionalInt(arguments, key: "limit") {
-            limit = try SnippetFilterParser.validateLimit(limitRaw)
-        } else {
-            limit = 50
-        }
-
-        return SnippetQuery(
+        let source = try parseOptionalString(arguments, key: "source")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return try SnippetQuery(
             windowHours: windowHours,
-            status: status,
-            sourcePlatform: sourcePlatform,
-            searchText: nil,
-            limit: limit
+            status: parseOptionalString(arguments, key: "status").map(SnippetFilterParser.parseStatus) ?? .active,
+            sourcePlatform: source?.isEmpty == false ? source : nil,
+            searchText: queryText,
+            place: place,
+            unplaced: unplaced,
+            color: parseOptionalString(arguments, key: "color").map(SnippetFilterParser.parseColor),
+            conversationID: parseOptionalString(arguments, key: "conversation_id"),
+            limit: parseOptionalInt(arguments, key: "limit").map(SnippetFilterParser.validateLimit) ?? (isSearch ? 20 : 50)
         )
     }
 
-    private static func parseSearchArguments(_ arguments: [String: JSONValue]) throws -> SnippetQuery {
-        try rejectUnknownKeys(
-            arguments,
-            allowed: ["query", "window", "window_hours", "status", "source", "limit"],
-            toolName: "search_snippets"
-        )
-        let queryText = try parseRequiredString(arguments, key: "query")
-        let windowRaw = try parseOptionalString(arguments, key: "window")
-        let windowHoursRaw = try parseOptionalNumber(arguments, key: "window_hours")
-        let windowHours = try resolveWindowHours(windowString: windowRaw, windowHoursNumber: windowHoursRaw)
-
-        let status: SnippetStatusFilter
-        if let statusRaw = try parseOptionalString(arguments, key: "status") {
-            status = try SnippetFilterParser.parseStatus(statusRaw)
-        } else {
-            status = .active
+    private static func parsePlaceArguments(_ arguments: [String: JSONValue]) throws -> PlaceRecord {
+        try rejectUnknownKeys(arguments, allowed: Set(placeProperties.keys), toolName: "upsert_place")
+        let kind = try parseRequiredString(arguments, key: "kind").lowercased()
+        let slug = try parseRequiredString(arguments, key: "slug")
+        guard let kind = PlaceKind(rawValue: kind), let slug = PlaceSlug(slug) else {
+            throw CLIValidationError("Invalid place kind or slug. Expected project, topic or person and a lowercase kebab-case slug.")
         }
-
-        let sourcePlatform: String?
-        if let sourceRaw = try parseOptionalString(arguments, key: "source") {
-            let trimmed = sourceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            sourcePlatform = trimmed.isEmpty ? nil : trimmed
-        } else {
-            sourcePlatform = nil
-        }
-
-        let limit: Int
-        if let limitRaw = try parseOptionalInt(arguments, key: "limit") {
-            limit = try SnippetFilterParser.validateLimit(limitRaw)
-        } else {
-            limit = 20
-        }
-
-        return SnippetQuery(
-            windowHours: windowHours,
-            status: status,
-            sourcePlatform: sourcePlatform,
-            searchText: queryText,
-            limit: limit
+        return try PlaceRecord(
+            ref: PlaceRef(kind: kind, slug: slug),
+            title: parseRequiredString(arguments, key: "title"),
+            aliases: parseOptionalStringArray(arguments, key: "aliases") ?? [],
+            externalRef: parseOptionalString(arguments, key: "external_ref"),
+            archived: parseOptionalBool(arguments, key: "archived") ?? false
         )
     }
 
@@ -578,7 +520,7 @@ public struct MCPServer: Sendable {
                 "tags",
                 "source",
                 "source_title",
-                "source_url"
+                "source_url", "color", "step_index", "turn_index", "role"
             ],
             toolName: "create_snippet"
         )
@@ -602,6 +544,15 @@ public struct MCPServer: Sendable {
         let sourceTitle = try parseOptionalString(arguments, key: "source_title")
         let sourceURL = try parseOptionalString(arguments, key: "source_url")
 
+        let color = try parseOptionalString(arguments, key: "color").map(SnippetFilterParser.parseColor)
+        let stepIndex = try parseOptionalInt(arguments, key: "step_index").map {
+            try SnippetFilterParser.parseNonNegativeInt(String($0), fieldName: "step_index")
+        }
+        let turnIndex = try parseOptionalInt(arguments, key: "turn_index").map {
+            try SnippetFilterParser.parseNonNegativeInt(String($0), fieldName: "turn_index")
+        }
+        let role = try parseOptionalString(arguments, key: "role").map(SnippetFilterParser.parseMessageRole)
+
         return SnippetCreateInput(
             text: text,
             title: title,
@@ -609,9 +560,11 @@ public struct MCPServer: Sendable {
             contextSummary: contextSummary,
             keywords: keywords,
             tags: tags,
+            color: color,
             sourcePlatform: sourcePlatform,
             sourceTitle: sourceTitle,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            messageAnchor: MessageAnchor(stepIndex: stepIndex, turnIndex: turnIndex, role: role)
         )
     }
 
@@ -628,7 +581,7 @@ public struct MCPServer: Sendable {
                 "keywords",
                 "add_tags",
                 "remove_tags",
-                "archived"
+                "archived", "color", "clear_color"
             ],
             toolName: "update_snippet_metadata"
         )
@@ -640,11 +593,20 @@ public struct MCPServer: Sendable {
         let keywords = try parseOptionalStringArray(arguments, key: "keywords").map {
             $0.flatMap(SnippetFilterParser.parseCommaSeparatedKeywords)
         }
-        let addTags = try (parseOptionalStringArray(arguments, key: "add_tags") ?? [])
+        var addTags = try (parseOptionalStringArray(arguments, key: "add_tags") ?? [])
             .map(SnippetFilterParser.parseCustomTag)
-        let removeTags = try (parseOptionalStringArray(arguments, key: "remove_tags") ?? [])
+        var removeTags = try (parseOptionalStringArray(arguments, key: "remove_tags") ?? [])
             .map(SnippetFilterParser.parseCustomTag)
         let archived = try parseOptionalBool(arguments, key: "archived")
+
+        let color = try parseOptionalString(arguments, key: "color").map(SnippetFilterParser.parseColor)
+        let clearColor = try parseOptionalBool(arguments, key: "clear_color") ?? false
+        if color != nil && clearColor {
+            throw CLIValidationError("Specify either 'color' or 'clear_color', not both.")
+        }
+        if color != nil || clearColor {
+            SnippetFilterParser.replaceColorTags(setting: color, addTags: &addTags, removeTags: &removeTags)
+        }
 
         let patch = SnippetMetadataPatch(
             title: title,
@@ -712,108 +674,74 @@ public struct MCPServer: Sendable {
         )
     }
 
+    private static let colorProperty = JSONValue.object([
+        "type": .string("string"),
+        "enum": .array(SnippetColor.allCases.map { .string($0.rawValue) })
+    ])
+
+    private static let queryProperties: [String: JSONValue] = [
+        "window": .object(["type": .string("string"), "description": .string("Time window such as 72h (default), 168h, or all.")]),
+        "window_hours": .object(["type": .string("number"), "exclusiveMinimum": .int(0)]),
+        "status": .object([
+            "type": .string("string"),
+            "enum": .array(SnippetStatusFilter.allCases.map { .string($0.rawValue) }),
+            "default": .string("active")
+        ]),
+        "source": .object(["type": .string("string")]),
+        "limit": .object(["type": .string("integer"), "minimum": .int(1), "maximum": .int(500)]),
+        "place": .object(["type": .string("string"), "description": .string("Place tag in kind/slug form.")]),
+        "unplaced": .object(["type": .string("boolean"), "description": .string("Only ready or archived snippets without a place.")]),
+        "color": colorProperty,
+        "conversation_id": .object(["type": .string("string"), "description": .string("Antigravity or DSH conversation ID.")])
+    ]
+
+    private static let placeProperties: [String: JSONValue] = [
+        "kind": .object(["type": .string("string"), "enum": .array(PlaceKind.allCases.map { .string($0.rawValue) })]),
+        "slug": .object(["type": .string("string"), "minLength": .int(1), "maxLength": .int(Int64(PlaceSlug.maxLength))]),
+        "title": .object(["type": .string("string"), "minLength": .int(1)]),
+        "aliases": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
+        "external_ref": .object(["type": .string("string")]),
+        "archived": .object(["type": .string("boolean")])
+    ]
+
+    private static func tool(
+        _ name: String, _ description: String, properties: [String: JSONValue],
+        required: [String] = [], readOnly: Bool = true
+    ) -> JSONValue {
+        .object([
+            "name": .string(name),
+            "description": .string(description),
+            "inputSchema": .object([
+                "type": .string("object"),
+                "properties": .object(properties),
+                "required": .array(required.map(JSONValue.string)),
+                "additionalProperties": .bool(false)
+            ]),
+            "annotations": .object([
+                "readOnlyHint": .bool(readOnly),
+                "destructiveHint": .bool(false),
+                "idempotentHint": .bool(true)
+            ])
+        ])
+    }
+
+    private static let toolNames = toolDefinitions.compactMap { definition -> String? in
+        guard case .object(let object) = definition, case .string(let name) = object["name"] else { return nil }
+        return name
+    }
+
     public static let toolDefinitions: [JSONValue] = [
-        .object([
-            "name": .string("list_snippets"),
-            "description": .string(
-                "List Coding Rewind snippets with verbatim text and provenance metadata. Defaults return active snippets from the last 72h (status: \"active\", window: \"72h\", limit: 50); pass window: \"all\" (or window_hours > 72) to read older history beyond 72h, and pass status: \"synthesized\" or \"all\" to include archived #rewind/synthesized snippets."
-            ),
-            "inputSchema": .object([
-                "type": .string("object"),
-                "properties": .object([
-                    "window": .object([
-                        "type": .string("string"),
-                        "description": .string("Time window such as \"72h\" (default), \"24h\", \"168h\", or \"all\" for unlimited history (>72h).")
-                    ]),
-                    "window_hours": .object([
-                        "type": .string("number"),
-                        "exclusiveMinimum": .int(0),
-                        "description": .string("Numeric time window in hours (>0). Omit or pass window: \"all\" for unlimited history.")
-                    ]),
-                    "status": .object([
-                        "type": .string("string"),
-                        "enum": .array([
-                            .string("active"),
-                            .string("ready"),
-                            .string("pending"),
-                            .string("synthesized"),
-                            .string("all")
-                        ]),
-                        "description": .string("Filter by snippet lifecycle status (default \"active\"). Pass \"synthesized\" or \"all\" for archived snippets.")
-                    ]),
-                    "source": .object([
-                        "type": .string("string"),
-                        "description": .string("Optional source platform filter (e.g. antigravity, chatgpt, claude, gemini, macos, web, agent).")
-                    ]),
-                    "limit": .object([
-                        "type": .string("integer"),
-                        "minimum": .int(1),
-                        "maximum": .int(500),
-                        "description": .string("Maximum number of snippets to return (1..500, default 50).")
-                    ])
-                ]),
-                "required": .array([]),
-                "additionalProperties": .bool(false)
-            ]),
-            "annotations": .object([
-                "readOnlyHint": .bool(true),
-                "destructiveHint": .bool(false),
-                "idempotentHint": .bool(true)
-            ])
-        ]),
-        .object([
-            "name": .string("search_snippets"),
-            "description": .string(
-                "Search Coding Rewind snippets by case-insensitive substring across title, session topic, context summary, keywords, tags, source title, and verbatim text. Defaults search 72h active snippets (limit: 20); pass window: \"all\" or status: \"synthesized\"|\"all\" to search older (>72h) or archived history."
-            ),
-            "inputSchema": .object([
-                "type": .string("object"),
-                "properties": .object([
-                    "query": .object([
-                        "type": .string("string"),
-                        "minLength": .int(1),
-                        "description": .string("Substring query matched across metadata headers, tags, and verbatim text.")
-                    ]),
-                    "window": .object([
-                        "type": .string("string"),
-                        "description": .string("Time window such as \"72h\" (default), \"168h\", or \"all\" for unlimited history (>72h).")
-                    ]),
-                    "window_hours": .object([
-                        "type": .string("number"),
-                        "exclusiveMinimum": .int(0),
-                        "description": .string("Numeric time window in hours (>0).")
-                    ]),
-                    "status": .object([
-                        "type": .string("string"),
-                        "enum": .array([
-                            .string("active"),
-                            .string("ready"),
-                            .string("pending"),
-                            .string("synthesized"),
-                            .string("all")
-                        ]),
-                        "description": .string("Filter by snippet lifecycle status (default \"active\"). Pass \"synthesized\" or \"all\" for archived snippets.")
-                    ]),
-                    "source": .object([
-                        "type": .string("string"),
-                        "description": .string("Optional source platform filter.")
-                    ]),
-                    "limit": .object([
-                        "type": .string("integer"),
-                        "minimum": .int(1),
-                        "maximum": .int(500),
-                        "description": .string("Maximum number of snippets to return (1..500, default 20).")
-                    ])
-                ]),
-                "required": .array([.string("query")]),
-                "additionalProperties": .bool(false)
-            ]),
-            "annotations": .object([
-                "readOnlyHint": .bool(true),
-                "destructiveHint": .bool(false),
-                "idempotentHint": .bool(true)
-            ])
-        ]),
+        tool(
+            "list_snippets",
+            "List snippets with original text and provenance. Defaults to 50 active snippets from the last 72h. Use window all and status all to include older and archived history.",
+            properties: queryProperties
+        ),
+        tool(
+            "search_snippets",
+            "Match every whitespace-separated term across snippet metadata, place aliases, and verbatim text, ranked by relevance. Defaults to 20 active snippets from the last 72h.",
+            properties: queryProperties.merging(["query": .object(["type": .string("string"), "minLength": .int(1)])]) { _, new in new },
+            required: ["query"]
+        ),
         .object([
             "name": .string("get_snippet"),
             "description": .string(
@@ -872,6 +800,10 @@ public struct MCPServer: Sendable {
             "inputSchema": .object([
                 "type": .string("object"),
                 "properties": .object([
+                    "color": colorProperty,
+                    "step_index": .object(["type": .string("integer"), "minimum": .int(0)]),
+                    "turn_index": .object(["type": .string("integer"), "minimum": .int(0)]),
+                    "role": .object(["type": .string("string"), "enum": .array([.string("user"), .string("assistant")])]),
                     "text": .object([
                         "type": .string("string"),
                         "minLength": .int(1),
@@ -929,6 +861,8 @@ public struct MCPServer: Sendable {
             "inputSchema": .object([
                 "type": .string("object"),
                 "properties": .object([
+                    "color": colorProperty,
+                    "clear_color": .object(["type": .string("boolean")]),
                     "id": .object([
                         "type": .string("string"),
                         "minLength": .int(1),
@@ -1006,6 +940,14 @@ public struct MCPServer: Sendable {
                 "idempotentHint": .bool(false),
                 "destructiveHint": .bool(false)
             ])
-        ])
+        ]),
+        tool(
+            "list_places", "List the place vocabulary. Archived places are excluded by default.",
+            properties: ["include_archived": .object(["type": .string("boolean"), "default": .bool(false)])]
+        ),
+        tool(
+            "upsert_place", "Create or update a private place memo by kind and slug.",
+            properties: placeProperties, required: ["kind", "slug", "title"], readOnly: false
+        )
     ]
 }

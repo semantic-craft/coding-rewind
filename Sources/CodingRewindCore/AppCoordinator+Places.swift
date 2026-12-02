@@ -66,7 +66,7 @@ extension AppCoordinator {
         case .unplaced:
             source = (libraryRecords ?? []).filter(\.isUnplaced)
         case .place(let ref):
-            source = placeRecords.filter { $0.places.contains(ref) }
+            source = (libraryRecords ?? placeRecords).filter { $0.places.contains(ref) }
         }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return source }
@@ -96,25 +96,25 @@ extension AppCoordinator {
     }
 
     public func refreshPlaceLibrary() async {
-        let repository = placeRepository()
+        _ = try? await refreshLibrarySnapshot(using: placeRepository())
+    }
+
+    func refreshLibrarySnapshot(using repository: SnippetRepository) async throws -> LibrarySnapshot? {
+        libraryRevision += 1
         let revision = libraryRevision
-        async let listedPlaces = try? repository.listPlaces(includeArchived: true)
-        async let listedRecords = try? repository.listSnippets(SnippetQuery(windowHours: nil, status: .all, resultLimit: .unbounded), now: Date())
-        let (placeResult, recordResult) = await (listedPlaces, listedRecords)
-        guard revision == libraryRevision else { return }
-        if let placeResult {
-            places = placeResult.places
-        }
-        if let recordResult {
-            libraryRecords = recordResult.snippets.filter { !deletedClipIDs.contains($0.id) }
-        }
-        if case .place(let ref) = hudSection {
-            await loadPlaceRecords(ref)
-        } else if case .place(let ref) = libraryScope {
-            await loadPlaceRecords(ref)
+        let snapshot = try await repository.fetchLibrarySnapshot()
+        guard !Task.isCancelled, revision == libraryRevision else { return nil }
+        places = snapshot.places
+        let records = snapshot.snippets.filter { !deletedClipIDs.contains($0.id) }
+        libraryRecords = records
+        if case .place(let ref) = libraryScope {
+            placeRecords = records.filter { $0.places.contains(ref) }
+        } else if case .place(let ref) = hudSection {
+            placeRecords = records.filter { $0.places.contains(ref) }
         } else {
             placeRecords = []
         }
+        return snapshot
     }
 
     public func refreshCapturePlaces() async {
@@ -125,14 +125,9 @@ extension AppCoordinator {
     }
 
     func loadPlaceRecords(_ ref: PlaceRef) async {
-        let revision = libraryRevision
-        let query = SnippetQuery(windowHours: nil, status: .all, place: ref, resultLimit: .unbounded)
-        guard let result = try? await placeRepository().listSnippets(query, now: Date()),
-              revision == libraryRevision,
-              (hudSection == .place(ref) || libraryScope == .place(ref)) else {
-            return
-        }
-        placeRecords = result.snippets.filter { !deletedClipIDs.contains($0.id) }
+        if libraryRecords == nil { await refreshPlaceLibrary() }
+        guard hudSection == .place(ref) || libraryScope == .place(ref) else { return }
+        placeRecords = (libraryRecords ?? []).filter { $0.places.contains(ref) }
     }
 
     public var placeTargetID: String? {

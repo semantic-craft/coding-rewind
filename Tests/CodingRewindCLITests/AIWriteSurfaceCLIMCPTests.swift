@@ -6,10 +6,10 @@ import Darwin
 import Foundation
 import Testing
 
-@Suite("AI Write Surface CLI & 7-Tool MCP Suite")
+@Suite("AI Write Surface CLI & 9-Tool MCP Suite")
 struct AIWriteSurfaceCLIMCPTests {
-    @Test("MCPServer exposes 7 tools, enforces readOnly across all 4 mutating tools while keeping 3 read tools active, and reacts live to config.json toggles")
-    func mcpSevenToolsAndReadOnlyLiveEnforcement() async throws {
+    @Test("MCPServer exposes 9 tools, enforces readOnly across all 5 mutating tools while keeping 4 read tools active, and reacts live to config.json toggles")
+    func mcpNineToolsAndReadOnlyLiveEnforcement() async throws {
         let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -47,13 +47,16 @@ struct AIWriteSurfaceCLIMCPTests {
         #expect(!searchRead.isError)
         let getRead = try await callTool(3, name: "get_snippet", argsJSON: #"{"id":"rw-recent-ready"}"#)
         #expect(!getRead.isError)
+        let placesRead = try await callTool(4, name: "list_places", argsJSON: "{}")
+        #expect(!placesRead.isError)
 
         let expectedWriteBlockedText = try #require(RewindError.aiWriteDisabled.errorDescription)
         for (idx, mutatingCall) in [
             ("create_snippet", #"{"text":"blocked draft"}"#),
             ("update_snippet_metadata", #"{"id":"rw-recent-ready","title":"Blocked"}"#),
             ("append_snippet_note", #"{"id":"rw-recent-ready","note":"blocked note"}"#),
-            ("archive_snippet", #"{"id":"rw-recent-ready"}"#)
+            ("archive_snippet", #"{"id":"rw-recent-ready"}"#),
+            ("upsert_place", #"{"kind":"project","slug":"swift","title":"Swift"}"#)
         ].enumerated() {
             let outcome = try await callTool(10 + idx, name: mutatingCall.0, argsJSON: mutatingCall.1)
             #expect(outcome.isError)
