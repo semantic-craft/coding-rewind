@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import enricher  # noqa: E402
+import enricher
 
 
 def _sign_standard_webhook(key_bytes: bytes, msg_id: str, ts: str, body: bytes) -> str:
@@ -40,6 +40,8 @@ class MockBackendState:
             "keywords": ["Swift", "Concurrency", "Actor"],
         }
         self.ai_raw_content: str | None = None
+        self.on_ai_request = lambda: None
+        self.comment_page_tokens: list[str] = []
 
 
 def _start_mock_upstream(state: MockBackendState, expected_memos_token: str = "memos-tok", expected_ai_key: str = "ai-tok"):
@@ -72,9 +74,20 @@ def _start_mock_upstream(state: MockBackendState, expected_memos_token: str = "m
                         "nextPageToken": str(end) if end < len(memos) else "",
                     })
                 parts = parsed.path.strip("/").split("/")
+                if len(parts) == 3 and parts[:2] == ["api", "memos"] and parts[2] in state.memos:
+                    return self._send(200, state.memos[parts[2]])
                 if len(parts) == 4 and parts[:2] == ["api", "memos"] and parts[3] == "comments":
                     memo_id = parts[2]
-                    return self._send(200, {"memos": list(state.comments.get(memo_id, []))})
+                    query = parse_qs(parsed.query)
+                    token = query.get("pageToken", [""])[0]
+                    state.comment_page_tokens.append(token)
+                    comments = state.comments.get(memo_id, [])
+                    offset = int(token or 0)
+                    end = offset + int(query.get("pageSize", [str(len(comments) or 1)])[0])
+                    return self._send(200, {
+                        "memos": comments[offset:end],
+                        "nextPageToken": str(end) if end < len(comments) else "",
+                    })
             self._send(404, {"error": "not found"})
 
         def do_POST(self) -> None:
@@ -85,6 +98,7 @@ def _start_mock_upstream(state: MockBackendState, expected_memos_token: str = "m
                 body = self._read_json()
                 with state.lock:
                     state.ai_calls.append(body)
+                    state.on_ai_request()
                     content_str = (
                         state.ai_raw_content
                         if state.ai_raw_content is not None
@@ -103,10 +117,10 @@ def _start_mock_upstream(state: MockBackendState, expected_memos_token: str = "m
                 memo_id = parts[2]
                 body = self._read_json()
                 with state.lock:
+                    state.patch_calls.append((memo_id, body["content"]))
                     if memo_id not in state.memos:
                         return self._send(404, {"error": "missing memo"})
                     state.memos[memo_id]["content"] = body["content"]
-                    state.patch_calls.append((memo_id, body["content"]))
                     return self._send(200, state.memos[memo_id])
             self._send(400, {"error": "bad patch"})
 
@@ -119,6 +133,104 @@ def _start_mock_upstream(state: MockBackendState, expected_memos_token: str = "m
 
 
 class EnricherUnitTests(unittest.TestCase):
+    def test_reread_after_ai_skips_archived_ready_or_deleted_memos(self) -> None:
+        for state_after_ai in ("synthesized", "ready", "deleted"):
+            with self.subTest(state=state_after_ai):
+                state = MockBackendState()
+                state.memos["clip"] = {"name": "memos/clip", "content": "#rewind/pending\n\nOriginal"}
+                original = dict(state.memos["clip"])
+
+                def concurrent_change():
+                    if state_after_ai == "deleted":
+                        del state.memos["clip"]
+                    else:
+                        state.memos["clip"]["content"] = f"#rewind/{state_after_ai}\n\nUser change"
+
+                state.on_ai_request = concurrent_change
+                srv, base = _start_mock_upstream(state)
+                with srv:
+                    try:
+                        svc = enricher.EnricherService(base, "memos-tok", f"{base}/v1", "ai-tok", "fixture")
+                        self.assertEqual(svc.process_memo(original), "skipped")
+                        self.assertEqual(len(state.ai_calls), 1)
+                        self.assertEqual(state.patch_calls, [])
+                    finally:
+                        srv.shutdown()
+
+    def test_reread_after_ai_uses_fresh_tags_source_body_and_place(self) -> None:
+        for user_place in ("", " #project/manual"):
+            with self.subTest(place=user_place):
+                state = MockBackendState()
+                state.memos["clip"] = {"name": "memos/clip", "content": "#rewind/pending #source/web\n\nOriginal"}
+                state.memos["place"] = {"name": "memos/place", "content": _place_memo("project/auto", "Auto")}
+                state.ai_response["places"] = ["project/auto"]
+                verbatim = "\r\n  更新 e\u0301\r\n\t#rewind/pending  \r\n"
+                source = "> **Source:** [Edited](https://example.test/edited)"
+                fresh = f"#rewind/pending #source/web #color/amber #rewind/original #custom{user_place}\r\n\r\n{source}\r\n\r\n{verbatim}"
+                state.on_ai_request = lambda: state.memos["clip"].update(content=fresh)
+                srv, base = _start_mock_upstream(state)
+                with srv:
+                    try:
+                        svc = enricher.EnricherService(base, "memos-tok", f"{base}/v1", "ai-tok", "fixture")
+                        self.assertEqual(svc.reconcile_once(), 1)
+                        [(memo_id, content)] = state.patch_calls
+                        self.assertEqual(memo_id, "clip")
+                        self.assertEqual(
+                            content.splitlines()[0],
+                            "#rewind/ready #source/web #color/amber #rewind/original #custom" + (user_place or " #project/auto"),
+                        )
+                        self.assertEqual(content.split("\n\n", 2)[1].splitlines()[-1], source)
+                        self.assertEqual(content.split("\n\n", 2)[2].encode("utf-8"), verbatim.encode("utf-8"))
+                    finally:
+                        srv.shutdown()
+
+    def test_failed_enrichment_backs_off_and_caps_attempts_per_revision(self) -> None:
+        state = MockBackendState()
+        state.memos["clip"] = {"name": "memos/clip", "content": "#rewind/pending\n\nOriginal", "updateTime": "first"}
+        state.ai_raw_content = "unusable response"
+        now = [1_000.0]
+        srv, base = _start_mock_upstream(state)
+        with srv:
+            try:
+                svc = enricher.EnricherService(base, "memos-tok", f"{base}/v1", "ai-tok", "fixture", clock=lambda: now[0])
+                with patch("sys.stderr"):
+                    self.assertEqual(svc.reconcile_once(), 0)
+                    for failures, delay in enumerate((30, 60, 120, 240), start=1):
+                        now[0] += delay - 1
+                        self.assertEqual(svc.reconcile_once(), 0)
+                        self.assertEqual(len(state.ai_calls), failures)
+                        now[0] += 1
+                        self.assertEqual(svc.reconcile_once(), 0)
+                        self.assertEqual(len(state.ai_calls), failures + 1)
+                now[0] += 86_400
+                self.assertEqual(svc.reconcile_once(), 0)
+                self.assertEqual(len(state.ai_calls), 5)
+                self.assertEqual(state.patch_calls, [])
+                state.memos["clip"]["updateTime"] = "second"
+                state.ai_raw_content = None
+                self.assertEqual(svc.reconcile_once(), 1)
+                self.assertEqual(len(state.ai_calls), 6)
+            finally:
+                srv.shutdown()
+
+    def test_comment_pagination_skips_notes_and_truncates_context(self) -> None:
+        state = MockBackendState()
+        state.memos["clip"] = {"name": "memos/clip", "content": "#rewind/pending #rewind/has-ctx\n\nOriginal"}
+        note = {"content": f"<!-- rewind-note-v1 -->\n\nQuoted:\n{enricher.CONTEXT_MARKER}\nNot context"}
+        self.assertIsNone(enricher.extract_context_comment({"memos": [note]}))
+        context = "有效语境" + "字" * 4100
+        state.comments["clip"] = [note] * 50 + [{"content": f" \r\n\t{enricher.CONTEXT_MARKER}\n{context}"}]
+        srv, base = _start_mock_upstream(state)
+        with srv:
+            try:
+                svc = enricher.EnricherService(base, "memos-tok", f"{base}/v1", "ai-tok", "fixture")
+                self.assertEqual(svc.reconcile_once(), 1)
+                self.assertEqual(state.comment_page_tokens, ["", "50"])
+                prompt = json.loads(state.ai_calls[0]["messages"][1]["content"])
+                self.assertEqual(prompt["captured_chat_context"], context[:4000])
+            finally:
+                srv.shutdown()
+
     def test_reconcile_enriches_pending_memo_beyond_first_page(self) -> None:
         state = MockBackendState()
         for index in range(50):
@@ -1139,12 +1251,13 @@ class PlaceVocabularyTests(unittest.TestCase):
     def test_parse_place_memo_wire_format(self) -> None:
         self.assertEqual(
             enricher.parse_place_memo(_place_memo("project/paper-02", "著作权法的身体预设", "论文02, 身体预设, embodiment")),
-            {"place": "project/paper-02", "title": "著作权法的身体预设", "aliases": ["论文02", "身体预设", "embodiment"], "active": True},
+            {"place": "project/paper-02", "title": "著作权法的身体预设", "aliases": ["论文02", "身体预设", "embodiment"],
+             "ref": "Linear XWR-12", "active": True},
         )
         crlf = _place_memo("person/zhang-san", "张三", status="archived").replace("\n", "\r\n")
         self.assertEqual(
             enricher.parse_place_memo(crlf),
-            {"place": "person/zhang-san", "title": "张三", "aliases": [], "active": False},
+            {"place": "person/zhang-san", "title": "张三", "aliases": [], "ref": "Linear XWR-12", "active": False},
         )
         rejected = [
             "#project/paper-02\n\n> **Title:** Missing marker\n",
@@ -1200,6 +1313,7 @@ class PlaceVocabularyTests(unittest.TestCase):
         }
         for memo_id, (ref, title, aliases, status) in places.items():
             state.memos[memo_id] = {"name": f"memos/{memo_id}", "content": _place_memo(ref, title, aliases, status)}
+        state.memos["p-law"]["content"] = state.memos["p-law"]["content"].replace("> **Ref:** Linear XWR-12\n", "")
         place_contents = {memo_id: state.memos[memo_id]["content"] for memo_id in places}
         state.ai_response = {
             **state.ai_response,
@@ -1216,9 +1330,9 @@ class PlaceVocabularyTests(unittest.TestCase):
         messages = state.ai_calls[0]["messages"]
         self.assertEqual(messages[0]["content"], enricher.SYSTEM_PROMPT + enricher.PLACES_PROMPT)
         self.assertEqual(json.loads(messages[1]["content"])["place_vocabulary"], [
-            {"place": "person/zhang-san", "title": "张三", "aliases": ["老张"]},
-            {"place": "project/paper-02", "title": "著作权法的身体预设", "aliases": ["论文02", "身体预设", "embodiment"]},
-            {"place": "topic/embodiment", "title": "具身", "aliases": []},
+            {"place": "person/zhang-san", "title": "张三", "aliases": ["老张"], "ref": "Linear XWR-12"},
+            {"place": "project/paper-02", "title": "著作权法的身体预设", "aliases": ["论文02", "身体预设", "embodiment"], "ref": "Linear XWR-12"},
+            {"place": "topic/embodiment", "title": "具身", "aliases": [], "ref": "Linear XWR-12"},
             {"place": "topic/law-tech", "title": "法律与技术", "aliases": []},
         ])
         content = state.memos["clip"]["content"]
@@ -1280,7 +1394,7 @@ class PlaceVocabularyTests(unittest.TestCase):
             return {"memos": [place]}
 
         svc = enricher.EnricherService("http://memos.invalid", "memos-tok", "http://ai.invalid", "ai-tok", "fixture", clock=lambda: now[0])
-        expected = [{"place": "topic/embodiment", "title": "具身", "aliases": []}]
+        expected = [{"place": "topic/embodiment", "title": "具身", "aliases": [], "ref": "Linear XWR-12"}]
         with patch.object(enricher, "_json_req", side_effect=request):
             self.assertEqual(svc.reconcile_once(), 0)
             self.assertEqual(len(list_calls), 1)

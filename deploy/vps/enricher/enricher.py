@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Literal
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlparse
 import base64, hashlib, hmac, json, os, re, sys, threading, time, urllib.request
 
@@ -34,12 +34,12 @@ SYSTEM_PROMPT_EN = (
     '"context_summary": "<1-2 English sentences>", "keywords": ["<keyword>"]}'
 )
 PLACES_PROMPT = (
-    "place_vocabulary 是用户已建立的位置列表，每项含 place（kind/slug）、title 与 aliases。"
+    "place_vocabulary 是用户已建立的位置列表，每项含 place（kind/slug）、title、aliases，可选 ref。"
     '输出 JSON 另含 "places": ["<kind/slug>"]，列出剪藏明确属于的 0 到 3 个位置，只能取 place_vocabulary 中的 place 值；'
     "不确定时输出空数组。"
 )
 PLACES_PROMPT_EN = (
-    " place_vocabulary lists the user's existing places; each entry has place (kind/slug), title, and aliases. "
+    " place_vocabulary lists the user's existing places; each entry has place (kind/slug), title, aliases, and an optional ref. "
     'Also output "places": ["<kind/slug>"] with 0 to 3 places the clip clearly belongs to, using only place values from place_vocabulary; '
     "output an empty array when unsure."
 )
@@ -47,6 +47,7 @@ PLACE_TAG = "#rewind/place"
 PLACE_CACHE_SECONDS = 60.0
 MAX_PLACES_PER_CLIP = 3
 MAX_PLACE_SLUG_LENGTH = 28
+MAX_ENRICH_ATTEMPTS = 5
 _PLACE_REF_RE = re.compile(r"(?:project|topic|person)/[a-z0-9]+(?:-[a-z0-9]+)*")
 _PLACE_HEADER_RE = re.compile(r"^> \*\*(Title|Aliases|Ref|Status):\*\*[ \t]*(.*?)[ \t]*$")
 
@@ -207,12 +208,15 @@ def parse_place_memo(content: str) -> dict | None:
         if not match:
             break
         headers.setdefault(match.group(1), match.group(2))
-    return {
+    place = {
         "place": refs[0],
         "title": headers.get("Title", ""),
         "aliases": [a.strip() for a in headers.get("Aliases", "").split(",") if a.strip()],
         "active": headers.get("Status", "active").lower() != "archived",
     }
+    if ref := headers.get("Ref"):
+        place["ref"] = ref
+    return place
 
 
 def select_places(raw: object, vocabulary: list[dict]) -> list[str]:
@@ -239,8 +243,16 @@ def append_place_tags(tag_line: str, places: list[str]) -> str:
     return " ".join(tokens)
 
 
+def _has_place_tag(tag_line: str) -> bool:
+    return any(tok.startswith("#") and _place_ref(tok) for tok in tag_line.split())
+
+
 def extract_context_comment(payload: dict) -> str | None:
-    return next((m.get("content", "") for m in (payload.get("memos") or payload.get("comments") or []) if CONTEXT_MARKER in m.get("content", "")), None)
+    for comment in payload.get("memos") or payload.get("comments") or []:
+        content = comment.get("content") or ""
+        if content.lstrip().startswith(CONTEXT_MARKER):
+            return content
+    return None
 
 
 def _line(val: object, fallback: str) -> str:
@@ -346,27 +358,35 @@ class EnricherService:
     _wake: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _stop: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
     _places_cache: tuple[float, list[dict]] | None = field(default=None, init=False, repr=False)
+    _failures: dict[str, tuple[str | None, int, float]] = field(default_factory=dict, init=False, repr=False)
 
     def _base_url(self) -> str:
         return re.sub(r"/api(?:/v1)?(?:/memos)?$", "", self.memos_url.strip().rstrip("/"), flags=re.IGNORECASE).rstrip("/")
 
-    def _list_memos(self):
-        page_token = ""
+    def _list_pages(self, first_page_url: str):
+        url = first_page_url
+        seen_tokens = set()
         while True:
-            query = {"pageSize": 50}
-            if page_token:
-                query["pageToken"] = page_token
-            page = _json_req("GET", f"{self._base_url()}/api/memos?{urlencode(query)}", self.memos_token)
-            yield from page.get("memos", [])
+            page = _json_req("GET", url, self.memos_token)
+            yield page
             page_token = page.get("nextPageToken")
             if not page_token:
                 return
+            if page_token in seen_tokens:
+                raise ValueError("Repeated Memos pagination token")
+            seen_tokens.add(page_token)
+            url = f"{first_page_url}&{urlencode({'pageToken': page_token})}"
+
+    def _list_memos(self):
+        for page in self._list_pages(f"{self._base_url()}/api/memos?pageSize=50"):
+            yield from page.get("memos", [])
 
     def _store_places(self, place_memos: list[dict]) -> list[dict]:
         by_ref: dict[str, dict] = {}
         for p in place_memos:
             if p["active"]:
-                by_ref.setdefault(p["place"], {"place": p["place"], "title": p["title"], "aliases": p["aliases"]})
+                entry = {key: p[key] for key in ("place", "title", "aliases", "ref") if key in p}
+                by_ref.setdefault(p["place"], entry)
         vocabulary = [by_ref[ref] for ref in sorted(by_ref)]
         self._places_cache = (self.clock(), vocabulary)
         return vocabulary
@@ -379,25 +399,51 @@ class EnricherService:
     def process_memo(self, memo: dict) -> str:
         parsed, name = parse_raw_memo(memo.get("content", "")), memo.get("name", "")
         if parsed is None or "/" not in name:
+            self._failures.pop(name, None)
             return "skipped"
-        base, memo_id, ctx_text = self._base_url(), quote(name.split("/", 1)[1], safe=""), ""
+        update_time = memo.get("updateTime")
+        failed_at_version, failures, retry_at = self._failures.get(name, (update_time, 0, 0.0))
+        if failed_at_version != update_time:
+            self._failures.pop(name, None)
+            failures = 0
+        elif failures >= MAX_ENRICH_ATTEMPTS:
+            return "skipped"
+        elif failures and self.clock() < retry_at:
+            return "deferred"
+
+        url = f"{self._base_url()}/api/memos/{quote(name.split('/', 1)[1], safe='')}"
+        try:
+            result = self._enrich_memo(url, memo, parsed)
+        except Exception:
+            failures += 1
+            delay = min(30 * (2 ** (failures - 1)), 3600)
+            self._failures[name] = (update_time, failures, self.clock() + delay)
+            raise
+        if result != "deferred":
+            self._failures.pop(name, None)
+        return result
+
+    def _enrich_memo(self, url: str, memo: dict, parsed: dict) -> str:
+        ctx_text = ""
         if parsed["has_ctx"]:
-            found = extract_context_comment(_json_req("GET", f"{base}/api/memos/{memo_id}/comments", self.memos_token))
+            found = next(
+                (ctx for page in self._list_pages(f"{url}/comments?pageSize=50") if (ctx := extract_context_comment(page)) is not None),
+                None,
+            )
             if found is None:
                 created_at = parse_iso_utc(memo.get("createTime"))
                 if created_at is not None and (self.clock() - created_at) < self.ctx_wait_seconds:
                     return "deferred"
             else:
-                ctx_text = found.replace(CONTEXT_MARKER, "").strip()
+                ctx_text = found.lstrip().removeprefix(CONTEXT_MARKER).strip()
         lang = resolve_summary_language(self.summary_language, parsed["verbatim_body"], ctx_text or None)
         sys_prompt = SYSTEM_PROMPT_EN if lang == "en" else SYSTEM_PROMPT
         user_input = {
             "selected_excerpt": parsed["verbatim_body"][:6000],
-            "captured_chat_context": ctx_text or None,
+            "captured_chat_context": ctx_text[:4000] or None,
             "source": parsed["source_line"] or None,
         }
-        already_placed = any(tok.startswith("#") and _place_ref(tok) for tok in parsed["ready_tag_line"].split())
-        vocabulary = [] if already_placed else self.places_vocabulary()
+        vocabulary = [] if _has_place_tag(parsed["ready_tag_line"]) else self.places_vocabulary()
         if vocabulary:
             sys_prompt += PLACES_PROMPT_EN if lang == "en" else PLACES_PROMPT
             user_input["place_vocabulary"] = vocabulary
@@ -411,14 +457,25 @@ class EnricherService:
             self.ai_api_key,
             req_payload,
         )
+        try:
+            fresh_memo = _json_req("GET", url, self.memos_token)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            exc.close()
+            return "skipped"
+        fresh = parse_raw_memo(fresh_memo.get("content", ""))
+        if fresh is None:
+            return "skipped"
         ai_meta = _parse_ai_json(ai_resp["choices"][0]["message"].get("content") or "")
-        places = select_places(ai_meta.get("places"), vocabulary)
-        placed = {**parsed, "ready_tag_line": append_place_tags(parsed["ready_tag_line"], places)}
+        if not _has_place_tag(fresh["ready_tag_line"]):
+            places = select_places(ai_meta.get("places"), vocabulary)
+            fresh["ready_tag_line"] = append_place_tags(fresh["ready_tag_line"], places)
         _json_req(
             "PATCH",
-            f"{base}/api/memos/{memo_id}?updateMask=content",
+            f"{url}?updateMask=content",
             self.memos_token,
-            {"content": build_enriched_content(placed, ai_meta, language=lang)},
+            {"content": build_enriched_content(fresh, ai_meta, language=lang)},
         )
         return "enriched"
 
