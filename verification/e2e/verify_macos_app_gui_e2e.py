@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import zlib
@@ -22,6 +23,11 @@ import zlib
 sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+E2E_DIR = Path(__file__).resolve().parent
+if str(E2E_DIR) not in sys.path:
+    sys.path.insert(0, str(E2E_DIR))
+
+import e2e_trace
 MEMOS_SERVER_SCRIPT = REPO_ROOT / "verification" / "e2e" / "sqlite_memos_server.py"
 BUILD_BUNDLE_SCRIPT = REPO_ROOT / "scripts" / "build-app-bundle.sh"
 QA_KEYCHAIN_SERVICE = "com.codingrewind.memos.qa"
@@ -538,11 +544,108 @@ def build_or_resolve_bundle(run_root: Path, provided_bundle: Path | None) -> Pat
     return dist_dir / "CodingRewind.app"
 
 
+def capture_failure_artifacts(
+    artifact_dir: Path,
+    cua: CuaClient,
+    qa_proc: subprocess.Popen | None,
+    qa_pid: int | None,
+    memos_url: str | None,
+    run_token: str,
+    checks: list[dict[str, str]],
+    exc: Exception,
+) -> None:
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    secrets_to_scrub = (run_token, "bad-qa-token")
+    captured_files: list[str] = []
+    capture_errors: list[str] = []
+
+    if qa_pid is not None and qa_proc is not None and qa_proc.poll() is None:
+        try:
+            windows = cua.list_windows(qa_pid)
+            snapshots: list[dict] = []
+            for win in windows[:8]:
+                wid = win.get("window_id")
+                bounds = win.get("bounds") or {}
+                if wid is None:
+                    continue
+                if not win.get("is_on_screen") and float(bounds.get("width") or 0) < 80.0:
+                    continue
+                try:
+                    state = cua.call(
+                        "get_window_state",
+                        {
+                            "pid": qa_pid,
+                            "window_id": int(wid),
+                            "include_screenshot": False,
+                            "tree_format": "both",
+                            "max_elements": 600,
+                        },
+                    )
+                    snapshots.append({"window": win, "state": state})
+                except Exception as snap_exc:
+                    capture_errors.append(f"window_state({wid}): {snap_exc}")
+            sanitized_ax = e2e_trace.redact_ax_tree(
+                {"pid": qa_pid, "windows": windows, "snapshots": snapshots},
+                extra_secrets=secrets_to_scrub,
+            )
+            (artifact_dir / "ax_snapshot.json").write_text(
+                json.dumps(sanitized_ax, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            captured_files.append("ax_snapshot.json")
+        except Exception as ax_exc:
+            capture_errors.append(f"ax_snapshot: {ax_exc}")
+
+    if memos_url:
+        try:
+            status, payload = http_json(f"{memos_url}/api/memos?pageSize=50", run_token)
+            sanitized_memos = e2e_trace.redact_obj(
+                {
+                    "url": f"{memos_url}/api/memos?pageSize=50",
+                    "status": status,
+                    "payload": payload,
+                },
+                extra_secrets=secrets_to_scrub,
+            )
+            (artifact_dir / "memos_snapshot.json").write_text(
+                json.dumps(sanitized_memos, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            captured_files.append("memos_snapshot.json")
+        except Exception as memos_exc:
+            capture_errors.append(f"memos_snapshot: {memos_exc}")
+
+    trace_payload = e2e_trace.redact_obj(
+        {
+            "suite": "macos-gui",
+            "ok": False,
+            "error": str(exc),
+            "traceback": traceback.format_exc(),
+            "steps": checks,
+            "artifacts": captured_files,
+            "capture_errors": capture_errors,
+        },
+        extra_secrets=secrets_to_scrub,
+    )
+    (artifact_dir / "trace.json").write_text(
+        json.dumps(trace_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Live macOS GUI E2E verification for CodingRewind.app.")
     parser.add_argument("--app-bundle", type=Path, default=None, help="Existing QA CodingRewind.app bundle path.")
+    parser.add_argument("--artifact-dir", type=Path, default=None, help="Optional directory for sanitized failure artifacts.")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report.")
     args = parser.parse_args(argv)
+
+    raw_artifact_dir = args.artifact_dir
+    if raw_artifact_dir is None:
+        env_art = os.environ.get("CODING_REWIND_E2E_ARTIFACT_DIR", "").strip()
+        if env_art:
+            raw_artifact_dir = Path(env_art)
+    artifact_dir = raw_artifact_dir.expanduser().resolve() if raw_artifact_dir is not None else None
 
     ts = int(time.time())
     run_root = REPO_ROOT / ".build" / f"verify-macos-gui-{ts}-{os.getpid()}"
@@ -559,7 +662,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"PASS [{name}]: {detail}", flush=True)
 
     memos_proc: subprocess.Popen | None = None
+    memos_url: str | None = None
     qa_proc: subprocess.Popen | None = None
+    qa_pid: int | None = None
     saved_clipboard_text: str | None = None
     clipboard_modified = False
 
@@ -1141,10 +1246,25 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ALL PASS ({len(checks)} checks): macos-app-gui-e2e")
         return 0
     except Exception as exc:
+        if artifact_dir is not None:
+            try:
+                capture_failure_artifacts(
+                    artifact_dir,
+                    cua,
+                    qa_proc,
+                    qa_pid,
+                    memos_url,
+                    run_token,
+                    checks,
+                    exc,
+                )
+            except Exception:
+                pass
+        safe_error = e2e_trace.redact_text(str(exc), (run_token, "bad-qa-token"))
         if args.json:
-            print(json.dumps({"ok": False, "suite": "macos-app-gui-e2e", "error": str(exc), "checks": checks}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": False, "suite": "macos-app-gui-e2e", "error": safe_error, "checks": checks}, ensure_ascii=False, indent=2))
         else:
-            print(f"FAIL: {exc}", file=sys.stderr)
+            print(f"FAIL: {safe_error}", file=sys.stderr)
         return 1
     finally:
         cua.end()

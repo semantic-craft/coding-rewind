@@ -279,6 +279,9 @@ if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
   else
     python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v
   fi
+  if [[ -f "${REPO_ROOT}/verification/e2e/test_live_e2e_harness.py" ]]; then
+    python3 -B -m unittest verification/e2e/test_live_e2e_harness.py -v
+  fi
 else
   echo "==> [7/9] Real SQLite Memos E2E suite (skipped: not present in this checkout)"
 fi

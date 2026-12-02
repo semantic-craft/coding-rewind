@@ -15,6 +15,7 @@ import {
   writePrivateJsonAtomic,
 } from "../../dsh-plugin/coding-rewind-dsh/lib/handoff.js";
 import * as dshHostPlugin from "../../dsh-plugin/coding-rewind-dsh/lib/index.js";
+import { captureSanitizedCdpFailure, resolveArtifactDir } from "./e2e_failure_capture.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..", "..");
@@ -59,6 +60,12 @@ class CdpClient {
     this.ws = null;
     this.nextId = 1;
     this.pending = new Map();
+    this.listeners = new Set();
+  }
+
+  onEvent(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
 
   async connect() {
@@ -78,6 +85,13 @@ class CdpClient {
             entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`));
           } else {
             entry.resolve(msg.result);
+          }
+        } else if (typeof msg.method === "string") {
+          for (const fn of this.listeners) {
+            try {
+              fn(msg);
+            } catch {
+            }
           }
         }
       });
@@ -136,11 +150,18 @@ function parseArgs(argv) {
       }
       appBundle = path.resolve(argv[i + 1]);
       i += 1;
+    } else if (arg === "--artifact-dir") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--artifact-dir requires a path");
+      }
+      i += 1;
+    } else if (arg.startsWith("--artifact-dir=")) {
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { appBundle, jsonOutput };
+  const artifactDir = resolveArtifactDir(argv);
+  return { appBundle, jsonOutput, artifactDir };
 }
 
 function deleteQaKeychainItem() {
@@ -560,7 +581,7 @@ async function startDshHostServer(dataDir) {
   };
 }
 
-async function launchHeadlessChrome(profileDir, initialUrl) {
+async function launchHeadlessChrome(profileDir, initialUrl, consoleLogs = null) {
   fs.mkdirSync(profileDir, { recursive: true });
   const proc = spawn(
     DEFAULT_CHROME_BIN,
@@ -602,6 +623,22 @@ async function launchHeadlessChrome(profileDir, initialUrl) {
   });
 
   const pageCdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+  if (Array.isArray(consoleLogs)) {
+    pageCdp.onEvent((msg) => {
+      if (msg?.method === "Runtime.consoleAPICalled") {
+        const params = msg.params || {};
+        const args = Array.isArray(params.args)
+          ? params.args.map((a) => (a?.value !== undefined ? String(a.value) : a?.description || a?.type || "")).join(" ")
+          : "";
+        consoleLogs.push({ type: params.type || "log", text: args.slice(0, 500) });
+        if (consoleLogs.length > 80) consoleLogs.splice(0, consoleLogs.length - 80);
+      } else if (msg?.method === "Runtime.exceptionThrown") {
+        const detail = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || "exception";
+        consoleLogs.push({ type: "exception", text: String(detail).slice(0, 500) });
+        if (consoleLogs.length > 80) consoleLogs.splice(0, consoleLogs.length - 80);
+      }
+    });
+  }
   await pageCdp.connect();
   await pageCdp.send("Runtime.enable");
   await pageCdp.send("DOM.enable");
@@ -742,7 +779,7 @@ async function trustedClick(pageCdp, x, y) {
 }
 
 async function main() {
-  const { appBundle: providedBundle, jsonOutput } = parseArgs(process.argv.slice(2));
+  const { appBundle: providedBundle, jsonOutput, artifactDir } = parseArgs(process.argv.slice(2));
   const ts = Math.floor(Date.now() / 1000);
   const runRoot = path.join(REPO_ROOT, ".build", `verify-dsh-e2e-${ts}-${process.pid}`);
   const dataDir = path.join(runRoot, "data");
@@ -752,6 +789,8 @@ async function main() {
 
   const runToken = `qa-dsh-${crypto.randomBytes(12).toString("hex")}`;
   const checks = [];
+  const consoleLogs = [];
+  const networkFailures = [];
 
   function record(name, detail) {
     checks.push({ name, status: "pass", detail });
@@ -761,8 +800,10 @@ async function main() {
   }
 
   let memosHandle = null;
+  let memosUrl = "";
   let dshServer = null;
   let chromeHandle = null;
+  let activePageCdp = null;
   let qaProc = null;
 
   try {
@@ -774,7 +815,7 @@ async function main() {
     cleanupQaPreferences(QA_USERDEFAULTS_SUITE);
 
     memosHandle = await startMemosServer(runRoot, runToken);
-    const memosUrl = memosHandle.url;
+    memosUrl = memosHandle.url;
 
     const seededOrig = runCli(cliBin, dataDir, memosUrl, runToken, [
       "create",
@@ -801,8 +842,9 @@ async function main() {
     record("seed-dsh-memos", `orig=${seededOrig.id} handoff=${seededHandoff.id}`);
 
     dshServer = await startDshHostServer(dataDir);
-    chromeHandle = await launchHeadlessChrome(chromeProfileDir, `${dshServer.origin}/`);
+    chromeHandle = await launchHeadlessChrome(chromeProfileDir, `${dshServer.origin}/`, consoleLogs);
     const { pageCdp } = chromeHandle;
+    activePageCdp = pageCdp;
 
     await pollUntil("DSH harness client.js ready", async () => {
       return (await pageCdp.evalValue("Boolean(window.__dshState && window.__dshState.ready)")) === true;
@@ -951,6 +993,22 @@ async function main() {
     } else {
       console.log(`ALL PASS (${checks.length} checks): dsh-bridge-e2e`);
     }
+  } catch (err) {
+    if (artifactDir) {
+      await captureSanitizedCdpFailure({
+        pageCdp: activePageCdp,
+        outDir: artifactDir,
+        suite: "dsh-bridge-e2e",
+        error: err,
+        extraSecrets: [runToken],
+        steps: checks,
+        consoleLogs,
+        networkFailures,
+        memosUrl,
+        memosToken: runToken,
+      });
+    }
+    throw err;
   } finally {
     if (chromeHandle) {
       try {
