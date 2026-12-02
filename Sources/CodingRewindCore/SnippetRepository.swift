@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import os
 
 public enum SnippetStatus: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case pending
@@ -438,6 +439,7 @@ public struct SnippetQuery: Equatable, Sendable {
     public var place: PlaceRef?
     public var unplaced: Bool
     public var color: SnippetColor?
+    public let conversationID: String?
     public var resultLimit: SnippetResultLimit
 
     public init(
@@ -448,6 +450,7 @@ public struct SnippetQuery: Equatable, Sendable {
         place: PlaceRef? = nil,
         unplaced: Bool = false,
         color: SnippetColor? = nil,
+        conversationID: String? = nil,
         resultLimit: SnippetResultLimit = .clamped(50)
     ) {
         self.windowHours = windowHours
@@ -457,6 +460,7 @@ public struct SnippetQuery: Equatable, Sendable {
         self.place = place
         self.unplaced = unplaced
         self.color = color
+        self.conversationID = conversationID
         switch resultLimit {
         case .bounded(let count):
             self.resultLimit = .clamped(count)
@@ -473,6 +477,7 @@ public struct SnippetQuery: Equatable, Sendable {
         place: PlaceRef? = nil,
         unplaced: Bool = false,
         color: SnippetColor? = nil,
+        conversationID: String? = nil,
         limit: Int
     ) {
         self.init(
@@ -483,10 +488,21 @@ public struct SnippetQuery: Equatable, Sendable {
             place: place,
             unplaced: unplaced,
             color: color,
+            conversationID: conversationID,
             resultLimit: .clamped(limit)
         )
     }
 }
+
+public struct LibrarySnapshot: Equatable, Sendable {
+    public let snippets: [SnippetRecord]
+    public let places: [PlaceRecord]
+    public let hotCards: [RewindCard]
+    public let resolution: SnippetResolutionMode
+    public let pendingOutboxCount: Int
+}
+
+package typealias LibrarySnapshotCache = OSAllocatedUnfairLock<(snapshot: LibrarySnapshot, expires: ContinuousClock.Instant)?>
 
 public struct SnippetQueryResult: Codable, Equatable, Sendable {
     public let snippets: [SnippetRecord]
@@ -538,6 +554,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public let credentialTimeoutSeconds: TimeInterval
     private let preResolvedBaseURL: URL?
     private let preResolvedToken: DeveloperCredentialsResolver.TokenResolution?
+    private let snapshotCache: LibrarySnapshotCache?
     private let executableValidator: DeveloperCredentialsResolver.ExecutableValidator
 
     private var outbox: OfflineOutbox {
@@ -588,6 +605,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         credentialTimeoutSeconds: TimeInterval = 10.0,
         preResolvedBaseURL: URL? = nil,
         preResolvedToken: DeveloperCredentialsResolver.TokenResolution? = nil,
+        snapshotCache: LibrarySnapshotCache? = nil,
         executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
     ) {
         self.paths = paths
@@ -597,6 +615,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         self.credentialTimeoutSeconds = credentialTimeoutSeconds
         self.preResolvedBaseURL = preResolvedBaseURL
         self.preResolvedToken = preResolvedToken
+        self.snapshotCache = snapshotCache
         self.executableValidator = executableValidator
     }
 
@@ -620,99 +639,56 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listSnippets(_ query: SnippetQuery = SnippetQuery(), now: Date = Date()) async throws -> SnippetQueryResult {
-        guard let baseURL = memosBaseURL else {
-            let outboxEntries = outbox.loadEntries()
-            return buildLocalQueryResult(
-                query: query,
-                now: now,
-                outboxEntries: outboxEntries,
-                pendingOutboxCount: outboxEntries.count,
-                resolution: .localOnly
-            )
-        }
+        let snapshot = try await loadLibrarySnapshot(now: now)
+        return SnippetQueryResult(
+            snippets: Self.applyQuery(query, to: snapshot.snippets, places: snapshot.places, now: now),
+            resolution: snapshot.resolution,
+            pendingOutboxCount: snapshot.pendingOutboxCount
+        )
+    }
 
+    public func fetchLibrarySnapshot(includeArchivedPlaces: Bool = true, now: Date = Date()) async throws -> LibrarySnapshot {
+        let snapshot = try await loadLibrarySnapshot(now: now, updateHotCache: true)
+        guard !includeArchivedPlaces else { return snapshot }
+        return LibrarySnapshot(
+            snippets: snapshot.snippets, places: snapshot.places.filter { !$0.archived },
+            hotCards: snapshot.hotCards, resolution: snapshot.resolution, pendingOutboxCount: snapshot.pendingOutboxCount
+        )
+    }
+
+    private func loadLibrarySnapshot(now: Date, updateHotCache: Bool = false) async throws -> LibrarySnapshot {
+        guard let baseURL = memosBaseURL else {
+            return buildLibrarySnapshot(now: now, resolution: .localOnly)
+        }
         let token: String
         switch resolveToken() {
         case .resolved(let resolvedToken):
             token = resolvedToken
         case .developerCredentialsFailed(let failure):
-            let outboxEntries = outbox.loadEntries()
-            return buildLocalQueryResult(
-                query: query,
-                now: now,
-                outboxEntries: outboxEntries,
-                pendingOutboxCount: outboxEntries.count,
-                resolution: .offlineFallback(reason: failure.localizedDescription(in: .en))
-            )
+            return buildLibrarySnapshot(now: now, resolution: .offlineFallback(reason: failure.localizedDescription(in: .en)))
         case .missing:
-            if isQAMode {
-                throw RewindError.missingCredentials
-            }
-            let outboxEntries = outbox.loadEntries()
-            if environment[KeychainTokenStore.disableKeychainFallbackEnvironmentKey] == "1" {
-                return buildLocalQueryResult(
-                    query: query,
-                    now: now,
-                    outboxEntries: outboxEntries,
-                    pendingOutboxCount: outboxEntries.count,
-                    resolution: .offlineFallback(reason: "Developer credentials unavailable; Keychain fallback disabled.")
-                )
-            }
-            return buildLocalQueryResult(
-                query: query,
-                now: now,
-                outboxEntries: outboxEntries,
-                pendingOutboxCount: outboxEntries.count,
-                resolution: .localOnly
-            )
+            if isQAMode { throw RewindError.missingCredentials }
+            let resolution: SnippetResolutionMode = environment[KeychainTokenStore.disableKeychainFallbackEnvironmentKey] == "1"
+                ? .offlineFallback(reason: "Developer credentials unavailable; Keychain fallback disabled.") : .localOnly
+            return buildLibrarySnapshot(now: now, resolution: resolution)
         }
 
+        if !updateHotCache, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
+            return cached.snapshot
+        }
+        let previousPlaces = try? Data(contentsOf: paths.placesCacheFileURL)
+        let previousCards = updateHotCache ? (try? Data(contentsOf: paths.hotCacheFileURL)) : nil
         do {
-            let remoteDTOs = try await client.listAllMemos(baseURL: baseURL, token: token)
-            let freshOutboxEntries = outbox.loadEntries()
-            var recordsByID: [String: SnippetRecord] = [:]
-
-            for dto in remoteDTOs {
-                guard let created = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
-                    ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601) else {
-                    continue
-                }
-                if let record = MemosWireFormat.parseSnippetRecord(
-                    id: dto.name,
-                    rawContent: dto.content,
-                    createdAt: created,
-                    dataOrigin: .remote
-                ) {
-                    recordsByID[record.id] = record
-                }
+            let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
+            let snapshot = buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
+            try? placesCache.saveSnapshot(snapshot.places, replacing: previousPlaces)
+            if updateHotCache {
+                try? hotCache.saveSnapshot(snapshot.hotCards, replacing: previousCards)
             }
-
-            for entry in freshOutboxEntries where recordsByID[entry.clientClipId] == nil {
-                if let pendingRecord = MemosWireFormat.parseSnippetRecord(
-                    id: entry.clientClipId,
-                    rawContent: entry.memoContent,
-                    createdAt: entry.createdAt,
-                    dataOrigin: .offlinePending
-                ) {
-                    recordsByID[pendingRecord.id] = pendingRecord
-                }
-            }
-
-            let filtered = Self.applyQuery(query, to: Array(recordsByID.values), now: now)
-            return SnippetQueryResult(
-                snippets: filtered,
-                resolution: .online,
-                pendingOutboxCount: freshOutboxEntries.count
-            )
+            snapshotCache?.withLock { $0 = (snapshot, ContinuousClock.now + .seconds(5)) }
+            return snapshot
         } catch {
-            let freshOutboxEntries = outbox.loadEntries()
-            return buildLocalQueryResult(
-                query: query,
-                now: now,
-                outboxEntries: freshOutboxEntries,
-                pendingOutboxCount: freshOutboxEntries.count,
-                resolution: .offlineFallback(reason: Self.describeFallbackReason(error))
-            )
+            return buildLibrarySnapshot(now: now, resolution: .offlineFallback(reason: Self.describeFallbackReason(error)))
         }
     }
 
@@ -1184,42 +1160,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listPlaces(includeArchived: Bool = false) async throws -> PlaceListResult {
-        func cached(_ resolution: SnippetResolutionMode) -> PlaceListResult {
-            PlaceListResult(places: Self.visiblePlaces(placesCache.load(), includeArchived: includeArchived), resolution: resolution)
-        }
-        guard let baseURL = memosBaseURL else {
-            return cached(.localOnly)
-        }
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            return cached(.offlineFallback(reason: failure.localizedDescription(in: .en)))
-        case .missing:
-            if isQAMode {
-                throw RewindError.missingCredentials
-            }
-            return cached(.localOnly)
-        }
-
-        let remoteDTOs: [MemoWireDTO]
-        do {
-            remoteDTOs = try await client.listAllMemos(baseURL: baseURL, token: token)
-        } catch {
-            return cached(.offlineFallback(reason: Self.describeFallbackReason(error)))
-        }
-        var placesByRef: [PlaceRef: PlaceRecord] = [:]
-        for dto in remoteDTOs {
-            guard let place = MemosWireFormat.parsePlaceMemo(dto.content)?.place else { continue }
-            let memoID = dto.name.hasPrefix("memos/") ? String(dto.name.dropFirst("memos/".count)) : dto.name
-            if placesByRef[place.ref] == nil || memoID == place.ref.memoID {
-                placesByRef[place.ref] = place
-            }
-        }
-        let allPlaces = Array(placesByRef.values)
-        try? placesCache.save(allPlaces)
-        return PlaceListResult(places: Self.visiblePlaces(allPlaces, includeArchived: includeArchived), resolution: .online)
+        let snapshot = try await loadLibrarySnapshot(now: Date())
+        return PlaceListResult(
+            places: snapshot.places.filter { includeArchived || !$0.archived },
+            resolution: snapshot.resolution
+        )
     }
 
     public func upsertPlace(_ place: PlaceRecord) async throws -> PlaceRecord {
@@ -1259,12 +1204,6 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         }
         try? placesCache.upsert(saved)
         return saved
-    }
-
-    private static func visiblePlaces(_ places: [PlaceRecord], includeArchived: Bool) -> [PlaceRecord] {
-        places
-            .filter { includeArchived || !$0.archived }
-            .sorted { $0.ref < $1.ref }
     }
 
     private func finalizePendingDeletion(
@@ -1422,40 +1361,59 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         throw RewindError.snippetNotFound(normalizedID)
     }
 
-    private func buildLocalQueryResult(
-        query: SnippetQuery,
-        now: Date,
-        outboxEntries: [OutboxEntry],
-        pendingOutboxCount: Int,
-        resolution: SnippetResolutionMode
-    ) -> SnippetQueryResult {
-        var recordsByID: [String: SnippetRecord] = [:]
-        for card in hotCache.loadCards(now: now) {
-            let origin: SnippetDataOrigin = card.isOfflinePending ? .offlinePending : .localCache
-            if let record = MemosWireFormat.parseSnippetRecord(
-                id: card.id,
-                rawContent: card.rawContent,
-                createdAt: card.createdAt,
-                dataOrigin: origin
-            ) {
-                recordsByID[record.id] = record
+    private func buildLibrarySnapshot(
+        now: Date, resolution: SnippetResolutionMode, memos: [MemoWireDTO]? = nil
+    ) -> LibrarySnapshot {
+        var snippets: [String: SnippetRecord] = [:]
+        var places: [PlaceRef: PlaceRecord] = [:]
+        var cards: [String: RewindCard] = [:]
+        let cutoff = now.addingTimeInterval(-RewindCard.hotWindowSeconds)
+        func addSnippet(id: String, content: String, createdAt: Date, origin: SnippetDataOrigin, canBeHot: Bool = true) {
+            guard let record = MemosWireFormat.parseSnippetRecord(
+                id: id, rawContent: content, createdAt: createdAt, dataOrigin: origin
+            ) else { return }
+            snippets[record.id] = record
+            cards[record.id] = nil
+            guard canBeHot, createdAt >= cutoff, record.status != .synthesized else { return }
+            cards[record.id] = RewindCard(
+                id: record.id, rawContent: content, status: record.status == .ready ? .ready : .pending,
+                sourcePlatform: record.sourcePlatform, title: record.title, sessionTopic: record.sessionTopic,
+                contextSummary: record.contextSummary, keywords: record.keywords, sourceTitle: record.sourceTitle,
+                sourceURL: record.sourceURL, verbatimText: record.verbatimText, createdAt: record.createdAt,
+                isOfflinePending: origin == .offlinePending, messageAnchor: record.messageAnchor
+            )
+        }
+        if let memos {
+            for dto in memos {
+                if let place = MemosWireFormat.parsePlaceMemo(dto.content)?.place {
+                    if places[place.ref] == nil || [place.ref.memoID, "memos/\(place.ref.memoID)"].contains(dto.name) {
+                        places[place.ref] = place
+                    }
+                } else {
+                    let created = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
+                    if let date = created ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601) {
+                        addSnippet(id: dto.name, content: dto.content, createdAt: date, origin: .remote, canBeHot: created != nil)
+                    }
+                }
+            }
+        } else {
+            for place in placesCache.load() { places[place.ref] = place }
+            for card in hotCache.loadCards(now: now) {
+                addSnippet(
+                    id: card.id, content: card.rawContent, createdAt: card.createdAt,
+                    origin: card.isOfflinePending ? .offlinePending : .localCache
+                )
             }
         }
-        for entry in outboxEntries {
-            if let record = MemosWireFormat.parseSnippetRecord(
-                id: entry.clientClipId,
-                rawContent: entry.memoContent,
-                createdAt: entry.createdAt,
-                dataOrigin: .offlinePending
-            ) {
-                recordsByID[record.id] = record
-            }
+        let entries = outbox.loadEntries()
+        for entry in entries where snippets[entry.clientClipId]?.dataOrigin != .remote {
+            addSnippet(id: entry.clientClipId, content: entry.memoContent, createdAt: entry.createdAt, origin: .offlinePending)
         }
-        let filtered = Self.applyQuery(query, to: Array(recordsByID.values), now: now)
-        return SnippetQueryResult(
-            snippets: filtered,
-            resolution: resolution,
-            pendingOutboxCount: pendingOutboxCount
+        return LibrarySnapshot(
+            snippets: snippets.values.sorted(by: Self.newestFirst),
+            places: places.values.sorted { $0.ref < $1.ref },
+            hotCards: cards.values.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt },
+            resolution: resolution, pendingOutboxCount: entries.count
         )
     }
 
@@ -1505,81 +1463,66 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         throw RewindError.snippetNotFound(normalizedID)
     }
 
-    private static func applyQuery(_ query: SnippetQuery, to records: [SnippetRecord], now: Date) -> [SnippetRecord] {
-        let cutoff: Date? = query.windowHours.map { now.addingTimeInterval(-max(0, $0) * 3600) }
-        let trimmedPlatform = query.sourcePlatform?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let platformFilter = (trimmedPlatform?.isEmpty == false) ? trimmedPlatform : nil
-        let trimmedSearch = query.searchText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let needle = (trimmedSearch?.isEmpty == false) ? trimmedSearch!.lowercased() : nil
+    private static func newestFirst(_ lhs: SnippetRecord, _ rhs: SnippetRecord) -> Bool {
+        lhs.createdAt == rhs.createdAt ? lhs.id < rhs.id : lhs.createdAt > rhs.createdAt
+    }
 
-        let filtered = records.filter { record in
-            if let cutoff, record.createdAt < cutoff {
-                return false
-            }
+    private static func applyQuery(
+        _ query: SnippetQuery, to records: [SnippetRecord], places: [PlaceRecord], now: Date
+    ) -> [SnippetRecord] {
+        let cutoff = query.windowHours.map { now.addingTimeInterval(-max(0, $0) * 3600) }
+        let platform = query.sourcePlatform?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let conversationID = query.conversationID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let terms = (query.searchText ?? "").lowercased().split(whereSeparator: \.isWhitespace)
+        let placesByRef = Dictionary(uniqueKeysWithValues: places.map { ($0.ref, $0) })
+
+        let ranked = records.compactMap { record -> (record: SnippetRecord, score: Int)? in
+            if let cutoff, record.createdAt < cutoff { return nil }
             switch query.status {
-            case .active:
-                if record.status != .ready && record.status != .pending {
-                    return false
-                }
-            case .ready:
-                if record.status != .ready {
-                    return false
-                }
-            case .pending:
-                if record.status != .pending {
-                    return false
-                }
-            case .synthesized:
-                if record.status != .synthesized {
-                    return false
-                }
-            case .all:
-                break
+            case .active where record.status == .synthesized: return nil
+            case .ready where record.status != .ready: return nil
+            case .pending where record.status != .pending: return nil
+            case .synthesized where record.status != .synthesized: return nil
+            default: break
             }
-            if let platformFilter,
-               record.sourcePlatform.caseInsensitiveCompare(platformFilter) != .orderedSame {
-                return false
+            if !platform.isEmpty, record.sourcePlatform.lowercased() != platform { return nil }
+            if let place = query.place, !record.places.contains(place) { return nil }
+            if query.unplaced, !record.isUnplaced { return nil }
+            if let color = query.color, record.color != color { return nil }
+            if !conversationID.isEmpty {
+                let parsedID = SourceLocator.parse(sourceURL: record.sourceURL)?.sessionID?.lowercased()
+                let rawSource = record.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let contextID = record.conversationContext?.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard parsedID == conversationID || rawSource == conversationID || contextID == conversationID else { return nil }
             }
-            if let place = query.place, !record.places.contains(place) {
-                return false
-            }
-            if query.unplaced, !record.isUnplaced {
-                return false
-            }
-            if let color = query.color, record.color != color {
-                return false
-            }
-            if let needle {
-                let matchesField: (String?) -> Bool = { candidate in
-                    guard let candidate, !candidate.isEmpty else { return false }
-                    return candidate.lowercased().contains(needle)
-                }
-                let matched = matchesField(record.title)
-                    || matchesField(record.sessionTopic)
-                    || matchesField(record.contextSummary)
-                    || record.keywords.contains(where: { $0.lowercased().contains(needle) })
-                    || record.tags.contains(where: { $0.lowercased().contains(needle) })
-                    || matchesField(record.sourceTitle)
-                    || matchesField(record.sourceURL)
-                    || matchesField(record.verbatimText)
-                if !matched {
-                    return false
+            guard !terms.isEmpty else { return (record, 0) }
+
+            let primary = ([record.title ?? ""] + record.keywords + record.tags).map { $0.lowercased() }
+            let secondary = [record.sessionTopic ?? "", record.contextSummary ?? "", record.sourceTitle, record.sourceURL ?? ""]
+                .map { $0.lowercased() }
+            let body = record.verbatimText.lowercased()
+            var score = 0
+            for term in terms {
+                if primary.contains(where: { $0.contains(term) }) || record.places.contains(where: {
+                    $0.tag.contains(term) || placesByRef[$0]?.matches(String(term)) == true
+                }) {
+                    score += terms.count + 1
+                } else if secondary.contains(where: { $0.contains(term) }) {
+                    score += 1
+                } else if !body.contains(term) {
+                    return nil
                 }
             }
-            return true
+            return (record, score)
+        }.sorted { lhs, rhs in
+            lhs.score == rhs.score ? newestFirst(lhs.record, rhs.record) : lhs.score > rhs.score
         }
 
-        let sorted = filtered.sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt > rhs.createdAt
-            }
-            return lhs.id < rhs.id
-        }
         switch query.resultLimit {
         case .bounded(let count):
-            return Array(sorted.prefix(min(max(count, 1), 500)))
+            return ranked.prefix(min(max(count, 1), 500)).map(\.record)
         case .unbounded:
-            return sorted
+            return ranked.map(\.record)
         }
     }
 

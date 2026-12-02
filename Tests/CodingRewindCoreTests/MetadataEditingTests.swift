@@ -802,9 +802,12 @@ struct MetadataEditingTests {
             MemosWireFormat.parseMemo(id: "rw-color-1", rawContent: clearedRaw, createdAt: now, now: now)
         )
         #expect(clearedCard.color == nil)
+        let clearedRecord = try #require(MemosWireFormat.parseSnippetRecord(
+            id: "rw-color-1", rawContent: clearedRaw, createdAt: now, dataOrigin: .remote
+        ))
         let mergedClearedProjection = LibraryProjector.project(
-            hotCards: [clearedCard],
-            libraryRecords: [parsedRecord],
+            hotCards: [parsedCard],
+            libraryRecords: [clearedRecord],
             activePlaces: [PlaceRecord(ref: projectRef, title: "Alpha")],
             scope: .all,
             now: now

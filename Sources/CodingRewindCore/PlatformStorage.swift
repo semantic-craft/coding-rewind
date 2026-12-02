@@ -496,6 +496,7 @@ final class OriginalOperationLease: Sendable {
             guard fd >= 0 else { return }
             let descriptor = fd
             fd = -1
+            _ = flock(descriptor, LOCK_UN)
             close(descriptor)
         }
     }
@@ -526,7 +527,7 @@ public struct OfflineOutbox: Sendable {
     }
 
     public func enqueue(_ entry: OutboxEntry) throws {
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             var existing = loadEntries()
             if let idx = existing.firstIndex(where: { $0.clientClipId == entry.clientClipId }) {
                 let previous = existing[idx]
@@ -545,7 +546,7 @@ public struct OfflineOutbox: Sendable {
 
     @discardableResult
     public func removeEntry(clientClipId: String) throws -> Bool {
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             let current = loadEntries()
             let remaining = current.filter { $0.clientClipId != clientClipId }
             let removed = remaining.count != current.count
@@ -557,7 +558,7 @@ public struct OfflineOutbox: Sendable {
     }
 
     func replaceEntry(_ original: OutboxEntry, with updated: OutboxEntry) throws {
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             var entries = loadEntries()
             guard let index = entries.firstIndex(where: {
                 $0 == original || (original.original != nil && $0 == original.markingOriginalUploadAttempt())
@@ -572,7 +573,7 @@ public struct OfflineOutbox: Sendable {
 
     func removeEntry(matching entry: OutboxEntry) throws {
         let snapshot = entry.persistedSnapshot
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             let current = loadEntries()
             let remaining = current.filter { $0 != snapshot }
             if remaining.count != current.count {
@@ -606,7 +607,7 @@ public struct OfflineOutbox: Sendable {
             : nil
         defer { ownedLease?.release() }
         let sending = if entry.original != nil {
-            try withFileLock {
+            try OfflineOutbox.withFileLock(at: fileURL) {
                 var current = loadEntries()
                 let marked = entry.markingOriginalUploadAttempt()
                 guard let index = current.firstIndex(where: { $0 == entry || $0 == marked }) else {
@@ -655,7 +656,7 @@ public struct OfflineOutbox: Sendable {
             }
         }
 
-        let remaining = try withFileLock {
+        let remaining = try OfflineOutbox.withFileLock(at: fileURL) {
             let current = loadEntries()
             let remaining = current.filter { sentEntries[$0.clientClipId] != $0 }
             if remaining.count != current.count {
@@ -666,10 +667,10 @@ public struct OfflineOutbox: Sendable {
         return (flushed, remaining)
     }
 
-    private func withFileLock<T>(_ operation: () throws -> T) throws -> T {
+    fileprivate static func withFileLock<T>(at fileURL: URL, _ operation: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let lockURL = fileURL.appendingPathExtension("lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else {
             throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
         }
@@ -707,47 +708,52 @@ public struct HotCache: Sendable {
     }
 
     public func loadCards(now: Date = Date()) -> [RewindCard] {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
-            return []
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let cards = try? decoder.decode([RewindCard].self, from: data) else {
-            return []
-        }
-        return hotCards(cards, now: now)
+        hotCards(readCards(), now: now)
     }
 
     public func saveCards(_ cards: [RewindCard], now: Date = Date()) throws {
-        let hot = hotCards(cards, now: now)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        let data = try encoder.encode(hot)
-        try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            try writeCards(hotCards(cards, now: now))
+        }
+    }
+
+    func saveSnapshot(_ cards: [RewindCard], replacing previous: Data?) throws {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            guard (try? Data(contentsOf: fileURL)) == previous else { return }
+            try writeCards(cards)
+        }
     }
 
     public func upsertCard(_ card: RewindCard, now: Date = Date()) throws {
-        var existing = loadCards(now: now).filter { $0.id != card.id }
-        existing.insert(card, at: 0)
-        try saveCards(existing, now: now)
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            let existing = readCards().filter { $0.id != card.id }
+            try writeCards(hotCards([card] + existing, now: now))
+        }
     }
 
     @discardableResult
     public func removeCard(id: String) throws -> Bool {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return false }
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            let cards = readCards()
+            let remaining = cards.filter { $0.id != id }
+            guard remaining.count != cards.count else { return false }
+            try writeCards(remaining)
+            return true
+        }
+    }
+
+    private func readCards() -> [RewindCard] {
+        guard let data = try? Data(contentsOf: fileURL) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let cards = try? decoder.decode([RewindCard].self, from: data) else { return false }
-        let remaining = cards.filter { $0.id != id }
-        let removed = remaining.count != cards.count
-        guard removed else { return false }
+        return (try? decoder.decode([RewindCard].self, from: data)) ?? []
+    }
+
+    private func writeCards(_ cards: [RewindCard]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        let encoded = try encoder.encode(remaining)
-        try AtomicFile.writeData(encoded, to: fileURL, permissions: 0o600)
-        return true
+        try AtomicFile.writeData(encoder.encode(cards), to: fileURL, permissions: 0o600)
     }
 
     private func hotCards(_ cards: [RewindCard], now: Date) -> [RewindCard] {
@@ -759,7 +765,9 @@ public struct HotCache: Sendable {
                 now: now,
                 isOfflinePending: card.isOfflinePending
             )
-        }.sorted { $0.createdAt > $1.createdAt }
+        }.sorted {
+            $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+        }
     }
 }
 
@@ -778,14 +786,29 @@ public struct PlacesCache: Sendable {
     }
 
     public func save(_ places: [PlaceRecord]) throws {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            try writePlaces(places)
+        }
+    }
+
+    func saveSnapshot(_ places: [PlaceRecord], replacing previous: Data?) throws {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            guard (try? Data(contentsOf: fileURL)) == previous else { return }
+            try writePlaces(places)
+        }
+    }
+
+    public func upsert(_ place: PlaceRecord) throws {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            try writePlaces(load().filter { $0.ref != place.ref } + [place])
+        }
+    }
+
+    private func writePlaces(_ places: [PlaceRecord]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(places.sorted { $0.ref < $1.ref })
         try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
-    }
-
-    public func upsert(_ place: PlaceRecord) throws {
-        try save(load().filter { $0.ref != place.ref } + [place])
     }
 }
 
@@ -806,7 +829,7 @@ public struct LocalNotesStore: Sendable {
 
     public func appendNote(_ note: SnippetNote, for snippetID: String) throws {
         let normalized = try MemosWireFormat.normalizeSnippetID(snippetID)
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             var all = loadAll()
             var list = all[normalized] ?? []
             if let idx = list.firstIndex(where: { $0.id == note.id }) {
@@ -822,7 +845,7 @@ public struct LocalNotesStore: Sendable {
     @discardableResult
     public func removeNotes(for snippetID: String) throws -> Bool {
         let normalized = try MemosWireFormat.normalizeSnippetID(snippetID)
-        return try withFileLock {
+        return try OfflineOutbox.withFileLock(at: fileURL) {
             var all = loadAll()
             let removed = all.removeValue(forKey: normalized) != nil
             if removed {
@@ -836,7 +859,7 @@ public struct LocalNotesStore: Sendable {
         let normalizedOld = try MemosWireFormat.normalizeSnippetID(oldID)
         let normalizedNew = try MemosWireFormat.normalizeSnippetID(newID)
         guard normalizedOld != normalizedNew else { return }
-        try withFileLock {
+        try OfflineOutbox.withFileLock(at: fileURL) {
             var all = loadAll()
             guard let oldNotes = all.removeValue(forKey: normalizedOld) else { return }
             let existingNew = all[normalizedNew] ?? []
@@ -879,21 +902,5 @@ public struct LocalNotesStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(map)
         try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
-    }
-
-    private func withFileLock<T>(_ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let lockURL = fileURL.appendingPathExtension("lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
-        }
-        defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0 {
-            if errno == EINTR { continue }
-            throw RewindError.ioError("flock errno=\(errno)")
-        }
-        defer { _ = flock(fd, LOCK_UN) }
-        return try operation()
     }
 }

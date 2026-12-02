@@ -154,7 +154,7 @@ struct AIWriteSurfaceTests {
         #expect(MemosWireFormat.parseNoteComment(id: "rw-ctx-1", rawComment: ctxRaw) == nil)
     }
 
-    @Test("ConversationPrompt includes Clip ID and gates write-back hint on AIAccessMode; SKILL.md documents all 7 tools")
+    @Test("ConversationPrompt includes Clip ID and gates write-back hint on AIAccessMode; SKILL.md documents all 9 tools")
     func conversationPromptAndSkillGuidance() throws {
         let card = RewindCard(
             id: "rw-loop-42",
@@ -198,7 +198,8 @@ struct AIWriteSurfaceTests {
         let skillText = try String(contentsOf: skillURL, encoding: .utf8)
         for tool in [
             "list_snippets", "search_snippets", "get_snippet",
-            "create_snippet", "update_snippet_metadata", "append_snippet_note", "archive_snippet"
+            "create_snippet", "update_snippet_metadata", "append_snippet_note", "archive_snippet",
+            "list_places", "upsert_place"
         ] {
             #expect(skillText.contains(tool))
         }

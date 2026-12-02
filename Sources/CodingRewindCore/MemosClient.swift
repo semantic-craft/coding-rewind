@@ -344,33 +344,18 @@ public struct MemosClient: Sendable {
         token: String,
         now: Date = Date()
     ) async throws -> [RewindCard] {
-        var pageToken: String?
+        let cutoff = now.addingTimeInterval(-RewindCard.hotWindowSeconds)
+        let memos = try await listMemos(baseURL: baseURL, token: token, pageSize: 100, stopBefore: cutoff)
         var cardsByID: [String: RewindCard] = [:]
-        repeat {
-            var queryItems = [URLQueryItem(name: "pageSize", value: "100")]
-            if let pageToken {
-                queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
+        for dto in memos {
+            guard let created = dto.createTime.flatMap(MemosWireFormat.parseISO8601),
+                  let card = MemosWireFormat.parseMemo(id: dto.name, rawContent: dto.content, createdAt: created, now: now) else {
+                continue
             }
-            let listURL = try endpointURL(baseURL: baseURL, path: "/api/memos", queryItems: queryItems)
-            let (data, status) = try await performRequest(url: listURL, method: "GET", token: token, body: nil)
-            guard (200..<300).contains(status) else {
-                throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
-            }
-            let decoded = try JSONDecoder().decode(ListMemosResponseDTO.self, from: data)
-            for dto in decoded.memos ?? [] {
-                guard let created = dto.createTime.flatMap(MemosWireFormat.parseISO8601),
-                      let card = MemosWireFormat.parseMemo(id: dto.name, rawContent: dto.content, createdAt: created, now: now) else {
-                    continue
-                }
-                cardsByID[card.id] = card
-            }
-            pageToken = decoded.nextPageToken
-        } while pageToken?.isEmpty == false
-        return cardsByID.values.sorted { lhs, rhs in
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt > rhs.createdAt
-            }
-            return lhs.id < rhs.id
+            cardsByID[card.id] = card
+        }
+        return cardsByID.values.sorted {
+            $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
         }
     }
 
@@ -414,6 +399,12 @@ public struct MemosClient: Sendable {
         token: String,
         pageSize: Int = 100
     ) async throws -> [MemoWireDTO] {
+        try await listMemos(baseURL: baseURL, token: token, pageSize: pageSize, stopBefore: nil)
+    }
+
+    private func listMemos(
+        baseURL: URL, token: String, pageSize: Int, stopBefore cutoff: Date?
+    ) async throws -> [MemoWireDTO] {
         let clampedPageSize = min(max(pageSize, 1), 500)
         var pageToken: String?
         var seenPageTokens: Set<String> = []
@@ -436,6 +427,11 @@ public struct MemosClient: Sendable {
                 throw RewindError.invalidServerResponse
             }
             if let pageMemos = decoded.memos {
+                if let cutoff, !pageMemos.isEmpty, pageMemos.allSatisfy({
+                    $0.createTime.flatMap(MemosWireFormat.parseISO8601).map { $0 < cutoff } == true
+                }) {
+                    break
+                }
                 allMemos.append(contentsOf: pageMemos)
             }
             if let next = decoded.nextPageToken, !next.isEmpty {

@@ -446,7 +446,7 @@ extension AppShortcutsTests {
         )
         let skillURL = installedPluginDir.appendingPathComponent("skills/rewind/SKILL.md")
         let legacySkill = try String(contentsOf: skillURL, encoding: .utf8)
-            .replacingOccurrences(of: " and CLI write/delete subcommands (`create`, `update`, `note`, `archive`, `delete`)", with: "")
+            .replacingOccurrences(of: "CLI write/delete subcommands", with: "")
         try AtomicFile.writeUTF8(legacySkill, to: skillURL, permissions: 0o644)
         let migInstaller = AntigravityPluginInstaller(paths: migPaths)
         #expect(migInstaller.inspectStatus() == .needsInstallOrRepair([.skillMissingMemosGuidance]))
