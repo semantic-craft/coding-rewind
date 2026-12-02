@@ -15,16 +15,21 @@ import {
   writePrivateJsonAtomic,
 } from "../../dsh-plugin/coding-rewind-dsh/lib/handoff.js";
 import * as dshHostPlugin from "../../dsh-plugin/coding-rewind-dsh/lib/index.js";
-import { captureSanitizedCdpFailure, resolveArtifactDir } from "./e2e_failure_capture.mjs";
+import {
+  captureSanitizedCdpFailure,
+  redactText,
+  resolveArtifactDir,
+  resolveChromeBinary,
+} from "./e2e_failure_capture.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..", "..");
 const MEMOS_SERVER_SCRIPT = path.resolve(REPO_ROOT, "verification", "e2e", "sqlite_memos_server.py");
 const BUILD_BUNDLE_SCRIPT = path.resolve(REPO_ROOT, "scripts", "build-app-bundle.sh");
 const DSH_CLIENT_JS_PATH = path.resolve(REPO_ROOT, "dsh-plugin", "coding-rewind-dsh", "client.js");
-const DEFAULT_CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const QA_KEYCHAIN_SERVICE = "com.codingrewind.memos.qa";
 const QA_USERDEFAULTS_SUITE = "dev.codingrewind.qa.autodsh";
+const suiteSecrets = [];
 
 const TARGET_SESSION_ID = "sess-auto-orig";
 const TARGET_SESSION_TITLE = "DSH Architecture Verification";
@@ -61,6 +66,7 @@ class CdpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Set();
+    this.closed = false;
   }
 
   onEvent(fn) {
@@ -68,26 +74,60 @@ class CdpClient {
     return () => this.listeners.delete(fn);
   }
 
-  async connect() {
+  async connect(timeoutMs = 10000) {
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
-      ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", (ev) => reject(new Error(`WebSocket error: ${ev?.message || "connect failed"}`)), {
-        once: true,
-      });
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+        }
+        reject(new Error(`WebSocket connect timeout for ${this.wsUrl}`));
+      }, timeoutMs);
+      timer.unref?.();
+
+      ws.addEventListener(
+        "open",
+        () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+      ws.addEventListener(
+        "error",
+        (ev) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`WebSocket error: ${ev?.message || "connect failed"}`));
+        },
+        { once: true },
+      );
       ws.addEventListener("message", (ev) => {
-        const msg = JSON.parse(String(ev.data));
-        if (msg.id && this.pending.has(msg.id)) {
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (typeof msg.id === "number" && this.pending.has(msg.id)) {
           const entry = this.pending.get(msg.id);
           this.pending.delete(msg.id);
+          clearTimeout(entry.timer);
           if (msg.error) {
-            entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`));
+            entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message || JSON.stringify(msg.error)}`));
           } else {
-            entry.resolve(msg.result);
+            entry.resolve(msg.result ?? {});
           }
         } else if (typeof msg.method === "string") {
-          for (const fn of this.listeners) {
+          for (const fn of Array.from(this.listeners)) {
             try {
               fn(msg);
             } catch {
@@ -96,7 +136,9 @@ class CdpClient {
         }
       });
       ws.addEventListener("close", () => {
+        this.closed = true;
         for (const entry of this.pending.values()) {
+          clearTimeout(entry.timer);
           entry.reject(new Error(`CDP socket closed during ${entry.method}`));
         }
         this.pending.clear();
@@ -104,15 +146,25 @@ class CdpClient {
     });
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 15000) {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open for ${method}`));
+    }
+    const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error(`CDP socket not open for ${method}`));
-        return;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { resolve, reject, timer, method });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
       }
-      const id = this.nextId++;
-      this.pending.set(id, { resolve, reject, method });
-      this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
 
@@ -130,6 +182,12 @@ class CdpClient {
   }
 
   close() {
+    this.closed = true;
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(`CDP client closed during ${entry.method}`));
+    }
+    this.pending.clear();
     try {
       this.ws?.close();
     } catch {
@@ -581,10 +639,10 @@ async function startDshHostServer(dataDir) {
   };
 }
 
-async function launchHeadlessChrome(profileDir, initialUrl, consoleLogs = null) {
+async function launchHeadlessChrome(chromeBin, profileDir, initialUrl, consoleLogs = null) {
   fs.mkdirSync(profileDir, { recursive: true });
   const proc = spawn(
-    DEFAULT_CHROME_BIN,
+    chromeBin,
     [
       "--headless=new",
       "--remote-debugging-port=0",
@@ -788,6 +846,7 @@ async function main() {
   fs.chmodSync(dataDir, 0o700);
 
   const runToken = `qa-dsh-${crypto.randomBytes(12).toString("hex")}`;
+  suiteSecrets.push(runToken);
   const checks = [];
   const consoleLogs = [];
   const networkFailures = [];
@@ -807,6 +866,12 @@ async function main() {
   let qaProc = null;
 
   try {
+    const chromeBin = resolveChromeBinary();
+    try {
+      fs.accessSync(chromeBin, fs.constants.X_OK);
+    } catch {
+      throw new Error(`Chrome binary not found or not executable: ${chromeBin}`);
+    }
     const appBundle = resolveAppBundle(runRoot, providedBundle);
     const appBin = path.join(appBundle, "Contents", "MacOS", "CodingRewindApp");
     const cliBin = path.join(appBundle, "Contents", "Helpers", "coding-rewind");
@@ -842,7 +907,7 @@ async function main() {
     record("seed-dsh-memos", `orig=${seededOrig.id} handoff=${seededHandoff.id}`);
 
     dshServer = await startDshHostServer(dataDir);
-    chromeHandle = await launchHeadlessChrome(chromeProfileDir, `${dshServer.origin}/`, consoleLogs);
+    chromeHandle = await launchHeadlessChrome(chromeBin, chromeProfileDir, `${dshServer.origin}/`, consoleLogs);
     const { pageCdp } = chromeHandle;
     activePageCdp = pageCdp;
 
@@ -995,24 +1060,27 @@ async function main() {
     }
   } catch (err) {
     if (artifactDir) {
-      await captureSanitizedCdpFailure({
-        pageCdp: activePageCdp,
-        outDir: artifactDir,
-        suite: "dsh-bridge-e2e",
-        error: err,
-        extraSecrets: [runToken],
-        steps: checks,
-        consoleLogs,
-        networkFailures,
-        memosUrl,
-        memosToken: runToken,
-      });
+      try {
+        await captureSanitizedCdpFailure({
+          pageCdp: activePageCdp,
+          outDir: artifactDir,
+          suite: "dsh-bridge-e2e",
+          error: err,
+          extraSecrets: suiteSecrets,
+          steps: checks,
+          consoleLogs,
+          networkFailures,
+          memosUrl,
+          memosToken: runToken,
+        });
+      } catch {
+      }
     }
     throw err;
   } finally {
     if (chromeHandle) {
       try {
-        await chromeHandle.browserCdp.send("Browser.close");
+        await chromeHandle.browserCdp.send("Browser.close", {}, 3000);
       } catch {
       }
       chromeHandle.pageCdp.close();
@@ -1034,12 +1102,13 @@ async function main() {
 
 main().catch((err) => {
   const jsonOutput = process.argv.includes("--json");
+  const safeMessage = redactText(err?.message || String(err), suiteSecrets);
+  const safeStack = err?.stack ? redactText(err.stack, suiteSecrets) : "";
+  const safeError = safeStack || safeMessage;
   if (jsonOutput) {
-    console.log(
-      JSON.stringify({ ok: false, suite: "dsh-bridge-e2e", error: err?.stack || String(err) }, null, 2),
-    );
+    console.log(JSON.stringify({ ok: false, suite: "dsh-bridge-e2e", error: safeError }, null, 2));
   } else {
-    console.error(`FAIL: ${err?.stack || String(err)}`);
+    console.error(`FAIL: ${safeError}`);
   }
   process.exit(1);
 });

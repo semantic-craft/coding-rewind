@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ import e2e_trace
 
 BUILD_BUNDLE_SCRIPT = REPO_ROOT / "scripts" / "build-app-bundle.sh"
 DEFAULT_FAILURE_ROOT = REPO_ROOT / ".build" / "verify-failures"
+DEFAULT_SUITE_TIMEOUT_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,14 @@ class SuiteSpec:
     script: Path
     runner: str
     needs_bundle: bool
+
+
+@dataclass(frozen=True)
+class SubprocessResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    timed_out: bool
 
 
 SUITES: tuple[SuiteSpec, ...] = (
@@ -65,18 +75,119 @@ def resolve_selected_suites(raw_filters: list[str] | None) -> list[SuiteSpec]:
     return selected
 
 
-def build_shared_qa_bundle(qa_app_dir: Path, repo_root: Path = REPO_ROOT) -> Path:
+def _decode_stream(data: str | bytes | None) -> str:
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data or ""
+
+
+def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 2.0) -> None:
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        else:
+            remaining = min(0.05, max(0.0, deadline - time.monotonic()))
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                pass
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+    kill_deadline = time.monotonic() + 1.0
+    while time.monotonic() < kill_deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.02)
+
+
+def _close_proc_pipes(proc: subprocess.Popen[str]) -> None:
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _run_subprocess_group(
+    cmd: list[str],
+    cwd: Path | str,
+    env: dict[str, str],
+    timeout_s: float,
+) -> SubprocessResult:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout_text, stderr_text = proc.communicate(timeout=timeout_s)
+        return SubprocessResult(
+            returncode=int(proc.returncode or 0),
+            stdout=_decode_stream(stdout_text),
+            stderr=_decode_stream(stderr_text),
+            timed_out=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_group(proc, grace_s=2.0)
+        try:
+            out2, err2 = proc.communicate(timeout=2.0)
+            stdout_text = _decode_stream(out2)
+            stderr_text = _decode_stream(err2)
+        except subprocess.TimeoutExpired as drain_exc:
+            stdout_text = _decode_stream(drain_exc.stdout if drain_exc.stdout is not None else exc.stdout)
+            stderr_text = _decode_stream(drain_exc.stderr if drain_exc.stderr is not None else exc.stderr)
+        return SubprocessResult(
+            returncode=124,
+            stdout=stdout_text,
+            stderr=stderr_text,
+            timed_out=True,
+        )
+    except BaseException:
+        _terminate_process_group(proc, grace_s=1.0)
+        raise
+    finally:
+        _close_proc_pipes(proc)
+
+
+def build_shared_qa_bundle(
+    qa_app_dir: Path,
+    repo_root: Path = REPO_ROOT,
+    timeout_s: float = DEFAULT_SUITE_TIMEOUT_S,
+) -> Path:
     env = os.environ.copy()
     env["SKIP_DEVELOPER_CREDENTIALS"] = "1"
     env["CODING_REWIND_QA"] = "1"
-    res = subprocess.run(
+    res = _run_subprocess_group(
         [str(repo_root / "scripts" / "build-app-bundle.sh"), str(qa_app_dir)],
-        cwd=str(repo_root),
+        cwd=repo_root,
         env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
+        timeout_s=timeout_s,
     )
+    if res.timed_out:
+        raise RuntimeError(f"build-app-bundle.sh timed out after {timeout_s:g}s:\n{res.stdout}\n{res.stderr}")
     if res.returncode != 0:
         raise RuntimeError(f"build-app-bundle.sh failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
     bundle = qa_app_dir / "CodingRewind.app"
@@ -116,6 +227,7 @@ def run_suite(
     app_bundle: Path | None,
     artifact_dir: Path | None = None,
     repo_root: Path = REPO_ROOT,
+    timeout_s: float = DEFAULT_SUITE_TIMEOUT_S,
 ) -> tuple[dict, dict]:
     script_label = _relative_script_label(spec.script, repo_root)
     if not spec.script.is_file():
@@ -143,23 +255,15 @@ def run_suite(
     cmd.append("--json")
 
     started = time.monotonic()
-    try:
-        res = subprocess.run(
-            cmd,
-            cwd=str(repo_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        stdout_text = res.stdout or ""
-        stderr_text = res.stderr or ""
-        returncode = res.returncode
-    except subprocess.TimeoutExpired as exc:
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        stdout_text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        error_msg = f"Suite {spec.name} timed out after 300s"
+    res = _run_subprocess_group(cmd, cwd=repo_root, env=env, timeout_s=timeout_s)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    stdout_text = res.stdout
+    stderr_text = res.stderr
+    returncode = res.returncode
+
+    if res.timed_out:
+        timeout_label = f"{int(timeout_s)}s" if float(timeout_s).is_integer() else f"{timeout_s:g}s"
+        error_msg = f"Suite {spec.name} timed out after {timeout_label}"
         entry = {
             "suite": spec.name,
             "script": script_label,
@@ -174,7 +278,6 @@ def run_suite(
         artifact_info["stderr"] = stderr_text
         return entry, artifact_info
 
-    elapsed_ms = int((time.monotonic() - started) * 1000)
     parsed = parse_suite_json(stdout_text)
     ok = returncode == 0 and (parsed is None or parsed.get("ok") is True)
     entry = {
@@ -209,14 +312,49 @@ def _allocate_bundle_dir(failure_root: Path, ts: int) -> Path:
 def _stage_to_bundle(staged_root: Path, bundle_dir: Path, suite_names: Iterable[str]) -> None:
     if not staged_root.is_dir():
         return
+    resolved_bundle = bundle_dir.resolve()
     for name in suite_names:
+        if not name or name in (".", "..") or not e2e_trace.SAFE_SUITE_NAME_RE.fullmatch(name):
+            raise ValueError(f"Invalid suite name for staging: {name!r}")
         src = staged_root / name
-        if not src.is_dir():
+        if src.is_symlink() or not src.is_dir():
             continue
         dst = bundle_dir / name
+        if dst.is_symlink():
+            raise ValueError(f"Refusing symlinked staging target: {dst}")
+        if not dst.resolve().is_relative_to(resolved_bundle):
+            raise ValueError(f"Staging target escapes bundle root: {dst}")
         if dst.exists():
             shutil.rmtree(dst, ignore_errors=True)
         shutil.move(str(src), str(dst))
+
+
+def _finalize_failure_bundle(
+    resolved_failure_root: Path,
+    staged_artifacts_root: Path,
+    ts: int,
+    report: dict,
+    suite_artifacts: dict[str, dict],
+    all_secrets: tuple[str, ...],
+) -> dict:
+    redacted_report = e2e_trace.redact_obj(report, all_secrets)
+    try:
+        bundle_dir = _allocate_bundle_dir(resolved_failure_root, ts)
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        _stage_to_bundle(staged_artifacts_root, bundle_dir, suite_artifacts.keys())
+        redacted_report["failure_bundle"] = str(bundle_dir)
+        redacted_report["failure_report_html"] = str(bundle_dir / "report.html")
+        e2e_trace.write_failure_bundle(
+            bundle_dir,
+            redacted_report,
+            suite_artifacts,
+            extra_secrets=all_secrets,
+        )
+    except (OSError, ValueError) as bundle_exc:
+        redacted_report.pop("failure_bundle", None)
+        redacted_report.pop("failure_report_html", None)
+        redacted_report["failure_bundle_error"] = e2e_trace.redact_text(str(bundle_exc), all_secrets)
+    return redacted_report
 
 
 def execute_suites(
@@ -226,8 +364,14 @@ def execute_suites(
     json_mode: bool = False,
     extra_secrets: Iterable[str] = (),
     repo_root: Path = REPO_ROOT,
+    timeout_s: float = DEFAULT_SUITE_TIMEOUT_S,
 ) -> dict:
     resolved_root = Path(repo_root).expanduser().resolve()
+    resolved_failure_root = e2e_trace.guard_not_system_temp(
+        Path(failure_root)
+        if failure_root is not None
+        else (resolved_root / ".build" / "verify-failures")
+    )
     ts = int(time.time())
     run_root = resolved_root / ".build" / f"verify-live-{ts}-{os.getpid()}-{secrets.token_hex(3)}"
     staged_artifacts_root = run_root / "artifacts"
@@ -236,11 +380,6 @@ def execute_suites(
     suite_artifacts: dict[str, dict] = {}
     build_ms = 0
     all_secrets = (*tuple(extra_secrets), *e2e_trace.collect_env_secrets())
-    resolved_failure_root = (
-        Path(failure_root).expanduser().resolve()
-        if failure_root is not None
-        else (resolved_root / ".build" / "verify-failures").resolve()
-    )
 
     try:
         shared_bundle: Path | None = None
@@ -255,7 +394,7 @@ def execute_suites(
                 if not json_mode:
                     print("Building shared isolated QA CodingRewind.app bundle...", flush=True)
                 t0 = time.monotonic()
-                shared_bundle = build_shared_qa_bundle(qa_app_dir, repo_root=resolved_root)
+                shared_bundle = build_shared_qa_bundle(qa_app_dir, repo_root=resolved_root, timeout_s=timeout_s)
                 build_ms = int((time.monotonic() - t0) * 1000)
 
         for spec in selected:
@@ -267,6 +406,7 @@ def execute_suites(
                 shared_bundle if spec.needs_bundle else None,
                 artifact_dir=staged_dir,
                 repo_root=resolved_root,
+                timeout_s=timeout_s,
             )
             results.append(result)
             suite_artifacts[spec.name] = artifact_info
@@ -288,24 +428,16 @@ def execute_suites(
             "suites": results,
         }
         if not all_ok:
-            bundle_dir = _allocate_bundle_dir(resolved_failure_root, ts)
-            bundle_dir.mkdir(parents=True, exist_ok=True)
-            _stage_to_bundle(staged_artifacts_root, bundle_dir, suite_artifacts.keys())
-            redacted_report = e2e_trace.redact_obj(report, all_secrets)
-            redacted_report["failure_bundle"] = str(bundle_dir)
-            redacted_report["failure_report_html"] = str(bundle_dir / "report.html")
-            e2e_trace.write_failure_bundle(
-                bundle_dir,
-                redacted_report,
+            return _finalize_failure_bundle(
+                resolved_failure_root,
+                staged_artifacts_root,
+                ts,
+                report,
                 suite_artifacts,
-                extra_secrets=all_secrets,
+                all_secrets,
             )
-            return redacted_report
         return report
     except Exception as exc:
-        bundle_dir = _allocate_bundle_dir(resolved_failure_root, ts)
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        _stage_to_bundle(staged_artifacts_root, bundle_dir, suite_artifacts.keys())
         report = {
             "ok": False,
             "elapsed_ms": int((time.monotonic() - started_all) * 1000),
@@ -313,16 +445,14 @@ def execute_suites(
             "error": str(exc),
             "suites": results,
         }
-        redacted_report = e2e_trace.redact_obj(report, all_secrets)
-        redacted_report["failure_bundle"] = str(bundle_dir)
-        redacted_report["failure_report_html"] = str(bundle_dir / "report.html")
-        e2e_trace.write_failure_bundle(
-            bundle_dir,
-            redacted_report,
+        return _finalize_failure_bundle(
+            resolved_failure_root,
+            staged_artifacts_root,
+            ts,
+            report,
             suite_artifacts,
-            extra_secrets=all_secrets,
+            all_secrets,
         )
-        return redacted_report
     finally:
         shutil.rmtree(run_root, ignore_errors=True)
 
@@ -394,6 +524,12 @@ def main(argv: list[str] | None = None) -> int:
             _print_doctor_human(doctor_report)
         return 0 if doctor_report["ok"] else 1
 
+    try:
+        validated_failure_dir = e2e_trace.guard_not_system_temp(args.failure_dir)
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+
     preflight_report: dict | None = None
     if args.preflight:
         preflight_report = e2e_trace.run_doctor(
@@ -420,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     report = execute_suites(
         selected,
         app_bundle=args.app_bundle,
-        failure_root=args.failure_dir,
+        failure_root=validated_failure_dir,
         json_mode=args.json,
         repo_root=REPO_ROOT,
     )
@@ -440,6 +576,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL: {report['error']}", file=sys.stderr)
         if report.get("failure_report_html"):
             print(f"Failure trace report: {report['failure_report_html']}", file=sys.stderr)
+        elif report.get("failure_bundle_error"):
+            print(f"Failure bundle error: {report['failure_bundle_error']}", file=sys.stderr)
     return 0 if report["ok"] else 1
 
 

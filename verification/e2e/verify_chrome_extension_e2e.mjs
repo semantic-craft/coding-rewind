@@ -8,13 +8,18 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { captureSanitizedCdpFailure, resolveArtifactDir } from "./e2e_failure_capture.mjs";
+import {
+  captureSanitizedCdpFailure,
+  redactText,
+  resolveArtifactDir,
+  resolveChromeBinary
+} from "./e2e_failure_capture.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..", "..");
 const EXTENSION_DIR = path.resolve(REPO_ROOT, "extensions", "web-clipper");
 const MEMOS_SERVER_SCRIPT = path.resolve(REPO_ROOT, "verification", "e2e", "sqlite_memos_server.py");
-const DEFAULT_CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const suiteSecrets = [];
 
 const PARAGRAPH_ONE =
   "Alpha deterministic snippet proving closed shadow pill capture and text fragment scroll.";
@@ -676,7 +681,6 @@ async function closeChromeCleanly(chrome) {
 async function main() {
   const jsonOutput = process.argv.includes("--json");
   const artifactDir = resolveArtifactDir();
-  const chromeBin = process.env.CODING_REWIND_CHROME_BIN || DEFAULT_CHROME_BIN;
 
   const runRoot = path.join(REPO_ROOT, ".build", `verify-chrome-ext-${Date.now()}-${process.pid}`);
   const chromeProfileDir = path.join(runRoot, "chrome-profile");
@@ -684,6 +688,7 @@ async function main() {
   const readyFile1 = path.join(runRoot, "ready.json");
   const readyFile2 = path.join(runRoot, "ready2.json");
   const runToken = `cr-e2e-${crypto.randomBytes(12).toString("hex")}`;
+  suiteSecrets.push(runToken);
 
   let memosHandle = null;
   let memosUrl = "";
@@ -702,8 +707,11 @@ async function main() {
   }
 
   try {
-    if (!fs.existsSync(chromeBin)) {
-      throw new Error(`Chrome binary not found: ${chromeBin}`);
+    const chromeBin = resolveChromeBinary();
+    try {
+      fs.accessSync(chromeBin, fs.constants.X_OK);
+    } catch {
+      throw new Error(`Chrome binary not found or not executable: ${chromeBin}`);
     }
     fs.mkdirSync(runRoot, { recursive: true });
 
@@ -976,18 +984,20 @@ async function main() {
     }
   } catch (err) {
     if (artifactDir) {
-      await captureSanitizedCdpFailure({
-        pageCdp: activePageCdp,
-        outDir: artifactDir,
-        suite: "chrome-extension-e2e",
-        error: err,
-        extraSecrets: [runToken],
-        steps: checks,
-        consoleLogs,
-        networkFailures,
-        memosUrl,
-        memosToken: runToken
-      });
+      try {
+        await captureSanitizedCdpFailure({
+          pageCdp: activePageCdp,
+          outDir: artifactDir,
+          suite: "chrome-extension-e2e",
+          error: err,
+          extraSecrets: suiteSecrets,
+          steps: checks,
+          consoleLogs,
+          networkFailures,
+          memosUrl,
+          memosToken: runToken
+        });
+      } catch {}
     }
     throw err;
   } finally {
@@ -1004,10 +1014,13 @@ async function main() {
 
 main().catch((err) => {
   const jsonOutput = process.argv.includes("--json");
+  const safeMessage = redactText(err?.message || String(err), suiteSecrets);
+  const safeStack = err?.stack ? redactText(err.stack, suiteSecrets) : "";
+  const safeError = safeStack || safeMessage;
   if (jsonOutput) {
-    console.log(JSON.stringify({ ok: false, suite: "chrome-extension-e2e", error: err?.stack || String(err) }, null, 2));
+    console.log(JSON.stringify({ ok: false, suite: "chrome-extension-e2e", error: safeError }, null, 2));
   } else {
-    console.error(`FAIL: ${err?.stack || String(err)}`);
+    console.error(`FAIL: ${safeError}`);
   }
   process.exit(1);
 });

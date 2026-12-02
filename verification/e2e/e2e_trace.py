@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from typing import Any, Iterable
+import urllib.parse
 
 sys.dont_write_bytecode = True
 
@@ -26,6 +27,7 @@ QA_KEYCHAIN_SERVICE = "com.codingrewind.memos.qa"
 MIN_NODE_VERSION = (22, 13)
 NODE_SUITES = frozenset({"chrome-extension", "antigravity-pane", "dsh-bridge"})
 BROWSER_SUITES = frozenset({"chrome-extension", "antigravity-pane", "dsh-bridge"})
+SAFE_SUITE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 SENSITIVE_KEYS = frozenset(
     {
@@ -59,24 +61,35 @@ HEADER_SECRET_RE = re.compile(r"(?i)(\b(?:X-Sidecar-Token|X-Api-Key)\s*:\s*)(?!\
 QUERY_PARAM_RE = re.compile(
     r"(?i)([?&;\s]|^)(token|access_token|refresh_token|api_key|apikey|password|passwd|secret)=(?!\[REDACTED\])([^&\s\"'<>#}\]\\]+)"
 )
+ENCODED_QUERY_PARAM_RE = re.compile(
+    r"""(?i)((?:%3F|%26)(?:token|access_token|refresh_token|api_key|apikey|password|passwd|secret)%3D)(?:\[REDACTED\]|(?!%26|%23)[^\s"'<>)}\]])+"""
+)
 ENV_ASSIGN_RE = re.compile(
-    r"""\b(CODING_REWIND_MEMOS_TOKEN|ANTIGRAVITY_SIDECAR_UI_TOKEN|SIDECAR_TOKEN|MEMOS_E2E_TOKEN|[A-Z][A-Z0-9_]*(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY))=(["']?)(?!\[REDACTED\])([^\s"'<>}\]\\]+)\2"""
+    r"""\b(CODING_REWIND_MEMOS_TOKEN|ANTIGRAVITY_SIDECAR_UI_TOKEN|SIDECAR_TOKEN|MEMOS_E2E_TOKEN|[A-Z][A-Z0-9_]*(?:_TOKEN|_SECRET|_PASSWORD|_API_KEY))=(?:(")(?:\\.|[^"\\])*"|(')[^']*'|(?:\[REDACTED\]|[^\s"'<>}\]\\]+))"""
 )
 JSON_KV_RE = re.compile(
     r'(?i)("(?:memosToken|accessToken|refreshToken|token|password|passwd|secret|authorization|x-sidecar-token|apiKey|api_key|access_token|memos_token|refresh_token)"\s*:\s*")(?!\[REDACTED\]")((?:\\.|[^"\\])+)(")'
 )
 ESCAPED_JSON_KV_RE = re.compile(
-    r'(?i)(\\"(?:memosToken|accessToken|refreshToken|token|password|passwd|secret|authorization|x-sidecar-token|apiKey|api_key|access_token|memos_token|refresh_token)\\"\s*:\s*\\")(?!\[REDACTED\]\\")([^"\\]+)(\\")'
+    r'(?i)(\\"(?:memosToken|accessToken|refreshToken|token|password|passwd|secret|authorization|x-sidecar-token|apiKey|api_key|access_token|memos_token|refresh_token)\\"\s*:\s*\\")(?!\[REDACTED\]\\")((?:[^"\\]|\\\\\\\\|\\\\\\"|\\\\[^"\\]|\\[^"\\])+)(\\")'
 )
 TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9+/=_-]{8,}|ghp_[A-Za-z0-9_]{8,}|gho_[A-Za-z0-9_]{8,})\b"
+    r"\b(?:"
+    r"sk-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
+    r"|whsec_[A-Za-z0-9+/=_-]{8,}(?![A-Za-z0-9+/=_-])"
+    r"|ghp_[A-Za-z0-9_]{8,}(?![A-Za-z0-9_])"
+    r"|gho_[A-Za-z0-9_]{8,}(?![A-Za-z0-9_])"
+    r"|(?:cr-e2e|qa-dsh|qa-gui|verify-tok)-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
+    r")"
 )
 SENSITIVE_AX_HINT_RE = re.compile(r"(?:token|password|passwd|secret)", re.IGNORECASE)
 AX_MD_SENSITIVE_LINE_RE = re.compile(
-    r"(?:\bAXSecureTextField\b|\[id=[^\]]*(?:token|password|passwd|secret)[^\]]*\])",
+    r"(?:\bAXSecureTextField\b|token|password|passwd|secret)",
     re.IGNORECASE,
 )
-AX_MD_VALUE_RE = re.compile(r'(?i)(\b(?:value|val)\s*=\s*")([^"]*)(")')
+AX_MD_VALUE_RE = re.compile(
+    r"""(?i)(\b(?:AXValue|value|val)\s*=\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*'))"""
+)
 TEXT_ARTIFACT_SUFFIXES = frozenset({".txt", ".log", ".md", ".jsonl", ".html", ".xml", ".csv"})
 IMAGE_ARTIFACT_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 HTML_PREVIEW_LIMIT = 65536
@@ -92,28 +105,49 @@ def collect_env_secrets() -> tuple[str, ...]:
 
 
 def _normalize_secrets(extra_secrets: Iterable[str]) -> list[str]:
-    unique = {s for s in extra_secrets if isinstance(s, str) and s}
+    unique: set[str] = set()
+    for s in extra_secrets:
+        if isinstance(s, str) and s:
+            unique.add(s)
+            quoted = urllib.parse.quote(s, safe="")
+            if quoted:
+                unique.add(quoted)
     return sorted(unique, key=len, reverse=True)
 
 
-def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+def _redact_env_assign(match: re.Match[str]) -> str:
+    quote = match.group(2) or match.group(3) or ""
+    return f"{match.group(1)}={quote}{REDACTED}{quote}"
+
+
+def _redact_ax_md_value(match: re.Match[str]) -> str:
+    quote = '"' if match.group(2) is not None else "'"
+    return f"{match.group(1)}{quote}{REDACTED}{quote}"
+
+
+def _redact_text_normalized(text: str, normalized_secrets: list[str]) -> str:
     if not isinstance(text, str):
         text = str(text)
     if not text:
         return ""
     out = text
-    for secret in _normalize_secrets(extra_secrets):
+    for secret in normalized_secrets:
         if secret in out:
             out = out.replace(secret, REDACTED)
     out = BEARER_RE.sub(r"\1" + REDACTED, out)
     out = BASIC_AUTH_RE.sub(r"\1" + REDACTED, out)
     out = HEADER_SECRET_RE.sub(r"\1" + REDACTED, out)
     out = QUERY_PARAM_RE.sub(r"\1\2=" + REDACTED, out)
-    out = ENV_ASSIGN_RE.sub(r"\1=\2" + REDACTED + r"\2", out)
+    out = ENCODED_QUERY_PARAM_RE.sub(r"\1" + REDACTED, out)
+    out = ENV_ASSIGN_RE.sub(_redact_env_assign, out)
     out = JSON_KV_RE.sub(r"\1" + REDACTED + r"\3", out)
     out = ESCAPED_JSON_KV_RE.sub(r"\1" + REDACTED + r"\3", out)
     out = TOKEN_PREFIX_RE.sub(REDACTED, out)
     return out
+
+
+def redact_text(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    return _redact_text_normalized(text, _normalize_secrets(extra_secrets))
 
 
 def redact_obj(value: Any, extra_secrets: Iterable[str] = ()) -> Any:
@@ -123,11 +157,11 @@ def redact_obj(value: Any, extra_secrets: Iterable[str] = ()) -> Any:
 
 def _redact_obj_inner(value: Any, secrets_list: list[str]) -> Any:
     if isinstance(value, str):
-        return redact_text(value, secrets_list)
+        return _redact_text_normalized(value, secrets_list)
     if isinstance(value, dict):
         result: dict[Any, Any] = {}
         for k, v in value.items():
-            clean_k = redact_text(k, secrets_list) if isinstance(k, str) else k
+            clean_k = _redact_text_normalized(k, secrets_list) if isinstance(k, str) else k
             if isinstance(k, str) and k.strip().lower() in SENSITIVE_KEYS:
                 if isinstance(v, str):
                     result[clean_k] = REDACTED
@@ -144,10 +178,21 @@ def _redact_obj_inner(value: Any, secrets_list: list[str]) -> Any:
 
 
 def _is_sensitive_ax_node(node: dict[str, Any]) -> bool:
-    role = str(node.get("role") or node.get("AXRole") or "")
-    if role == "AXSecureTextField":
-        return True
-    for field in ("identifier", "AXIdentifier", "ax_id", "title", "AXTitle"):
+    for role_field in ("role", "AXRole", "subrole", "AXSubrole"):
+        if str(node.get(role_field) or "") == "AXSecureTextField":
+            return True
+    for field in (
+        "identifier",
+        "AXIdentifier",
+        "ax_id",
+        "accessibility_id",
+        "accessibilityIdentifier",
+        "title",
+        "AXTitle",
+        "label",
+        "description",
+        "AXDescription",
+    ):
         raw = node.get(field)
         if isinstance(raw, str) and SENSITIVE_AX_HINT_RE.search(raw):
             return True
@@ -157,9 +202,9 @@ def _is_sensitive_ax_node(node: dict[str, Any]) -> bool:
 def _redact_ax_markdown(markdown: str, secrets_list: list[str]) -> str:
     redacted_lines: list[str] = []
     for line in markdown.splitlines():
-        clean_line = redact_text(line, secrets_list)
+        clean_line = _redact_text_normalized(line, secrets_list)
         if AX_MD_SENSITIVE_LINE_RE.search(clean_line):
-            clean_line = AX_MD_VALUE_RE.sub(r"\1" + REDACTED + r"\3", clean_line)
+            clean_line = AX_MD_VALUE_RE.sub(_redact_ax_md_value, clean_line)
         redacted_lines.append(clean_line)
     return "\n".join(redacted_lines)
 
@@ -171,7 +216,7 @@ def redact_ax_tree(node: Any, extra_secrets: Iterable[str] = ()) -> Any:
 
 def _redact_ax_tree_inner(node: Any, secrets_list: list[str]) -> Any:
     if isinstance(node, str):
-        return redact_text(node, secrets_list)
+        return _redact_text_normalized(node, secrets_list)
     if isinstance(node, list):
         return [_redact_ax_tree_inner(item, secrets_list) for item in node]
     if isinstance(node, tuple):
@@ -180,7 +225,7 @@ def _redact_ax_tree_inner(node: Any, secrets_list: list[str]) -> Any:
         sensitive_node = _is_sensitive_ax_node(node)
         out: dict[Any, Any] = {}
         for k, v in node.items():
-            clean_k = redact_text(k, secrets_list) if isinstance(k, str) else k
+            clean_k = _redact_text_normalized(k, secrets_list) if isinstance(k, str) else k
             if sensitive_node and k in ("value", "AXValue") and v is not None:
                 out[clean_k] = REDACTED
             elif k == "tree_markdown" and isinstance(v, str):
@@ -193,8 +238,8 @@ def _redact_ax_tree_inner(node: Any, secrets_list: list[str]) -> Any:
     return node
 
 
-def _guard_not_system_temp(path: Path) -> Path:
-    resolved = path.expanduser().resolve()
+def guard_not_system_temp(path: Path) -> Path:
+    resolved = Path(path).expanduser().resolve()
     forbidden_roots = {
         (Path("/") / "tmp").resolve(),
         (Path("/") / "private" / "tmp").resolve(),
@@ -203,6 +248,18 @@ def _guard_not_system_temp(path: Path) -> Path:
         if resolved == forbidden or resolved.is_relative_to(forbidden):
             raise ValueError(f"Refusing to write failure bundle under system temp directory: {resolved}")
     return resolved
+
+
+def _validate_suite_name(name: str) -> str:
+    if not isinstance(name, str) or not name or name in (".", "..") or not SAFE_SUITE_NAME_RE.fullmatch(name):
+        raise ValueError(f"Invalid suite name for failure bundle: {name!r}")
+    return name
+
+
+def _safe_rel_href(bundle_path: Path, asset_path: Path) -> str:
+    rel = asset_path.relative_to(bundle_path)
+    encoded = "/".join(urllib.parse.quote(part, safe="") for part in rel.parts)
+    return f"./{encoded}"
 
 
 def _merge_trace_dicts(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
@@ -217,35 +274,55 @@ def _merge_trace_dicts(existing: dict[str, Any], incoming: dict[str, Any]) -> di
     return merged
 
 
-def _redact_existing_suite_files(suite_dir: Path, secrets_list: list[str]) -> tuple[list[Path], list[Path]]:
+def _redact_existing_suite_files(
+    suite_dir: Path,
+    bundle_path: Path,
+    secrets_list: list[str],
+) -> tuple[list[Path], list[Path]]:
+    resolved_bundle = bundle_path.resolve()
     screenshots: list[Path] = []
     extra_text_files: list[Path] = []
-    for path in sorted(suite_dir.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        suffix = path.suffix.lower()
-        if suffix in IMAGE_ARTIFACT_SUFFIXES:
-            screenshots.append(path)
-            continue
-        if path.name == "trace.json" and path.parent == suite_dir:
-            continue
-        if suffix == ".json":
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError:
-                path.write_text(redact_text(raw, secrets_list), encoding="utf-8")
-            else:
-                if "ax" in path.name.lower() or "window" in path.name.lower():
-                    sanitized = redact_ax_tree(parsed, secrets_list)
+    for dirpath, dirnames, filenames in os.walk(suite_dir, followlinks=False):
+        dp = Path(dirpath)
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            sub = dp / dirname
+            if sub.is_symlink():
+                continue
+            if not sub.resolve().is_relative_to(resolved_bundle):
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            path = dp / filename
+            if path.is_symlink() or not path.is_file():
+                continue
+            if not path.resolve().is_relative_to(resolved_bundle):
+                continue
+            suffix = path.suffix.lower()
+            if suffix in IMAGE_ARTIFACT_SUFFIXES:
+                screenshots.append(path)
+                continue
+            if path.name == "trace.json" and path.parent == suite_dir:
+                continue
+            if suffix == ".json":
+                raw = path.read_text(encoding="utf-8", errors="replace")
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError:
+                    path.write_text(_redact_text_normalized(raw, secrets_list), encoding="utf-8")
                 else:
-                    sanitized = redact_obj(parsed, secrets_list)
-                path.write_text(json.dumps(sanitized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            extra_text_files.append(path)
-        elif suffix in TEXT_ARTIFACT_SUFFIXES:
-            raw = path.read_text(encoding="utf-8", errors="replace")
-            path.write_text(redact_text(raw, secrets_list), encoding="utf-8")
-            extra_text_files.append(path)
+                    if "ax" in path.name.lower() or "window" in path.name.lower():
+                        sanitized = _redact_ax_tree_inner(parsed, secrets_list)
+                    else:
+                        sanitized = _redact_obj_inner(parsed, secrets_list)
+                    path.write_text(json.dumps(sanitized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                extra_text_files.append(path)
+            elif suffix in TEXT_ARTIFACT_SUFFIXES:
+                raw = path.read_text(encoding="utf-8", errors="replace")
+                path.write_text(_redact_text_normalized(raw, secrets_list), encoding="utf-8")
+                extra_text_files.append(path)
     return screenshots, extra_text_files
 
 
@@ -319,7 +396,13 @@ def _render_report_html(
             for idx, st in enumerate(steps, start=1):
                 if isinstance(st, dict):
                     st_name = st.get("name") or f"step-{idx}"
-                    st_status = str(st.get("status") or "")
+                    raw_status = str(st.get("status") or "").strip().lower()
+                    if not raw_status:
+                        if st.get("ok") is True:
+                            raw_status = "pass"
+                        elif st.get("ok") is False:
+                            raw_status = "fail"
+                    st_status = raw_status
                     st_cls = "badge-pass" if st_status == "pass" else ("badge-fail" if st_status == "fail" else "badge-warn")
                     st_detail = st.get("detail") or ""
                     step_rows.append(
@@ -342,11 +425,12 @@ def _render_report_html(
         if shots:
             shot_html: list[str] = ["<h3>Screenshots</h3><div class=\"gallery\">"]
             for shot_path in shots:
-                rel = shot_path.relative_to(bundle_path).as_posix()
+                rel_display = shot_path.relative_to(bundle_path).as_posix()
+                rel_url = _safe_rel_href(bundle_path, shot_path)
                 shot_html.append(
                     "<figure>"
-                    f"<a href=\"{esc(rel)}\"><img src=\"{esc(rel)}\" alt=\"{esc(rel)}\" /></a>"
-                    f"<figcaption class=\"mono\">{esc(rel)}</figcaption>"
+                    f"<a href=\"{esc(rel_url)}\"><img src=\"{esc(rel_url)}\" alt=\"{esc(rel_display)}\" /></a>"
+                    f"<figcaption class=\"mono\">{esc(rel_display)}</figcaption>"
                     "</figure>"
                 )
             shot_html.append("</div>")
@@ -448,31 +532,61 @@ def write_failure_bundle(
     suite_artifacts: dict[str, dict[str, Any]],
     extra_secrets: Iterable[str] = (),
 ) -> Path:
-    bundle_path = _guard_not_system_temp(Path(bundle_dir))
+    bundle_path = guard_not_system_temp(Path(bundle_dir))
+    suite_names: list[str] = [_validate_suite_name(name) for name in suite_artifacts.keys()]
+
+    if bundle_path.exists():
+        for name in suite_names:
+            candidate_dir = bundle_path / name
+            if candidate_dir.is_symlink():
+                raise ValueError(f"Refusing symlinked suite directory: {candidate_dir}")
+            if not candidate_dir.resolve().is_relative_to(bundle_path):
+                raise ValueError(f"Suite directory escapes bundle root: {candidate_dir}")
+        for child in sorted(bundle_path.iterdir()):
+            if child.is_symlink():
+                if child.is_dir() or child.name in suite_names or child.name in ("summary.json", "report.html"):
+                    raise ValueError(f"Refusing symlink inside failure bundle: {child}")
+                continue
+            if child.is_dir() and child.name not in suite_names:
+                _validate_suite_name(child.name)
+                if not child.resolve().is_relative_to(bundle_path):
+                    raise ValueError(f"Suite directory escapes bundle root: {child}")
+                suite_names.append(child.name)
+    else:
+        for name in suite_names:
+            candidate_dir = bundle_path / name
+            if not candidate_dir.resolve().is_relative_to(bundle_path):
+                raise ValueError(f"Suite directory escapes bundle root: {candidate_dir}")
+
     bundle_path.mkdir(parents=True, exist_ok=True)
     secrets_list = _normalize_secrets((*extra_secrets, *collect_env_secrets()))
 
-    redacted_report = redact_obj(report, secrets_list)
-    (bundle_path / "summary.json").write_text(
+    redacted_report = _redact_obj_inner(report, secrets_list)
+    summary_path = bundle_path / "summary.json"
+    if summary_path.is_symlink():
+        raise ValueError(f"Refusing symlinked summary file: {summary_path}")
+    summary_path.write_text(
         json.dumps(redacted_report, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-    suite_names: list[str] = list(suite_artifacts.keys())
-    for child in sorted(bundle_path.iterdir()):
-        if child.is_dir() and child.name not in suite_names:
-            suite_names.append(child.name)
 
     suite_traces: dict[str, dict[str, Any]] = {}
     suite_screenshots: dict[str, list[Path]] = {}
     suite_extra_files: dict[str, list[Path]] = {}
 
     for suite_name in suite_names:
+        _validate_suite_name(suite_name)
         suite_dir = bundle_path / suite_name
+        if suite_dir.is_symlink():
+            raise ValueError(f"Refusing symlinked suite directory: {suite_dir}")
+        if not suite_dir.resolve().is_relative_to(bundle_path):
+            raise ValueError(f"Suite directory escapes bundle root: {suite_dir}")
         suite_dir.mkdir(parents=True, exist_ok=True)
 
         existing_trace: dict[str, Any] = {}
         trace_path = suite_dir / "trace.json"
+        if trace_path.is_symlink():
+            raise ValueError(f"Refusing symlinked trace file: {trace_path}")
         if trace_path.is_file():
             try:
                 parsed = json.loads(trace_path.read_text(encoding="utf-8", errors="replace"))
@@ -485,14 +599,14 @@ def write_failure_bundle(
         merged = _merge_trace_dicts(existing_trace, incoming if isinstance(incoming, dict) else {})
         if "suite" not in merged:
             merged["suite"] = suite_name
-        redacted_trace = redact_obj(merged, secrets_list)
+        redacted_trace = _redact_obj_inner(merged, secrets_list)
         trace_path.write_text(
             json.dumps(redacted_trace, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         suite_traces[suite_name] = redacted_trace
 
-        screenshots, extra_files = _redact_existing_suite_files(suite_dir, secrets_list)
+        screenshots, extra_files = _redact_existing_suite_files(suite_dir, bundle_path, secrets_list)
         suite_screenshots[suite_name] = screenshots
         suite_extra_files[suite_name] = extra_files
 
@@ -503,12 +617,23 @@ def write_failure_bundle(
         suite_screenshots,
         suite_extra_files,
     )
-    (bundle_path / "report.html").write_text(report_html, encoding="utf-8")
+    html_path = bundle_path / "report.html"
+    if html_path.is_symlink():
+        raise ValueError(f"Refusing symlinked report file: {html_path}")
+    html_path.write_text(report_html, encoding="utf-8")
     return bundle_path
 
 
-def _ws_recv_exact(sock: socket.socket, buf: bytearray, count: int) -> bytes:
+def _apply_remaining_timeout(sock: socket.socket, deadline: float, label: str) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"Timed out {label}")
+    sock.settimeout(remaining)
+
+
+def _ws_recv_exact(sock: socket.socket, buf: bytearray, count: int, deadline: float) -> bytes:
     while len(buf) < count:
+        _apply_remaining_timeout(sock, deadline, "reading CDP WebSocket frame")
         chunk = sock.recv(max(4096, count - len(buf)))
         if not chunk:
             raise EOFError("WebSocket connection closed while reading frame")
@@ -536,8 +661,11 @@ def _ws_send_frame(sock: socket.socket, opcode: int, payload: bytes) -> None:
 
 
 def _ws_cdp_call(port: int, ws_path: str, method: str, params: dict[str, Any], timeout_s: float = 10.0) -> dict[str, Any]:
-    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout_s)
-    sock.settimeout(timeout_s)
+    deadline = time.monotonic() + timeout_s
+    initial_remaining = deadline - time.monotonic()
+    if initial_remaining <= 0:
+        raise TimeoutError(f"Timed out before connecting for CDP method {method}")
+    sock = socket.create_connection(("127.0.0.1", port), timeout=initial_remaining)
     try:
         ws_key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
         req = (
@@ -549,13 +677,12 @@ def _ws_cdp_call(port: int, ws_path: str, method: str, params: dict[str, Any], t
             "Sec-WebSocket-Version: 13\r\n"
             "\r\n"
         ).encode("ascii")
+        _apply_remaining_timeout(sock, deadline, "sending CDP WebSocket handshake")
         sock.sendall(req)
 
         buf = bytearray()
-        deadline = time.monotonic() + timeout_s
         while b"\r\n\r\n" not in buf:
-            if time.monotonic() > deadline:
-                raise TimeoutError("Timed out waiting for CDP WebSocket handshake")
+            _apply_remaining_timeout(sock, deadline, "waiting for CDP WebSocket handshake")
             chunk = sock.recv(4096)
             if not chunk:
                 raise EOFError("CDP socket closed during WebSocket handshake")
@@ -567,27 +694,31 @@ def _ws_cdp_call(port: int, ws_path: str, method: str, params: dict[str, Any], t
             raise RuntimeError(f"Unexpected CDP WebSocket handshake status: {status_line}")
 
         payload = json.dumps({"id": 1, "method": method, "params": params}).encode("utf-8")
+        _apply_remaining_timeout(sock, deadline, f"sending CDP request {method}")
         _ws_send_frame(sock, 0x1, payload)
 
         fragments: list[bytes] = []
-        while time.monotonic() < deadline:
-            b0, b1 = _ws_recv_exact(sock, buf, 2)
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for CDP response to {method}")
+            b0, b1 = _ws_recv_exact(sock, buf, 2, deadline)
             fin = bool(b0 & 0x80)
             opcode = b0 & 0x0F
             masked = bool(b1 & 0x80)
             length = b1 & 0x7F
             if length == 126:
-                length = struct.unpack("!H", _ws_recv_exact(sock, buf, 2))[0]
+                length = struct.unpack("!H", _ws_recv_exact(sock, buf, 2, deadline))[0]
             elif length == 127:
-                length = struct.unpack("!Q", _ws_recv_exact(sock, buf, 8))[0]
-            mask_key = _ws_recv_exact(sock, buf, 4) if masked else b""
-            frame_data = _ws_recv_exact(sock, buf, length) if length else b""
+                length = struct.unpack("!Q", _ws_recv_exact(sock, buf, 8, deadline))[0]
+            mask_key = _ws_recv_exact(sock, buf, 4, deadline) if masked else b""
+            frame_data = _ws_recv_exact(sock, buf, length, deadline) if length else b""
             if masked:
                 frame_data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(frame_data))
 
             if opcode == 0x8:
                 raise RuntimeError("CDP WebSocket closed before response")
             if opcode == 0x9:
+                _apply_remaining_timeout(sock, deadline, "sending CDP WebSocket pong")
                 _ws_send_frame(sock, 0xA, frame_data)
                 continue
             if opcode == 0xA:
@@ -600,7 +731,6 @@ def _ws_cdp_call(port: int, ws_path: str, method: str, params: dict[str, Any], t
                     msg = json.loads(text)
                     if isinstance(msg, dict) and msg.get("id") == 1:
                         return msg
-        raise TimeoutError(f"Timed out waiting for CDP response to {method}")
     finally:
         try:
             sock.close()
@@ -859,7 +989,7 @@ def _check_cua_driver(required: bool) -> dict[str, Any]:
         }
 
 
-def _check_cli_binary_freshness(repo_root: Path) -> dict[str, Any]:
+def _check_cli_binary_freshness(repo_root: Path, required: bool = False) -> dict[str, Any]:
     candidates: list[Path] = []
     env_bin = os.environ.get("CODING_REWIND_E2E_CLI_BIN", "").strip()
     if env_bin:
@@ -879,8 +1009,8 @@ def _check_cli_binary_freshness(repo_root: Path) -> dict[str, Any]:
     if cli_path is None:
         return {
             "name": "cli_binary_freshness",
-            "status": "warn",
-            "required": False,
+            "status": "fail" if required else "warn",
+            "required": required,
             "detail": "coding-rewind CLI binary not found (build with swift build --product coding-rewind)",
         }
 
@@ -901,18 +1031,18 @@ def _check_cli_binary_freshness(repo_root: Path) -> dict[str, Any]:
         return {
             "name": "cli_binary_freshness",
             "status": "warn",
-            "required": False,
+            "required": required,
             "detail": f"{cli_path} is older than {newest_rel}; rebuild with swift build --product coding-rewind",
         }
     return {
         "name": "cli_binary_freshness",
         "status": "pass",
-        "required": False,
+        "required": required,
         "detail": f"fresh: {cli_path}",
     }
 
 
-def _check_antigravity_preload() -> dict[str, Any]:
+def _check_antigravity_preload(required: bool = False) -> dict[str, Any]:
     candidates: list[Path] = []
     env_preload = os.environ.get("ANTIGRAVITY_SIDECAR_PRELOAD_JS", "").strip()
     if env_preload:
@@ -927,13 +1057,13 @@ def _check_antigravity_preload() -> dict[str, Any]:
             return {
                 "name": "antigravity_preload_js",
                 "status": "pass",
-                "required": False,
+                "required": required,
                 "detail": str(cand),
             }
     return {
         "name": "antigravity_preload_js",
-        "status": "warn",
-        "required": False,
+        "status": "fail" if required else "warn",
+        "required": required,
         "detail": "sidecar_sdk/preload.js not found; set ANTIGRAVITY_SIDECAR_PRELOAD_JS if needed",
     }
 
@@ -1038,10 +1168,11 @@ def run_doctor(
     if "macos-gui" in suite_set:
         checks.append(_check_cua_driver(required=True))
 
-    checks.append(_check_cli_binary_freshness(resolved_root))
+    pane_selected = "antigravity-pane" in suite_set
+    checks.append(_check_cli_binary_freshness(resolved_root, required=pane_selected))
 
-    if "antigravity-pane" in suite_set:
-        checks.append(_check_antigravity_preload())
+    if pane_selected:
+        checks.append(_check_antigravity_preload(required=True))
 
     checks.append(_check_qa_isolation_clean(resolved_root))
 

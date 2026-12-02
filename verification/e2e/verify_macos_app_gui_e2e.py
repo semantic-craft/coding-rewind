@@ -645,21 +645,23 @@ def main(argv: list[str] | None = None) -> int:
         env_art = os.environ.get("CODING_REWIND_E2E_ARTIFACT_DIR", "").strip()
         if env_art:
             raw_artifact_dir = Path(env_art)
-    artifact_dir = raw_artifact_dir.expanduser().resolve() if raw_artifact_dir is not None else None
+    artifact_dir = e2e_trace.guard_not_system_temp(raw_artifact_dir) if raw_artifact_dir is not None else None
 
     ts = int(time.time())
     run_root = REPO_ROOT / ".build" / f"verify-macos-gui-{ts}-{os.getpid()}"
     data_dir = run_root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     run_token = f"qa-gui-{secrets.token_hex(12)}"
+    secrets_to_scrub = (run_token, "bad-qa-token")
     cua = CuaClient(session=f"cr-gui-{os.getpid()}")
 
     checks: list[dict[str, str]] = []
 
     def record(name: str, detail: str) -> None:
-        checks.append({"name": name, "status": "pass", "detail": detail})
+        safe_detail = e2e_trace.redact_text(detail, extra_secrets=secrets_to_scrub)
+        checks.append({"name": name, "status": "pass", "detail": safe_detail})
         if not args.json:
-            print(f"PASS [{name}]: {detail}", flush=True)
+            print(f"PASS [{name}]: {safe_detail}", flush=True)
 
     memos_proc: subprocess.Popen | None = None
     memos_url: str | None = None
@@ -1240,10 +1242,11 @@ def main(argv: list[str] | None = None) -> int:
             f"tray.panel opened cards={len(tray_cards)} openLibrary+quickCapture verified and closed",
         )
 
+        safe_checks = e2e_trace.redact_obj(checks, extra_secrets=secrets_to_scrub)
         if args.json:
-            print(json.dumps({"ok": True, "suite": "macos-app-gui-e2e", "checks": checks}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": True, "suite": "macos-app-gui-e2e", "checks": safe_checks}, ensure_ascii=False, indent=2))
         else:
-            print(f"ALL PASS ({len(checks)} checks): macos-app-gui-e2e")
+            print(f"ALL PASS ({len(safe_checks)} checks): macos-app-gui-e2e")
         return 0
     except Exception as exc:
         if artifact_dir is not None:
@@ -1260,11 +1263,26 @@ def main(argv: list[str] | None = None) -> int:
                 )
             except Exception:
                 pass
-        safe_error = e2e_trace.redact_text(str(exc), (run_token, "bad-qa-token"))
+        safe_error = e2e_trace.redact_text(str(exc), extra_secrets=secrets_to_scrub)
+        safe_traceback = e2e_trace.redact_text(traceback.format_exc(), extra_secrets=secrets_to_scrub)
+        safe_checks = e2e_trace.redact_obj(checks, extra_secrets=secrets_to_scrub)
         if args.json:
-            print(json.dumps({"ok": False, "suite": "macos-app-gui-e2e", "error": safe_error, "checks": checks}, ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "suite": "macos-app-gui-e2e",
+                        "error": safe_error,
+                        "traceback": safe_traceback,
+                        "checks": safe_checks,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
         else:
             print(f"FAIL: {safe_error}", file=sys.stderr)
+            print(safe_traceback, file=sys.stderr)
         return 1
     finally:
         cua.end()
