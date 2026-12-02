@@ -559,6 +559,17 @@ extension AppShortcutsTests {
                     return
                 }
 
+                if method == "GET", path.hasPrefix("/api/memos/") {
+                    let id = String(path.dropFirst("/api/memos/".count))
+                    if let memo = Self.state.withLock({ $0.memos.first(where: { $0.name == "memos/\(id)" }) }),
+                       let data = try? JSONEncoder().encode(memo) {
+                        respond(statusCode: 200, data: data)
+                    } else {
+                        respond(statusCode: 404, data: Data("{}".utf8))
+                    }
+                    return
+                }
+
                 if method == "PATCH", path.hasPrefix("/api/memos/") {
                     let id = String(path.dropFirst("/api/memos/".count))
                     let body = requestBodyData()

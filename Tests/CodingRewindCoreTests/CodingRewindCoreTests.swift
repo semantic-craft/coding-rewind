@@ -919,8 +919,9 @@ struct CodingRewindCoreTests {
         defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
         let baseURL = try #require(URL(string: "https://\(suiteID).mock.memos.local"))
         let gate = MemosResponseGate()
+        let stored = try JSONEncoder().encode(MemoWireDTO(name: "memos/\(old.clientClipId)", content: old.memoContent, visibility: "PRIVATE"))
         MockMemosURLProtocol.register(suiteID: suiteID) { req, _ in
-            req.httpMethod == "POST" ? await gate.response() : (404, Data())
+            req.httpMethod == "POST" ? await gate.response() : (200, stored)
         }
         let session = makeMockSession()
         defer { session.invalidateAndCancel() }
@@ -954,11 +955,12 @@ struct CodingRewindCoreTests {
         let secondURL = try #require(URL(string: "https://\(secondSuite).mock.memos.local"))
         let firstGate = MemosResponseGate()
         let secondGate = MemosResponseGate()
+        let stored = try JSONEncoder().encode(MemoWireDTO(name: "memos/overlapping", content: "#rewind/pending\n\nbody", visibility: "PRIVATE"))
         MockMemosURLProtocol.register(suiteID: firstSuite) { req, _ in
             req.httpMethod == "POST" ? await firstGate.response() : (404, Data())
         }
         MockMemosURLProtocol.register(suiteID: secondSuite) { req, _ in
-            req.httpMethod == "POST" ? await secondGate.response() : (404, Data())
+            req.httpMethod == "POST" ? await secondGate.response() : (200, stored)
         }
         let session = makeMockSession()
         defer { session.invalidateAndCancel() }
@@ -1664,17 +1666,26 @@ struct CodingRewindCoreTests {
         #expect(succeededRestored.bannerMessage != nil)
     }
 
-    @Test("A confirmed conversation archives only successfully patched cards and retries archiving without another conversation", arguments: ConversationHost.allCases)
+    @Test("A confirmed conversation archives only successfully patched cards and retries archiving without another conversation", arguments: ConversationHost.allCases, [false, true])
     @MainActor
-    func conversationArchiveFailureAndRetry(host: ConversationHost) async throws {
+    func conversationArchiveFailureAndRetry(host: ConversationHost, queued: Bool) async throws {
         let dir = try makeIsolatedDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteID = UUID().uuidString.lowercased()
         defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
         MockMemosURLProtocol.register(suiteID: suiteID) { _, _ in (500, Data()) }
         let paths = try StoragePaths(dataDirectoryURL: dir.appendingPathComponent("Data"), antigravityConfigDirectoryURL: dir.appendingPathComponent("Config"))
-        let card = try #require(MemosWireFormat.parseMemo(id: "memo", rawContent: "#rewind/ready #source/macos\n\noriginal", createdAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))))
+        let card = try #require(MemosWireFormat.parseMemo(
+            id: "memo", rawContent: "#rewind/ready #source/macos\n\noriginal",
+            createdAt: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970)),
+            isOfflinePending: queued
+        ))
         try HotCache(fileURL: paths.hotCacheFileURL).saveCards([card])
+        if queued {
+            try OfflineOutbox(fileURL: paths.outboxFileURL).enqueue(OutboxEntry(
+                clientClipId: card.id, memoContent: card.rawContent, commentContent: nil, createdAt: card.createdAt
+            ))
+        }
         var coordinator = try AppCoordinator(paths: paths, environment: [StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local", StoragePaths.memosTokenEnvironmentKey: "fixture-token", StoragePaths.qaEnvironmentKey: "1"], memosClient: MemosClient(session: makeMockSession()), capturer: StubCapturer(selection: CapturedSelection(text: "", bundleIdentifier: "fixture", appName: "Fixture")))
         let store = try ConversationHandoffStore(dataDirectoryURL: paths.dataDirectoryURL, host: host)
         coordinator.onOpenConversation = { _ in true }
@@ -1689,10 +1700,20 @@ struct CodingRewindCoreTests {
         #expect(coordinator.cards == [card])
         #expect(try store.current()?.requestId == current.requestId)
         #expect(try store.pendingRequests().isEmpty)
-        MockMemosURLProtocol.register(suiteID: suiteID) { _, _ in (200, Data()) }
+        let freshContent = "#rewind/ready #source/macos #color/green #project/handoff\n\n> **Title:** Updated after handoff\n\noriginal"
+        let freshMemo = try JSONEncoder().encode(MemoWireDTO(name: "memos/memo", content: freshContent, visibility: "PRIVATE"))
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, _ in
+            if req.httpMethod == "POST" { return (409, Data()) }
+            return req.httpMethod == "GET" ? (200, freshMemo) : (204, Data())
+        }
         #expect(await coordinator.launchChecked(in: host, waitSeconds: 0) == .succeeded(ConversationReference(host: host, id: conversationID)))
+        let patch = try #require(MockMemosURLProtocol.recordedRequests(suiteID: suiteID).last { $0.method == "PATCH" })
+        let payload = try JSONDecoder().decode([String: String].self, from: Data(patch.body.utf8))
+        let expected = "#rewind/synthesized #source/macos #color/green #project/handoff\n\n> **Title:** Updated after handoff\n\noriginal"
+        #expect(payload["content"]?.utf8.elementsEqual(expected.utf8) == true)
         #expect(coordinator.checkedCardIDs.isEmpty)
         #expect(coordinator.cards.isEmpty)
+        #expect(coordinator.outbox.loadEntries().isEmpty)
         #expect(try store.current() == nil)
         #expect(await coordinator.launchChecked(in: host, waitSeconds: 0) == nil)
         #expect(try store.pendingRequests().isEmpty)
@@ -1919,8 +1940,11 @@ struct CodingRewindCoreTests {
         }
     }
 
-    @Test("MemosClient.createClip recovers canonical serverId via GET on HTTP 409 and falls back cleanly on GET failure", arguments: ["canonical", "notFound", "invalidName"])
+    @Test("Outbox replay verifies private clip identity before accepting HTTP 409", arguments: ["canonical", "notFound", "invalidName", "differentBytes", "public", "empty", "unparseable"])
     func createClipResolvesCanonicalServerIDOn409(mode: String) async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outbox = OfflineOutbox(fileURL: dir.appendingPathComponent("outbox.jsonl"))
         let suiteID = UUID().uuidString.lowercased()
         defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
 
@@ -1928,7 +1952,7 @@ struct CodingRewindCoreTests {
         let baseURL = try #require(URL(string: "https://\(suiteID).mock.memos.local"))
         let clipID = "rw-1794645000-abcd1234"
         let rawContent = try MemosWireFormat.formatRawMemoContent(
-            verbatimText: "Idempotent clip body",
+            verbatimText: "  Cafe\u{301}\r\n\tline  \n",
             sourcePlatform: "antigravity",
             sourceTitle: "Session · Retry",
             sourceURL: "conversation://conv-retry",
@@ -1940,6 +1964,9 @@ struct CodingRewindCoreTests {
             prompt: "Why did retry post to wrong ID?",
             recentTurns: [ConversationTurn(role: "User", text: "Why did retry post to wrong ID?")]
         ).formattedCommentMarkdown()
+        let enriched = "#rewind/synthesized #source/antigravity #project/replay\n\n> **Title:** Enriched\n\n  Cafe\u{301}\r\n\tline  \n"
+        let entry = OutboxEntry(clientClipId: clipID, memoContent: rawContent, commentContent: comment, createdAt: now)
+        try outbox.enqueue(entry)
 
         MockMemosURLProtocol.register(suiteID: suiteID) { req, _ in
             let path = req.url?.path ?? ""
@@ -1948,18 +1975,24 @@ struct CodingRewindCoreTests {
             }
             if req.httpMethod == "GET" && path == "/api/memos/\(clipID)" {
                 switch mode {
-                case "canonical":
-                    let dto: [String: Any] = [
-                        "name": "memos/srv-canonical-77",
-                        "content": rawContent,
-                        "createTime": "2026-11-14T08:30:00Z"
-                    ]
-                    return (200, (try? JSONSerialization.data(withJSONObject: dto)) ?? Data())
+                case "notFound":
+                    return (404, Data())
                 case "invalidName":
                     let dto: [String: Any] = ["name": "", "content": rawContent]
                     return (200, (try? JSONSerialization.data(withJSONObject: dto)) ?? Data())
                 default:
-                    return (404, Data("{\"message\":\"not found\"}".utf8))
+                    let stored: String
+                    switch mode {
+                    case "differentBytes": stored = enriched.replacingOccurrences(of: "e\u{301}", with: "\u{e9}")
+                    case "empty": stored = ""
+                    case "unparseable": stored = "A memo outside Coding Rewind"
+                    default: stored = enriched
+                    }
+                    let dto = MemoWireDTO(
+                        name: "memos/srv-canonical-77", content: stored,
+                        createTime: "2026-11-14T08:30:00Z", visibility: mode == "public" ? "PUBLIC" : "PRIVATE"
+                    )
+                    return (200, try! JSONEncoder().encode(dto))
                 }
             }
             if req.httpMethod == "POST" && path.hasSuffix("/comments") {
@@ -1969,23 +2002,140 @@ struct CodingRewindCoreTests {
         }
 
         let client = MemosClient(session: makeMockSession())
-        let saved = try await client.createClip(
-            clientClipId: clipID,
-            content: rawContent,
-            contextComment: comment,
-            baseURL: baseURL,
-            token: "tok-409",
-            fallbackCreatedAt: now
-        )
+        if mode != "canonical" {
+            do {
+                _ = try await outbox.deliver(entry, using: client, baseURL: baseURL, token: "tok-409")
+                Issue.record("Expected a replay conflict")
+            } catch let error as RewindError {
+                guard case .httpError(409, _) = error else { throw error }
+            }
+            let result = try await outbox.flush(using: client, baseURL: baseURL, token: "tok-409")
+            #expect(result.flushed.isEmpty)
+            #expect(result.remaining == [entry])
+            #expect(outbox.loadEntries() == [entry])
+            #expect(!MockMemosURLProtocol.recordedRequests(suiteID: suiteID).contains { $0.url.path.hasSuffix("/comments") })
+            return
+        }
 
-        let expectedID = mode == "canonical" ? "srv-canonical-77" : clipID
-        #expect(saved.id == expectedID)
+        let result = try await outbox.flush(using: client, baseURL: baseURL, token: "tok-409")
+        let saved = try #require(result.flushed.first?.card)
+        #expect(saved.id == "srv-canonical-77")
+        #expect(saved.rawContent.utf8.elementsEqual(enriched.utf8))
+        #expect(outbox.loadEntries().isEmpty)
         let recorded = MockMemosURLProtocol.recordedRequests(suiteID: suiteID)
         #expect(recorded.count == 3)
         #expect(recorded[0].method == "POST" && recorded[0].url.path == "/api/memos")
         #expect(recorded[1].method == "GET" && recorded[1].url.path == "/api/memos/\(clipID)")
-        #expect(recorded[2].method == "POST" && recorded[2].url.path == "/api/memos/\(expectedID)/comments")
+        #expect(recorded[2].method == "POST" && recorded[2].url.path == "/api/memos/srv-canonical-77/comments")
         #expect(recorded[2].url.query == "commentId=\(clipID)-ctx")
+    }
+
+    @Test("Remote metadata writes keep a new same-ID outbox entry queued during PATCH", arguments: [false, true])
+    func metadataWritePreservesNewOutboxSnapshot(archive: Bool) async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let outbox = OfflineOutbox(fileURL: paths.outboxFileURL)
+        let id = "same-id"
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let raw = "#rewind/ready #source/macos\n\nOriginal body"
+        let replacement = OutboxEntry(
+            clientClipId: id, memoContent: "#rewind/pending #source/macos\n\nNew queued body",
+            commentContent: nil, createdAt: now.addingTimeInterval(1)
+        )
+        try outbox.enqueue(OutboxEntry(clientClipId: id, memoContent: raw, commentContent: nil, createdAt: now))
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+        let dto = try JSONEncoder().encode(MemoWireDTO(name: "memos/\(id)", content: raw))
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, _ in
+            switch (req.httpMethod, req.url?.path) {
+            case ("POST", "/api/memos"), ("GET", "/api/memos/same-id"):
+                return (200, dto)
+            case ("PATCH", "/api/memos/same-id"):
+                do { try OfflineOutbox(fileURL: paths.outboxFileURL).enqueue(replacement) }
+                catch { Issue.record("Could not queue replacement: \(error)") }
+                return (204, Data())
+            case ("GET", "/api/memos/same-id/comments"):
+                return (200, Data(#"{"memos":[]}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let repo = SnippetRepository(paths: paths, environment: [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local",
+            StoragePaths.memosTokenEnvironmentKey: "fixture-token",
+            StoragePaths.qaEnvironmentKey: "1"
+        ], client: MemosClient(session: makeMockSession()))
+
+        if archive {
+            #expect(try await repo.archiveSnippet(id: id).status == .synthesized)
+        } else {
+            #expect(try await repo.updateSnippetMetadata(id: id, patch: SnippetMetadataPatch(title: "Updated")).title == "Updated")
+        }
+        #expect(outbox.loadEntries() == [replacement])
+    }
+
+    @Test("Remote note append resolves credentials and fetches the memo once, and metadata edits preserve notes")
+    func appendNoteReadsMemoAndCredentialsOnce() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let fakeOp = dir.appendingPathComponent("fake-op")
+        try AtomicFile.writeUTF8("#!/bin/sh\nprintf fixture-token\n", to: fakeOp, permissions: 0o755)
+        let plist = try PropertyListSerialization.data(fromPropertyList: [
+            "op_executable": fakeOp.path, "token_reference": "op://vault/memos/token"
+        ], format: .xml, options: 0)
+        try AtomicFile.writeData(plist, to: paths.developerCredentialsFileURL)
+        let resolutions = LockedBox(0)
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+        let id = "memo-note"
+        let now = Date()
+        let dto = try JSONEncoder().encode(MemoWireDTO(name: "memos/\(id)", content: "#rewind/ready #source/macos\n\nOriginal body"))
+        let existingNote = try MemosWireFormat.formatNoteComment(note: "Earlier note", author: nil, createdAt: now.addingTimeInterval(-15))
+        let comments = try JSONEncoder().encode(["memos": [MemoWireDTO(name: "memos/note-previous", content: existingNote)]])
+        let commentStatus = LockedBox(200)
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, body in
+            guard req.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-token" else { return (401, Data()) }
+            switch (req.httpMethod, req.url?.path) {
+            case ("GET", "/api/memos/memo-note"):
+                return (200, dto)
+            case ("GET", "/api/memos/memo-note/comments"):
+                return (commentStatus.withValue { $0 }, comments)
+            case ("POST", "/api/memos/memo-note/comments"):
+                let request = try! JSONDecoder().decode([String: String].self, from: body)
+                #expect(request["visibility"] == "PRIVATE")
+                return (200, try! JSONEncoder().encode(MemoWireDTO(name: "memos/note-new", content: request["content"]!)))
+            case ("PATCH", "/api/memos/memo-note"):
+                return (204, Data())
+            default:
+                return (404, Data())
+            }
+        }
+        let repo = SnippetRepository(paths: paths, environment: [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local",
+            KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+        ], client: MemosClient(session: makeMockSession()), executableValidator: { url in
+            resolutions.withValue { $0 += 1 }
+            return url == fakeOp.resolvingSymlinksInPath()
+        })
+
+        let record = try await repo.appendSnippetNote(id: id, content: "New note", now: now)
+        #expect(record.notes.map(\.content) == ["Earlier note", "New note"])
+        #expect(resolutions.withValue { $0 } == 1)
+        let gets = MockMemosURLProtocol.recordedRequests(suiteID: suiteID).filter { $0.method == "GET" }
+        #expect(gets.map { $0.url.path } == ["/api/memos/memo-note", "/api/memos/memo-note/comments"])
+
+        let updated = try await repo.updateSnippetMetadata(id: id, patch: SnippetMetadataPatch(title: "Edited"), now: now)
+        #expect(updated.notes.map(\.content) == ["Earlier note"])
+
+        commentStatus.withValue { $0 = 500 }
+        do {
+            _ = try await repo.getSnippet(id: id, now: now)
+            Issue.record("Expected comment-fetch failure")
+        } catch let error as RewindError {
+            guard case .httpError(500, _) = error else { throw error }
+        }
     }
 
     @Test("AppCoordinator.refresh clears isOfflinePending on flushed outbox cards even when listHotClips throws")
@@ -2522,8 +2672,21 @@ struct CodingRewindCoreTests {
         #expect(unconfiguredCoord.isErrorBanner)
         #expect(unconfiguredCoord.cards.count == 4)
 
+        let freshContent = "#rewind/ready #source/macos #color/blue #project/new-place\n\n> **Title:** Updated remotely\n> **Context:** Latest summary\n\nCard 1"
         MockMemosURLProtocol.register(suiteID: suiteID) { req, bodyData in
             let path = req.url?.path ?? ""
+            if req.httpMethod == "GET" {
+                let content: String
+                switch path {
+                case "/api/memos/c1": content = freshContent
+                case "/api/memos/c2": content = c2.rawContent
+                case "/api/memos/c3": content = c3.rawContent
+                case "/api/memos/srv-pending": content = pendingRaw
+                default: return (404, Data())
+                }
+                let dto = MemoWireDTO(name: "memos/\(path.split(separator: "/").last!)", content: content)
+                return (200, try! JSONEncoder().encode(dto))
+            }
             if req.httpMethod == "POST" && path == "/api/memos" {
                 let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
                 let resp: [String: Any] = [
@@ -2537,16 +2700,16 @@ struct CodingRewindCoreTests {
                 return (200, Data("{\"name\":\"memos/srv-pending-ctx\",\"content\":\"ok\"}".utf8))
             }
             if req.httpMethod == "PATCH" && path == "/api/memos/srv-pending" {
-                return (200, Data("{\"name\":\"memos/srv-pending\",\"content\":\"#rewind/synthesized\"}".utf8))
+                return (204, Data())
             }
             if req.httpMethod == "PATCH" && path == "/api/memos/c1" {
-                return (200, Data("{\"name\":\"memos/c1\",\"content\":\"#rewind/synthesized\"}".utf8))
+                return (204, Data())
             }
             if req.httpMethod == "PATCH" && path == "/api/memos/c2" {
                 return (500, Data("patch failed".utf8))
             }
             if req.httpMethod == "PATCH" && path == "/api/memos/c3" {
-                return (200, Data("{\"name\":\"memos/c3\",\"content\":\"#rewind/synthesized\"}".utf8))
+                return (204, Data())
             }
             return (404, Data())
         }
@@ -2585,6 +2748,12 @@ struct CodingRewindCoreTests {
         #expect(coordinator.cards.map(\.id) == ["c2", "c3"])
         #expect(coordinator.checkedCardIDs == Set(["c2"]))
         #expect(coordinator.focusedCardID == "c2")
+        let patch = try #require(MockMemosURLProtocol.recordedRequests(suiteID: suiteID).first {
+            $0.method == "PATCH" && $0.url.path == "/api/memos/c1"
+        })
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(patch.body.utf8)) as? [String: String])
+        let expected = "#rewind/synthesized #source/macos #color/blue #project/new-place\n\n> **Title:** Updated remotely\n> **Context:** Latest summary\n\nCard 1"
+        #expect(payload["content"]?.utf8.elementsEqual(expected.utf8) == true)
 
         coordinator.checkedCardIDs.removeAll()
         coordinator.focusedCardID = "c3"
@@ -3117,9 +3286,9 @@ struct CodingRewindCoreTests {
         #expect(!FileManager.default.fileExists(atPath: pendingDeletesURL.path))
     }
 
-    @Test("Archiving provisional card while captureSelection awaits preserves CaptureContext comment, marks synthesized, and 409 fallback avoids resurrecting pending card", arguments: [409, 500])
+    @Test("Archiving a provisional card preserves context and verifies 409 replay without resurrecting the card", arguments: [409, 500], [false, true])
     @MainActor
-    func provisionalCardArchivedWhileCaptureSelectionAwaitsPreservesContextAndDoesNotResurrectPending(captureStatus: Int) async throws {
+    func provisionalCardArchivedWhileCaptureSelectionAwaitsPreservesContextAndDoesNotResurrectPending(captureStatus: Int, captureCompletesFirst: Bool) async throws {
         let dir = try makeIsolatedDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteID = UUID().uuidString.lowercased()
@@ -3140,9 +3309,11 @@ struct CodingRewindCoreTests {
         let client = MemosClient(session: session)
 
         let captureGate = MemosResponseGate()
+        let patchGate = MemosResponseGate()
         let postCounter = LockedBox(0)
+        let stored = LockedBox<Data?>(nil)
 
-        MockMemosURLProtocol.register(suiteID: suiteID) { req, _ in
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, body in
             let path = req.url?.path ?? ""
             if req.httpMethod == "POST", path == "/api/memos" {
                 let currentPost = postCounter.withValue { count -> Int in
@@ -3150,19 +3321,28 @@ struct CodingRewindCoreTests {
                     return count
                 }
                 if currentPost == 1 {
+                    let id = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+                    let content = try! JSONDecoder().decode([String: String].self, from: body)["content"]
+                    let memo = MemoWireDTO(name: "memos/\(id!)", content: content!, visibility: "PRIVATE")
+                    stored.withValue { $0 = try! JSONEncoder().encode(memo) }
                     let (status, _) = await captureGate.response()
                     return (status, Data("{\"message\":\"status \(status)\"}".utf8))
                 }
                 return (409, Data("{\"message\":\"already exists\"}".utf8))
             }
             if req.httpMethod == "GET", path.hasPrefix("/api/memos/") {
-                return (404, Data())
+                return stored.withValue { $0.map { (200, $0) } ?? (404, Data()) }
             }
             if req.httpMethod == "POST", path.hasSuffix("/comments") {
                 return (200, Data("{\"name\":\"memos/ctx-comment\",\"content\":\"ok\"}".utf8))
             }
             if req.httpMethod == "PATCH", path.hasPrefix("/api/memos/") {
-                return (200, Data("{\"name\":\"memos/archived\",\"content\":\"#rewind/synthesized\"}".utf8))
+                let content = try! JSONDecoder().decode([String: String].self, from: body)["content"]!
+                let id = path.split(separator: "/").last!
+                let memo = MemoWireDTO(name: "memos/\(id)", content: content, visibility: "PRIVATE")
+                stored.withValue { $0 = try! JSONEncoder().encode(memo) }
+                _ = await patchGate.response()
+                return (204, Data())
             }
             if req.httpMethod == "GET", path == "/api/memos" {
                 return (200, Data("{\"memos\":[]}".utf8))
@@ -3195,15 +3375,26 @@ struct CodingRewindCoreTests {
         #expect(coordinator.cards.count == 1)
         let provisionalID = coordinator.cards[0].id
 
-        await coordinator.archiveCards(ids: [provisionalID])
+        let archiveTask = Task { await coordinator.archiveCards(ids: [provisionalID]) }
+        await patchGate.waitForRequests(1)
+        if captureCompletesFirst {
+            await captureGate.release(0, status: captureStatus)
+            let expected: SelectionCaptureOutcome = captureStatus == 500
+                ? .queuedOffline(cardID: provisionalID)
+                : .saved(cardID: provisionalID, sourceTitle: "Archive Race Session")
+            #expect(await captureTask.value == expected)
+        }
+        await patchGate.release(0, status: 204)
+        await archiveTask.value
         #expect(coordinator.cards.isEmpty)
         #expect(coordinator.hotCache.loadCards().isEmpty)
         #expect(coordinator.outbox.loadEntries().isEmpty)
         #expect(coordinator.bannerMessage == L10n.banner(.archivedClips(count: 1), in: .zhHans))
 
-        await captureGate.release(0, status: captureStatus)
-        let outcome = await captureTask.value
-        #expect(outcome == .saved(cardID: provisionalID, sourceTitle: "Archive Race Session"))
+        if !captureCompletesFirst {
+            await captureGate.release(0, status: captureStatus)
+            #expect(await captureTask.value == .saved(cardID: provisionalID, sourceTitle: "Archive Race Session"))
+        }
         #expect(coordinator.cards.isEmpty)
         #expect(coordinator.hotCache.loadCards().isEmpty)
         #expect(coordinator.outbox.loadEntries().isEmpty)
@@ -3258,6 +3449,8 @@ struct CodingRewindCoreTests {
         let flushGate = MemosResponseGate()
         let postCounter = LockedBox(0)
         let now = Date()
+        let pending = try #require(coordinator.outbox.loadEntries().first)
+        let memo = try JSONEncoder().encode(MemoWireDTO(name: "memos/srv-mid-arch", content: pending.memoContent))
 
         MockMemosURLProtocol.register(suiteID: suiteID) { req, bodyData in
             let path = req.url?.path ?? ""
@@ -3285,7 +3478,10 @@ struct CodingRewindCoreTests {
                 return (200, try! JSONSerialization.data(withJSONObject: resp))
             }
             if req.httpMethod == "PATCH", path == "/api/memos/srv-mid-arch" {
-                return (200, Data("{\"name\":\"memos/srv-mid-arch\",\"content\":\"#rewind/synthesized\"}".utf8))
+                return (204, Data())
+            }
+            if req.httpMethod == "GET", path == "/api/memos/srv-mid-arch" {
+                return (200, memo)
             }
             if req.httpMethod == "GET", path == "/api/memos" {
                 return (200, Data("{\"memos\":[]}".utf8))

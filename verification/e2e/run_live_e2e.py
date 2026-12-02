@@ -279,16 +279,23 @@ def run_suite(
         return entry, artifact_info
 
     parsed = parse_suite_json(stdout_text)
-    ok = returncode == 0 and (parsed is None or parsed.get("ok") is True)
+    checks = parsed.get("checks") if isinstance(parsed, dict) else None
+    ok = returncode == 0 and isinstance(parsed, dict) and parsed.get("ok") is True and isinstance(checks, list) and len(checks) > 0
     entry = {
         "suite": spec.name,
         "script": script_label,
         "ok": ok,
         "returncode": returncode,
         "elapsed_ms": elapsed_ms,
-        "checks": list(parsed.get("checks") or []) if parsed else [],
+        "checks": checks if isinstance(checks, list) else [],
     }
-    if not ok:
+    if returncode == 0 and parsed is None:
+        entry["error"] = "Invalid or missing JSON report"
+    elif returncode == 0 and not isinstance(checks, list):
+        entry["error"] = "JSON report requires a checks list"
+    elif returncode == 0 and not checks:
+        entry["error"] = "JSON report has an empty checks list"
+    elif not ok:
         error_msg = (
             str(parsed.get("error"))
             if parsed and parsed.get("error")

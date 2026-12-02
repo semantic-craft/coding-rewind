@@ -463,6 +463,15 @@ public struct OutboxEntry: Codable, Equatable, Sendable {
         return entry
     }
 
+    fileprivate var persistedSnapshot: Self {
+        var entry = Self(
+            clientClipId: clientClipId, memoContent: memoContent, commentContent: commentContent,
+            createdAt: Date(timeIntervalSince1970: floor(createdAt.timeIntervalSince1970)), original: original
+        )
+        entry.originalUploadAttempted = originalUploadAttempted
+        return entry
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.clientClipId == rhs.clientClipId &&
         lhs.createdAt == rhs.createdAt &&
@@ -562,9 +571,10 @@ public struct OfflineOutbox: Sendable {
     }
 
     func removeEntry(matching entry: OutboxEntry) throws {
+        let snapshot = entry.persistedSnapshot
         try withFileLock {
             let current = loadEntries()
-            let remaining = current.filter { $0 != entry }
+            let remaining = current.filter { $0 != snapshot }
             if remaining.count != current.count {
                 try writeEntries(remaining)
             }
