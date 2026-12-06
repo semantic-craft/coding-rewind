@@ -488,7 +488,7 @@ function createCanvasHarness({ pathname = '/c/conv-p2', rpcHandler = null } = {}
       observe() {}
       disconnect() {}
     },
-    __CODING_REWIND_BOOTSTRAP__: { version: '0.8.0' },
+    __CODING_REWIND_BOOTSTRAP__: { version: '0.9.0' },
   };
   if (typeof rpcHandler === 'function') {
     sandbox.__codingRewindHost = (raw) => {
@@ -540,7 +540,7 @@ async function startRpcMockCdpServer({
   origin = 'https://127.0.0.1:44444',
   conversationId = 'conv-rpc-1',
   conversationTitle = 'Fullstack RPC Chat',
-  version = '0.8.0',
+  version = '0.9.0',
 } = {}) {
   const sockets = new Set();
   const replies = [];
@@ -1020,7 +1020,7 @@ test('cdp-host.broadcast delivers events to all attached windows and isolates fa
   ];
 
   const host = startCdpHost({
-    version: '0.8.0',
+    version: '0.9.0',
     portFile,
     injectScriptPath: injectFixture,
     pollIntervalMs: 0,
@@ -1065,7 +1065,7 @@ test('inject-client canvas buttons stay strictly OFF by default, migrate streami
     pathname: '/c/conv-p2',
     rpcHandler: (method, params) => {
       if (method === 'init') {
-        return { version: '0.8.0', settings: hostSettings, readOnly: hostReadOnly, snippets: hostSnippets };
+        return { version: '0.9.0', settings: hostSettings, readOnly: hostReadOnly, snippets: hostSnippets };
       }
       if (method === 'snippets.list') {
         return { ok: true, snippets: hostSnippets };
@@ -1265,7 +1265,7 @@ test('inject-client canvas buttons stay strictly OFF by default, migrate streami
     pathname: '/c/conv-ro',
     rpcHandler: (method) => {
       if (method === 'init') {
-        return { version: '0.8.0', settings: hostSettings, readOnly: true, snippets: hostSnippets };
+        return { version: '0.9.0', settings: hostSettings, readOnly: true, snippets: hostSnippets };
       }
       if (method === 'snippets.list') return { ok: true, snippets: hostSnippets };
       throw new Error('Mutation must not be invoked in read-only mode: ' + method);
@@ -1347,7 +1347,7 @@ test('web-ui exposes /api/settings auth/CSRF, color filtering & updates, mutatio
   const ui = await startWebUi({
     port: 0,
     token,
-    version: '0.8.0',
+    version: '0.9.0',
     cliBridge,
     paneSettings,
     onMutation: (eventName, payload) => {
@@ -1463,7 +1463,7 @@ test('web-ui exposes /api/settings auth/CSRF, color filtering & updates, mutatio
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
-  const html = renderAuxPaneHtml({ version: '0.8.0', language: 'zh-CN' });
+  const html = renderAuxPaneHtml({ version: '0.9.0', language: 'zh-CN' });
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch);
   const inlineScript = scriptMatch[1];
@@ -1681,7 +1681,7 @@ test('full-stack startAntigravityPane wires canvas RPC stash (with dedup), setCo
     portFile,
     webPort: 0,
     webToken: token,
-    version: '0.8.0',
+    version: '0.9.0',
     pollIntervalMs: 0,
     actionPollIntervalMs: 0,
   });
@@ -1907,7 +1907,7 @@ test('startAntigravityPane RPC init/snippets.list includes archived and #source/
     portFile,
     webPort: 0,
     webToken: 'archived-dedup-token',
-    version: '0.8.0',
+    version: '0.9.0',
     pollIntervalMs: 0,
     actionPollIntervalMs: 0,
   });
@@ -1981,7 +1981,7 @@ test('inject-client mounts assistant bookmark button inside agy-powertools local
     pathname: '/c/conv-localized-bar',
     rpcHandler: (method) => {
       if (method === 'init') {
-        return { version: '0.8.0', settings, readOnly: false, snippets: [] };
+        return { version: '0.9.0', settings, readOnly: false, snippets: [] };
       }
       if (method === 'snippets.list') {
         return { ok: true, snippets: [] };
@@ -2059,7 +2059,7 @@ test('inject-client openColorPopover localizes color dot aria-label and title un
     pathname: '/c/conv-zh-popover',
     rpcHandler: (method) => {
       if (method === 'init') {
-        return { version: '0.8.0', settings, readOnly: false, snippets: savedSnippets };
+        return { version: '0.9.0', settings, readOnly: false, snippets: savedSnippets };
       }
       if (method === 'snippets.list') {
         return { ok: true, snippets: savedSnippets };
@@ -2150,7 +2150,7 @@ process.exit(2);
     portFile,
     webPort: 0,
     webToken: 'lookup-fail-token',
-    version: '0.8.0',
+    version: '0.9.0',
     pollIntervalMs: 0,
     actionPollIntervalMs: 0,
   });

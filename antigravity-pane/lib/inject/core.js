@@ -4,7 +4,7 @@
 
   var VERSION =
     (global.__CODING_REWIND_BOOTSTRAP__ && global.__CODING_REWIND_BOOTSTRAP__.version) ||
-    '0.8.0';
+    '0.9.0';
   var STYLE_ID = 'coding-rewind-style';
   var HIGHLIGHT_MS = 1800;
   var PENDING_JUMP_TTL_MS = 12000;

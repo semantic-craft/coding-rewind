@@ -51,7 +51,7 @@ async function startMockCdpServer({
   origin = 'https://127.0.0.1:44444',
   conversationId = 'conv-e2e-42',
   conversationTitle = 'E2E Integration Chat',
-  version = '0.8.0',
+  version = '0.9.0',
 } = {}) {
   const sockets = new Set();
   const receivedJumps = [];
@@ -330,12 +330,12 @@ test('full-stack E2E wires real cdp-host, web-ui, and action-queue over RFC 6455
   const mockCdp = await startMockCdpServer({
     conversationId: 'conv-e2e-42',
     conversationTitle: 'E2E Integration Chat',
-    version: '0.8.0',
+    version: '0.9.0',
   });
   fs.writeFileSync(portFile, `${mockCdp.port}\n/devtools/browser/e2e\n`, 'utf8');
 
   const cdpHost = startCdpHost({
-    version: '0.8.0',
+    version: '0.9.0',
     portFile,
     pollIntervalMs: 0,
   });
@@ -363,7 +363,7 @@ test('full-stack E2E wires real cdp-host, web-ui, and action-queue over RFC 6455
   const webUi = await startWebUi({
     port: 0,
     token,
-    version: '0.8.0',
+    version: '0.9.0',
     cliBridge,
     host: cdpHost,
   });

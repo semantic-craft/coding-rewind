@@ -887,7 +887,7 @@ test('startWebUi maps CLI-level aiWriteDisabled errors to 403 and CLI crashes to
 });
 
 test('renderAuxPaneHtml UI wires live counts, filters, details/notes, place-safe edit, archive, inline delete, non-disruptive polling, read-only, and export/import', async () => {
-  const html = renderAuxPaneHtml({ version: '0.8.0', language: 'zh-CN' });
+  const html = renderAuxPaneHtml({ version: '0.9.0', language: 'zh-CN' });
   assert.equal(/\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\bdocument\.write\b|\beval\s*\(/.test(html), false);
   assert.equal(/\bwindow\.(confirm|alert)\b|\bconfirm\s*\(|\balert\s*\(/.test(html), false);
   assert.equal(html.includes('9222'), false);

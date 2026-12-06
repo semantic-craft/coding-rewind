@@ -284,7 +284,7 @@ extension AppShortcutsTests {
         )
         #expect(migratedManifest["displayName"] as? String == "Coding Rewind")
         #expect(migratedManifest["logo"] as? String == "assets/logo.svg")
-        #expect(migratedManifest["version"] as? String == "0.8.0")
+        #expect(migratedManifest["version"] as? String == "0.9.0")
         let migratedPrompts = try #require(migratedManifest["suggestedPrompts"] as? [String])
         #expect(migratedPrompts == AntigravityIntegration.suggestedPrompts(in: .en))
         #expect(
