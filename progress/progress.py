@@ -119,7 +119,7 @@ def live(c):
     return dict(main=head, default_branch=branch, pulls=pulls, issues=issues,
                 open_pulls=sorted([dict(number=p['number'], head=p['head']['sha']) for page in pages for p in page
                                    if not progress_pull(base, p['number'], p['head']['sha'])], key=lambda p: p['number']),
-                releases=[dict(id=r['id'], tag=r['tag_name'], draft=r['draft'], prerelease=r['prerelease'], published_at=r['published_at']) for r in gh(f'{base}/releases?per_page=10')])
+                releases=[dict(id=r['id'], tag=r['tag_name'], draft=r['draft'], prerelease=r['prerelease'], published_at=r['published_at']) for r in gh(f'{base}/releases?per_page=100')])
 
 
 def schema(c, snapshot=True):

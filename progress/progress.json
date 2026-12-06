@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "79a5048484d4288aa63c6be24b3441048f35c098",
+    "main": "06de5ac488eefc99daed0d0c37d670ad9e6b2862",
     "open_pulls": [],
     "pulls": [
       {
@@ -555,9 +555,72 @@
         "merged": true,
         "number": 70,
         "state": "closed"
+      },
+      {
+        "base": "19bf7bc6bc6b55ca3414403c323d2b7233d95c6c",
+        "head": "7e2356b279cdf872dadac50543dd60ec00fad849",
+        "merge_commit": "79a5048484d4288aa63c6be24b3441048f35c098",
+        "merged": true,
+        "number": 71,
+        "state": "closed"
+      },
+      {
+        "base": "952787e1aaa7feb85c70e0971f1b3474ebc05162",
+        "head": "97ece3a78051e7e9ef20a7d733dcef44af113bb1",
+        "merge_commit": "063a4d24b47599bf450de201c6ffe818dd41c72a",
+        "merged": true,
+        "number": 72,
+        "state": "closed"
+      },
+      {
+        "base": "063a4d24b47599bf450de201c6ffe818dd41c72a",
+        "head": "2ce4c99b95c4262bc973dfc0df47893c6abc2e67",
+        "merge_commit": "27c6147e61f7708eb900f54625d63657f93627a0",
+        "merged": true,
+        "number": 73,
+        "state": "closed"
+      },
+      {
+        "base": "27c6147e61f7708eb900f54625d63657f93627a0",
+        "head": "4995fd5e0d2aaaa16842e206edca4aff041520c7",
+        "merge_commit": "e4f1a86249f38c53bbb1218d1520298eb912720f",
+        "merged": true,
+        "number": 74,
+        "state": "closed"
+      },
+      {
+        "base": "e4f1a86249f38c53bbb1218d1520298eb912720f",
+        "head": "2822a14ce22087c07fcbf5b148f123dc7dc096cb",
+        "merge_commit": "efe8024467d16e913548d630781f3d29575f0b25",
+        "merged": true,
+        "number": 75,
+        "state": "closed"
+      },
+      {
+        "base": "efe8024467d16e913548d630781f3d29575f0b25",
+        "head": "9efff587fe16a5fe14699ecf58ad9aa16c9d3536",
+        "merge_commit": "e6a172705a4971811090d2124672394adda5605e",
+        "merged": true,
+        "number": 76,
+        "state": "closed"
+      },
+      {
+        "base": "6ef447b88d80cb3a553066fc2404d243592d5f80",
+        "head": "0eaf66f61d935df01511624d6d0452b1928f83b8",
+        "merge_commit": "06de5ac488eefc99daed0d0c37d670ad9e6b2862",
+        "merged": true,
+        "number": 77,
+        "state": "closed"
       }
     ],
     "releases": [
+      {
+        "draft": false,
+        "id": 471358644,
+        "prerelease": false,
+        "published_at": "2026-12-06T16:47:58Z",
+        "tag": "v0.9.0"
+      },
       {
         "draft": false,
         "id": 454996608,
@@ -634,7 +697,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-02T00:05:27.211869Z",
+  "observed_at": "2026-12-06T16:50:20.986125Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -652,6 +715,94 @@
   "repository": "semantic-craft/coding-rewind",
   "schema_version": 1,
   "sections": [
+    {
+      "id": "v0-9-0-release",
+      "items": [
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "CI --macos-only 提速并移除重复 comment-ratchet 检查",
+              "ref": 71
+            },
+            {
+              "kind": "pull",
+              "note": "E2E --doctor 预检与脱敏失败追踪包",
+              "ref": 72
+            },
+            {
+              "kind": "pull",
+              "note": "Slice 1：统一桌面归档、加固 409 重放、按 URL 隔离 MCP 令牌并收紧 E2E JSON 门禁",
+              "ref": 73
+            },
+            {
+              "kind": "pull",
+              "note": "Slice 2：单次扫描快照投影、统一排序召回与 9 工具 MCP 对齐",
+              "ref": 74
+            },
+            {
+              "kind": "pull",
+              "note": "Slice 3：Aux Pane 持久 MCP 桥接、30 秒互斥轮询、预限流会话过滤与 private-fs 去重",
+              "ref": 75
+            },
+            {
+              "kind": "pull",
+              "note": "Slice 4：加固 enricher 重读与失败退避、统一 PrivateFileQueue 与 MemosWireFormat 并收紧 CI 门禁",
+              "ref": 76
+            },
+            {
+              "kind": "commit",
+              "note": "为 Antigravity 插件与 Aux Pane 新增专属 SVG 图标与清单接线",
+              "ref": "6ef447b"
+            }
+          ],
+          "id": "v0-9-0-backend-and-pane-hardening",
+          "next": "无",
+          "status": "done",
+          "summary": "合入 PR #71 至 #76 与插件图标提交 6ef447b，完成 --macos-only CI 精简、--doctor E2E 预检与失败追踪、桌面归档与 409 重放加固、单次扫描快照投影与 9 工具 MCP 统一、Aux Pane 持久 MCP 桥接及 enricher 整理前重读与退避。",
+          "title": "后端切片加固、9 工具 MCP 持久桥接与插件图标（PR #71–#76）"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "同步 PR #76 后的 enricher.py（SHA-256 18b9cc6c...f6b7326）与 test_enricher.py（60bad1e2...8c4d26e）至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644），目标机 26/26 单测通过（0.796s）；docker compose up -d --build --no-deps rewind-enricher 重建，coding-rewind-memos-1 零重启（Up 2 weeks healthy），容器 /app/enricher.py 哈希一致，/healthz HTTP 200。",
+              "ref": "2026-12-07 VPS 线上同步实测"
+            }
+          ],
+          "id": "v0-9-0-vps-enricher-sync",
+          "next": "无",
+          "status": "done",
+          "summary": "在 aliyun-research 核验并原位重建 PR #76 版本的 rewind-enricher（memos 容器零重启）。目标机 26/26 单测、容器内 SHA-256（18b9cc6c...）一致与 /healthz HTTP 200 全部通过。",
+          "title": "VPS rewind-enricher 同步至 PR #76 加固版"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Codex 隔离工作树将桌面应用（0.9.0 build 12）、CLI、Antigravity 插件/Aux Pane 与 Chrome 扩展（0.9.0.0）统一升级至 v0.9.0，全仓 689 项测试与 GitHub Actions Linux（1m15s）/ macOS（11m15s）双端 CI 全绿后合入 main",
+              "ref": 77
+            },
+            {
+              "kind": "commit",
+              "note": "v0.9.0 版本标签所在合并提交",
+              "ref": "06de5ac"
+            },
+            {
+              "kind": "release",
+              "note": "Developer ID 签名与 Apple 公证通过（submission_id 8441b22d-d706-44da-8c04-f2634d5aaf93，Accepted）。重新下载双端压缩包核对 SHA256SUMS.txt、stapler validate、codesign --deep --strict、Gatekeeper Notarized Developer ID、CLI 0.9.0 与扩展 0.9.0.0 全部通过；本机 /Applications/CodingRewind.app 已升级至 0.9.0（build 12）并自动同步 bin/coding-rewind 0.9.0。",
+              "ref": "v0.9.0"
+            }
+          ],
+          "id": "v0-9-0-notarized-distribution",
+          "next": "无",
+          "status": "done",
+          "summary": "GitHub Releases 已公开发布 v0.9.0（macOS Apple Silicon build 12 公证包、Chrome Web Clipper 0.9.0.0 与 SHA256SUMS.txt），经二次下载复核哈希、公证票据与 Gatekeeper 通过，本机 /Applications/CodingRewind.app 已切换至公证版 0.9.0。",
+          "title": "发布公证 macOS 包和 Chrome 扩展（v0.9.0）"
+        }
+      ],
+      "title": "v0.9.0 正式发版与线上收口"
+    },
     {
       "id": "agy-bookmarks-benchmark",
       "items": [
@@ -4044,7 +4195,14 @@
       67,
       68,
       69,
-      70
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77
     ]
   }
 }
