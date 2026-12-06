@@ -1294,11 +1294,47 @@ struct CodingRewindCoreTests {
         let pluginJSON = try #require(
             JSONSerialization.jsonObject(with: Data(contentsOf: pluginDir.appendingPathComponent("plugin.json"))) as? [String: Any]
         )
-        #expect(Set(pluginJSON.keys) == Set(["name", "version", "description", "suggestedPrompts"]))
+        #expect(Set(pluginJSON.keys) == Set(["name", "displayName", "version", "description", "logo", "suggestedPrompts"]))
         #expect(pluginJSON["name"] as? String == "coding-rewind")
+        #expect(pluginJSON["displayName"] as? String == "Coding Rewind")
         #expect(pluginJSON["version"] as? String == "0.8.0")
+        #expect(pluginJSON["logo"] as? String == "assets/logo.svg")
         let prompts = try #require(pluginJSON["suggestedPrompts"] as? [String])
         #expect(prompts.count == 3)
+
+        let installedLogo = try String(
+            contentsOf: pluginDir.appendingPathComponent("assets/logo.svg"),
+            encoding: .utf8
+        )
+        #expect(installedLogo == AntigravityIntegration.pluginLogoSVG)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let canonicalLogo = try String(
+            contentsOf: repoRoot.appendingPathComponent("Resources/PluginLogo.svg"),
+            encoding: .utf8
+        )
+        let paneLogo = try String(
+            contentsOf: repoRoot.appendingPathComponent("antigravity-pane/lib/pane-assets/logo.svg"),
+            encoding: .utf8
+        )
+        #expect(canonicalLogo == AntigravityIntegration.pluginLogoSVG)
+        #expect(paneLogo == AntigravityIntegration.pluginLogoSVG)
+
+        try FileManager.default.removeItem(at: pluginDir.appendingPathComponent("assets/logo.svg"))
+        #expect(
+            AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir)
+                == [.missingOrOutdatedLogo]
+        )
+        let installer = AntigravityPluginInstaller(dataDirectoryURL: dataDir, configDirectoryURL: configDir)
+        try installer.refreshLocalizedMetadataIfInstalled(language: .zhHans)
+        #expect(AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir).isEmpty)
+        #expect(
+            try String(contentsOf: pluginDir.appendingPathComponent("assets/logo.svg"), encoding: .utf8)
+                == AntigravityIntegration.pluginLogoSVG
+        )
 
         let hooksJSON = try #require(
             JSONSerialization.jsonObject(with: Data(contentsOf: pluginDir.appendingPathComponent("hooks.json"))) as? [String: Any]

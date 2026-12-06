@@ -66,6 +66,8 @@ if (cmd === 'list') {
 test('renderAuxPaneHtml renders pure textContent without innerHTML or hardcoded 9222', () => {
   const html = renderAuxPaneHtml({ version: '0.8.0', language: 'zh-CN' });
   assert.match(html, /<!doctype html>/i);
+  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg" \/>/);
+  assert.match(html, /<img class="brand-icon" src="\/logo\.svg"/);
   assert.match(html, /<script src="\/preload\.js"><\/script>/);
   assert.equal(/\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\bdocument\.write\b|\beval\s*\(/.test(html), false);
   assert.equal(html.includes('9222'), false);
@@ -225,6 +227,11 @@ test('webUi serves /preload.js, /api/snippets scope/search, /api/jump, /api/inse
     const preloadRes = await fetch(`${ui.url}/preload.js`);
     assert.equal(preloadRes.status, 200);
     assert.match(await preloadRes.text(), /__preloadFixture/);
+
+    const logoRes = await fetch(`${ui.url}/logo.svg`);
+    assert.equal(logoRes.status, 200);
+    assert.match(logoRes.headers.get('content-type') || '', /image\/svg\+xml/);
+    assert.match(await logoRes.text(), /<svg[^>]+viewBox="0 0 128 128"/);
 
     const headers = { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' };
 

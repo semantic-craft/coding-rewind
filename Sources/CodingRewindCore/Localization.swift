@@ -49,6 +49,7 @@ public enum PluginRepairReason: Equatable, Hashable, Sendable {
     case manifestNameMismatch
     case manifestVersionMismatch
     case invalidSuggestedPrompts
+    case missingOrOutdatedLogo
     case missingOrInvalidManifest
     case legacyCaptureHooksPresent
     case skillMissingMemosGuidance
@@ -331,6 +332,7 @@ public enum L10n {
             case .manifestNameMismatch: return "插件配置中的名称不匹配"
             case .manifestVersionMismatch: return "插件配置中的版本不匹配"
             case .invalidSuggestedPrompts: return "插件的三条建议提示词缺失或格式不正确"
+            case .missingOrOutdatedLogo: return "插件图标缺失或需要更新"
             case .missingOrInvalidManifest: return "插件配置缺失或格式不正确"
             case .legacyCaptureHooksPresent: return "仍保留旧版对话记录配置，需要修复"
             case .skillMissingMemosGuidance: return "插件说明缺少片段检索工具指引"
@@ -350,6 +352,7 @@ public enum L10n {
             case .manifestNameMismatch: return "plugin name mismatch"
             case .manifestVersionMismatch: return "plugin version mismatch"
             case .invalidSuggestedPrompts: return "missing or invalid suggestedPrompts"
+            case .missingOrOutdatedLogo: return "plugin logo is missing or outdated"
             case .missingOrInvalidManifest: return "missing or invalid plugin.json"
             case .legacyCaptureHooksPresent: return "legacy capture hooks need cleanup"
             case .skillMissingMemosGuidance: return "SKILL.md missing snippet tool guidance"

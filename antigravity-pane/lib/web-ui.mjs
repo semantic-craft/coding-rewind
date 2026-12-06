@@ -32,6 +32,7 @@ const DEFAULT_PANE_ACTION_TIMEOUT_MS = 1500;
 const HANDOFF_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PANE_ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'pane-assets');
 const PANE_CSS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane.css'), 'utf8');
+const PANE_LOGO_SVG = fs.readFileSync(join(PANE_ASSETS_DIR, 'logo.svg'), 'utf8');
 const PANE_HELPERS_JS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane-helpers.js'), 'utf8');
 const PANE_CLIENT_JS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane-client.js'), 'utf8');
 const MAX_IMPORT_BODY_BYTES = 2 * 1024 * 1024;
@@ -350,6 +351,7 @@ export function renderAuxPaneHtml({ version = '0.8.0', language = 'zh-CN' } = {}
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Coding Rewind</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   <script src="/preload.js"></script>
   <style>
 ${PANE_CSS}
@@ -359,7 +361,7 @@ ${PANE_CSS}
   <div class="app">
     <header class="header">
       <div class="brand">
-        <span class="brand-icon" aria-hidden="true">CR</span>
+        <img class="brand-icon" src="/logo.svg" alt="" aria-hidden="true" width="24" height="24" />
         <span>Coding Rewind</span>
         <span class="version-tag">v${safeVersion}</span>
       </div>
@@ -905,6 +907,17 @@ export async function startWebUi({
           'Content-Length': Buffer.byteLength(html, 'utf8'),
         });
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/logo.svg') {
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Length': Buffer.byteLength(PANE_LOGO_SVG, 'utf8'),
+        });
+        res.end(PANE_LOGO_SVG);
         return;
       }
 

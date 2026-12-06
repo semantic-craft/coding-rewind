@@ -256,6 +256,7 @@ extension AppShortcutsTests {
             #expect(Set(preReasons) == [
                 .manifestVersionMismatch,
                 .invalidSuggestedPrompts,
+                .missingOrOutdatedLogo,
                 .skillMissingMemosGuidance,
                 .missingCLIBinary
             ])
@@ -281,9 +282,15 @@ extension AppShortcutsTests {
         let migratedManifest = try #require(
             JSONSerialization.jsonObject(with: Data(contentsOf: pluginDir.appendingPathComponent("plugin.json"))) as? [String: Any]
         )
+        #expect(migratedManifest["displayName"] as? String == "Coding Rewind")
+        #expect(migratedManifest["logo"] as? String == "assets/logo.svg")
         #expect(migratedManifest["version"] as? String == "0.8.0")
         let migratedPrompts = try #require(migratedManifest["suggestedPrompts"] as? [String])
         #expect(migratedPrompts == AntigravityIntegration.suggestedPrompts(in: .en))
+        #expect(
+            try String(contentsOf: pluginDir.appendingPathComponent("assets/logo.svg"), encoding: .utf8)
+                == AntigravityIntegration.pluginLogoSVG
+        )
 
         let migratedSkill = try String(contentsOf: pluginDir.appendingPathComponent("skills/rewind/SKILL.md"), encoding: .utf8)
         #expect(migratedSkill.contains("list_snippets"))

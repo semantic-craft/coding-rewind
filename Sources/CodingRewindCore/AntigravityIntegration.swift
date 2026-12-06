@@ -45,9 +45,55 @@ public struct AntigravityRuntimeDiagnostics: Equatable, Sendable {
 
 public enum AntigravityIntegration {
     public static let pluginName = "coding-rewind"
+    public static let pluginDisplayName = "Coding Rewind"
+    public static let pluginLogoRelativePath = "assets/logo.svg"
     public static let pluginVersion = "0.8.0"
     public static let minimumNodeVersion: (major: Int, minor: Int) = (major: 22, minor: 13)
     public static let manualCDPStartupCommand = "open -a Antigravity --args --remote-debugging-port=0"
+    public static let pluginLogoSVG = """
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="Coding Rewind">
+      <defs>
+        <linearGradient id="cr-bg" x1="16" y1="10" x2="112" y2="118" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#1CA491"/>
+          <stop offset="52%" stop-color="#0D766A"/>
+          <stop offset="100%" stop-color="#054A44"/>
+        </linearGradient>
+        <radialGradient id="cr-sheen" cx="28%" cy="18%" r="68%">
+          <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="cr-rim" x1="64" y1="10" x2="64" y2="118" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.07"/>
+        </linearGradient>
+        <linearGradient id="cr-card" x1="28" y1="28" x2="98" y2="98" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FFFDF7"/>
+          <stop offset="100%" stop-color="#EFE8D4"/>
+        </linearGradient>
+        <linearGradient id="cr-fold" x1="80" y1="30" x2="100" y2="50" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FCD34D"/>
+          <stop offset="100%" stop-color="#F59E0B"/>
+        </linearGradient>
+        <linearGradient id="cr-ink" x1="40" y1="46" x2="86" y2="85" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0A7367"/>
+          <stop offset="100%" stop-color="#054F47"/>
+        </linearGradient>
+        <filter id="cr-shadow" x="16" y="22" width="96" height="90" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+          <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" flood-color="#022B27" flood-opacity="0.34"/>
+        </filter>
+      </defs>
+      <path d="M37 10 H91 C109.5 10 118 18.5 118 37 V91 C118 109.5 109.5 118 91 118 H37 C18.5 118 10 109.5 10 91 V37 C10 18.5 18.5 10 37 10 Z" fill="url(#cr-bg)"/>
+      <path d="M37 10 H91 C109.5 10 118 18.5 118 37 V91 C118 109.5 109.5 118 91 118 H37 C18.5 118 10 109.5 10 91 V37 C10 18.5 18.5 10 37 10 Z" fill="url(#cr-sheen)"/>
+      <path d="M37.5 11 H90.5 C108.5 11 117 19.5 117 37.5 V90.5 C117 108.5 108.5 117 90.5 117 H37.5 C19.5 117 11 108.5 11 90.5 V37.5 C11 19.5 19.5 11 37.5 11 Z" stroke="url(#cr-rim)" stroke-width="1.5"/>
+      <g filter="url(#cr-shadow)">
+        <path d="M38 30 H80 L100 50 V85 C100 91.6 94.6 97 88 97 H38 C31.4 97 26 91.6 26 85 V42 C26 35.4 31.4 30 38 30 Z" fill="url(#cr-card)"/>
+        <path d="M81 49 L100 50 V55 L82.5 52 Z" fill="#064A43" fill-opacity="0.11"/>
+        <path d="M80 30 V44.5 C80 47.5 82.5 50 85.5 50 H100 Z" fill="url(#cr-fold)"/>
+      </g>
+      <path d="M51.5 47.5 L40 58 L51.5 68.5" stroke="url(#cr-ink)" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M43 58 H72 C80 58 85.5 63.3 85.5 70.5 C85.5 77.7 80 83 72 83 H47" stroke="url(#cr-ink)" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    """ + "\n"
 
     public enum Status: Equatable, Sendable {
         case installed(pluginDirectoryURL: URL)
@@ -632,6 +678,7 @@ public enum AntigravityIntegration {
         }
 
         try writePluginManifest(to: pluginDir, language: language)
+        try writePluginLogo(to: pluginDir)
         try writeSkillFile(to: pluginDir)
         let sidecarDirectory = pluginDir.appendingPathComponent("sidecars/launcher", isDirectory: true)
         try fm.createDirectory(at: sidecarDirectory, withIntermediateDirectories: true)
@@ -752,7 +799,15 @@ public enum AntigravityIntegration {
         let skillURL = pluginDir.appendingPathComponent("skills/rewind/SKILL.md", isDirectory: false)
 
         var reasons: [PluginRepairReason] = []
-        let allowedPluginKeys: Set<String> = ["name", "version", "description", "suggestedPrompts"]
+        let allowedPluginKeys: Set<String> = [
+            "name",
+            "displayName",
+            "version",
+            "description",
+            "logo",
+            "suggestedPrompts"
+        ]
+        let logoURL = pluginDir.appendingPathComponent(pluginLogoRelativePath, isDirectory: false)
 
         if let pData = try? Data(contentsOf: pluginJSONURL),
            let pObj = try? JSONSerialization.jsonObject(with: pData) as? [String: Any] {
@@ -770,6 +825,11 @@ public enum AntigravityIntegration {
                prompts.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             } else {
                 reasons.append(.invalidSuggestedPrompts)
+            }
+            if pObj["displayName"] as? String != pluginDisplayName
+                || pObj["logo"] as? String != pluginLogoRelativePath
+                || (try? String(contentsOf: logoURL, encoding: .utf8)) != pluginLogoSVG {
+                reasons.append(.missingOrOutdatedLogo)
             }
         } else {
             reasons.append(.missingOrInvalidManifest)
@@ -978,8 +1038,10 @@ public enum AntigravityIntegration {
     public static func writePluginManifest(to pluginDirectoryURL: URL, language: AppLanguage) throws {
         let pluginManifest: [String: Any] = [
             "name": pluginName,
+            "displayName": pluginDisplayName,
             "version": pluginVersion,
             "description": "Coding Rewind 72-hour hot-window context stash and Memos bridge for Antigravity 2.x.",
+            "logo": pluginLogoRelativePath,
             "suggestedPrompts": suggestedPrompts(in: language)
         ]
         let pluginData = try JSONSerialization.data(
@@ -991,6 +1053,15 @@ public enum AntigravityIntegration {
             to: pluginDirectoryURL.appendingPathComponent("plugin.json", isDirectory: false),
             permissions: 0o644
         )
+    }
+
+    public static func writePluginLogo(to pluginDirectoryURL: URL) throws {
+        let logoURL = pluginDirectoryURL.appendingPathComponent(pluginLogoRelativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: logoURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try AtomicFile.writeUTF8(pluginLogoSVG, to: logoURL, permissions: 0o644)
     }
 
     public static func writeSkillFile(to pluginDirectoryURL: URL) throws {
@@ -1064,15 +1135,18 @@ public struct AntigravityPluginInstaller: Sendable {
         switch inspectStatus() {
         case .installed:
             try AntigravityIntegration.writePluginManifest(to: pluginDir, language: language)
+            try AntigravityIntegration.writePluginLogo(to: pluginDir)
         case .needsInstallOrRepair(let reasons):
             let reasonSet = Set(reasons)
             let autoMigratable: Set<PluginRepairReason> = [
                 .manifestVersionMismatch,
                 .skillMissingMemosGuidance,
-                .invalidSuggestedPrompts
+                .invalidSuggestedPrompts,
+                .missingOrOutdatedLogo
             ]
             guard !reasonSet.isEmpty, reasonSet.isSubset(of: autoMigratable) else { return }
             try AntigravityIntegration.writePluginManifest(to: pluginDir, language: language)
+            try AntigravityIntegration.writePluginLogo(to: pluginDir)
             try AntigravityIntegration.writeSkillFile(to: pluginDir)
         }
     }
