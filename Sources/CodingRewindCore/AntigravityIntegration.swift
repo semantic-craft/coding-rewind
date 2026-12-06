@@ -47,7 +47,7 @@ public enum AntigravityIntegration {
     public static let pluginName = "coding-rewind"
     public static let pluginDisplayName = "Coding Rewind"
     public static let pluginLogoRelativePath = "assets/logo.svg"
-    public static let pluginVersion = "0.8.0"
+    public static let pluginVersion = "0.9.0"
     public static let minimumNodeVersion: (major: Int, minor: Int) = (major: 22, minor: 13)
     public static let manualCDPStartupCommand = "open -a Antigravity --args --remote-debugging-port=0"
     public static let pluginLogoSVG = """

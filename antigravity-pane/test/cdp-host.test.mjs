@@ -15,7 +15,7 @@ function makeTempDir() {
 function createMockCdpClient({
   mainFrameId = 'frame-main',
   origin = 'https://127.0.0.1:44444',
-  version = '0.8.0',
+  version = '0.9.0',
   healthy = true,
   conversationId = 'conv-42',
   conversationTitle = 'Test Session',
@@ -231,7 +231,7 @@ test('startCdpHost stays idle without DevToolsActivePort and exposes unavailable
   const dir = makeTempDir();
   const missingPortFile = join(dir, 'DevToolsActivePort');
   const host = startCdpHost({
-    version: '0.8.0',
+    version: '0.9.0',
     portFile: missingPortFile,
     pollIntervalMs: 0,
   });
@@ -264,7 +264,7 @@ test('startCdpHost attaches, enforces binding context & 256 KiB cap, dispatches 
   writeFileSync(injectScriptPath, 'globalThis.__codingRewindFixtureLoaded = true;', 'utf8');
 
   const origin = 'https://127.0.0.1:44444';
-  const mockClient = createMockCdpClient({ origin, version: '0.8.0' });
+  const mockClient = createMockCdpClient({ origin, version: '0.9.0' });
   const targets = [
     {
       id: 'target-1',
@@ -283,7 +283,7 @@ test('startCdpHost attaches, enforces binding context & 256 KiB cap, dispatches 
   ];
 
   const host = startCdpHost({
-    version: '0.8.0',
+    version: '0.9.0',
     portFile,
     injectScriptPath,
     pollIntervalMs: 0,
@@ -366,7 +366,7 @@ test('startCdpHost attaches, enforces binding context & 256 KiB cap, dispatches 
 
     const pingReply = await sendRpc(10, 'ping');
     assert.equal(pingReply.ok, true);
-    assert.deepEqual(pingReply.payload, { ok: true, version: '0.8.0' });
+    assert.deepEqual(pingReply.payload, { ok: true, version: '0.9.0' });
 
     const unknownReply = await sendRpc(11, 'unknown.rpc');
     assert.equal(unknownReply.ok, false);
@@ -481,7 +481,7 @@ test('multi-window routing prioritizes matching sessionId over focus, and focus 
   ];
 
   const host = startCdpHost({
-    version: '0.8.0',
+    version: '0.9.0',
     portFile,
     injectScriptPath,
     pollIntervalMs: 0,

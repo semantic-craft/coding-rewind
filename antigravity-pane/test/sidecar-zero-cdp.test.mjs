@@ -115,7 +115,7 @@ function createPaneClientHarness({
   clipboardWriteText,
   EventSourceCtor,
 } = {}) {
-  const html = renderAuxPaneHtml({ version: '0.8.0', language });
+  const html = renderAuxPaneHtml({ version: '0.9.0', language });
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch);
   const inlineScript = scriptMatch[1];
@@ -1374,7 +1374,7 @@ test('startAntigravityPane with enableCdp: false executes desktop jumpToSnippet 
     enableCdp: false,
     webPort: 0,
     webToken: token,
-    version: '0.8.0',
+    version: '0.9.0',
     pollIntervalMs: 0,
     actionPollIntervalMs: 40,
   });
