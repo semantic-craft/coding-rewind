@@ -3,8 +3,20 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-06T16:50:20.986125Z</p>
-<p>Main: <code>main: 06de5ac488eefc99daed0d0c37d670ad9e6b2862</code></p>
+<p>Observed: 2026-12-10T03:06:16.830264Z</p>
+<p>Main: <code>main: e061cf3b826e2cf100c39fb8564bf5a2fbe188f2</code></p>
+<section id="active-reading-workbench"><h2>主动式阅读与轻量化知识连接（PR #78）</h2>
+<article id="active-reading-pr78-merged"><h3>主动式阅读工作台与 11 工具 MCP（PR #78）</h3><span class="badge">done</span><p>合入 PR #78：扩展 #role/* 与 &gt; **Link:** 线级契约（100% 原文保真）、确定性张力引擎（抑制已被取代主张的重复缺证告警）、11 工具 MCP 与 CLI（apply_knowledge_graph / list_knowledge_tensions / link / tensions）、macOS 三栏资料库 ⌥3 折叠串读与 ⌥D 瞬态并排对照台（含跨卡综合卡生成与关系微调），以及 README/AGENTS/architecture 同步。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/78">pull 78: 合并主动式阅读与轻量化知识连接（Slice 1 + Slice 2 + 实机打磨与文档同步），Linux 与 macOS CI 双绿</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/e061cf3">commit e061cf3: squash 合并至 main</a></li>
+</ul><p>Next: 后续视使用反馈决定是否发版 v0.10.0。</p></article>
+<article id="active-reading-vps-enricher-sync"><h3>VPS rewind-enricher 角色与关系保留线上同步</h3><span class="badge">done</span><p>在 aliyun-research 无感原位重建支持 #role/* 与 &gt; **Link:** 保留的新版 rewind-enricher（memos 零重启），目标机 27/27 单测、容器 SHA-256、/healthz 200 及真实 5.34 秒端到端回读全部通过。</p><ul>
+<li>note 2026-12-10 VPS 线上同步与端到端回读: 同步 enricher.py（SHA-256 7161f821...75af04）与 test_enricher.py（1eb83fdc...3f9976）至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher.py.prev 18b9cc6c...f6b7326）；目标机 27/27 单测通过（0.790s）；sudo docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 2 weeks healthy），容器 /app/enricher.py 哈希一致，/healthz HTTP 200；真实 #rewind/pending 验收片段 5.34 秒翻转为 #rewind/ready 并原样保留 #role/claim、&gt; **Link:** supersedes 与逐字节原文，随后已删除清理。</li>
+</ul><p>Next: 无</p></article>
+<article id="active-reading-local-install-and-live-dogfood"><h3>本机热升级与真实库端到端实机验收</h3><span class="badge">done</span><p>已完成本机 Developer ID 热升级与真实线上库实机验收，并修复实机发现的 3 处体验摩擦（已取代旧主张不重复报缺证、折叠串读去冗余聚焦按钮、支持标题直击展开及未聚焦行一键与当前卡对照）。</p><ul>
+<li>note 2026-12-10 本机安装与真实库端到端验收: 以 Developer ID Application（LQAVR62TK2）构建并原子替换 /Applications/CodingRewind.app（v0.9.0 备份保留于 .build/rollback/CodingRewind-v0.9.0.app）；启动自动刷新 bin/coding-rewind（SHA-256 6b9db065...）与 ~/.gemini/config/plugins/coding-rewind/skills/rewind/SKILL.md；实时 stdio coding-rewind mcp 核验返回全部 11 个工具；在真实 21 条剪藏库实机操作 ⌥3 折叠串读、待消化张力、⌥D 并排对照台与跨卡综合卡生成并完成 3 条临时测试片段清理，真实库精确还原 21 条 / 0 张力。</li>
+</ul><p>Next: 旧会话中常驻的 v0.9.0 MCP 子进程在新会话或重载 MCP 后自动切至 11 工具；如需公开分发再执行公证发版。</p></article>
+</section>
 <section id="v0-9-0-release"><h2>v0.9.0 正式发版与线上收口</h2>
 <article id="v0-9-0-backend-and-pane-hardening"><h3>后端切片加固、9 工具 MCP 持久桥接与插件图标（PR #71–#76）</h3><span class="badge">done</span><p>合入 PR #71 至 #76 与插件图标提交 6ef447b，完成 --macos-only CI 精简、--doctor E2E 预检与失败追踪、桌面归档与 409 重放加固、单次扫描快照投影与 9 工具 MCP 统一、Aux Pane 持久 MCP 桥接及 enricher 整理前重读与退避。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/71">pull 71: CI --macos-only 提速并移除重复 comment-ratchet 检查</a></li>

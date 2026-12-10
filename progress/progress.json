@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "06de5ac488eefc99daed0d0c37d670ad9e6b2862",
+    "main": "e061cf3b826e2cf100c39fb8564bf5a2fbe188f2",
     "open_pulls": [],
     "pulls": [
       {
@@ -611,6 +611,14 @@
         "merged": true,
         "number": 77,
         "state": "closed"
+      },
+      {
+        "base": "edae79cfcc9a3274726b87e9933f04716f800079",
+        "head": "0011c2f369189dbf93ac363ce08075db2f32455b",
+        "merge_commit": "e061cf3b826e2cf100c39fb8564bf5a2fbe188f2",
+        "merged": true,
+        "number": 78,
+        "state": "closed"
       }
     ],
     "releases": [
@@ -697,7 +705,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-06T16:50:20.986125Z",
+  "observed_at": "2026-12-10T03:06:16.830264Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -715,6 +723,59 @@
   "repository": "semantic-craft/coding-rewind",
   "schema_version": 1,
   "sections": [
+    {
+      "id": "active-reading-workbench",
+      "items": [
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "合并主动式阅读与轻量化知识连接（Slice 1 + Slice 2 + 实机打磨与文档同步），Linux 与 macOS CI 双绿",
+              "ref": 78
+            },
+            {
+              "kind": "commit",
+              "note": "squash 合并至 main",
+              "ref": "e061cf3"
+            }
+          ],
+          "id": "active-reading-pr78-merged",
+          "next": "后续视使用反馈决定是否发版 v0.10.0。",
+          "status": "done",
+          "summary": "合入 PR #78：扩展 #role/* 与 > **Link:** 线级契约（100% 原文保真）、确定性张力引擎（抑制已被取代主张的重复缺证告警）、11 工具 MCP 与 CLI（apply_knowledge_graph / list_knowledge_tensions / link / tensions）、macOS 三栏资料库 ⌥3 折叠串读与 ⌥D 瞬态并排对照台（含跨卡综合卡生成与关系微调），以及 README/AGENTS/architecture 同步。",
+          "title": "主动式阅读工作台与 11 工具 MCP（PR #78）"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "同步 enricher.py（SHA-256 7161f821...75af04）与 test_enricher.py（1eb83fdc...3f9976）至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher.py.prev 18b9cc6c...f6b7326）；目标机 27/27 单测通过（0.790s）；sudo docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 2 weeks healthy），容器 /app/enricher.py 哈希一致，/healthz HTTP 200；真实 #rewind/pending 验收片段 5.34 秒翻转为 #rewind/ready 并原样保留 #role/claim、> **Link:** supersedes 与逐字节原文，随后已删除清理。",
+              "ref": "2026-12-10 VPS 线上同步与端到端回读"
+            }
+          ],
+          "id": "active-reading-vps-enricher-sync",
+          "next": "无",
+          "status": "done",
+          "summary": "在 aliyun-research 无感原位重建支持 #role/* 与 > **Link:** 保留的新版 rewind-enricher（memos 零重启），目标机 27/27 单测、容器 SHA-256、/healthz 200 及真实 5.34 秒端到端回读全部通过。",
+          "title": "VPS rewind-enricher 角色与关系保留线上同步"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "以 Developer ID Application（LQAVR62TK2）构建并原子替换 /Applications/CodingRewind.app（v0.9.0 备份保留于 .build/rollback/CodingRewind-v0.9.0.app）；启动自动刷新 bin/coding-rewind（SHA-256 6b9db065...）与 ~/.gemini/config/plugins/coding-rewind/skills/rewind/SKILL.md；实时 stdio coding-rewind mcp 核验返回全部 11 个工具；在真实 21 条剪藏库实机操作 ⌥3 折叠串读、待消化张力、⌥D 并排对照台与跨卡综合卡生成并完成 3 条临时测试片段清理，真实库精确还原 21 条 / 0 张力。",
+              "ref": "2026-12-10 本机安装与真实库端到端验收"
+            }
+          ],
+          "id": "active-reading-local-install-and-live-dogfood",
+          "next": "旧会话中常驻的 v0.9.0 MCP 子进程在新会话或重载 MCP 后自动切至 11 工具；如需公开分发再执行公证发版。",
+          "status": "done",
+          "summary": "已完成本机 Developer ID 热升级与真实线上库实机验收，并修复实机发现的 3 处体验摩擦（已取代旧主张不重复报缺证、折叠串读去冗余聚焦按钮、支持标题直击展开及未聚焦行一键与当前卡对照）。",
+          "title": "本机热升级与真实库端到端实机验收"
+        }
+      ],
+      "title": "主动式阅读与轻量化知识连接（PR #78）"
+    },
     {
       "id": "v0-9-0-release",
       "items": [
@@ -4202,7 +4263,8 @@
       74,
       75,
       76,
-      77
+      77,
+      78
     ]
   }
 }
