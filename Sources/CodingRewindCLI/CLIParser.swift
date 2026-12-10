@@ -261,7 +261,7 @@ public enum CLICommand: Equatable, Sendable {
 }
 
 public enum CLIParser {
-    public static let versionString = "0.9.0"
+    public static let versionString = "0.10.0"
 
     public static let usageText = """
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server

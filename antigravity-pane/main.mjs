@@ -67,7 +67,7 @@ export async function startAntigravityPane({
   webPort,
   webToken,
   allowUnauthenticated = false,
-  version = '0.9.0',
+  version = '0.10.0',
   pollIntervalMs = 3500,
   actionPollIntervalMs = 200,
   enableCdp = true,

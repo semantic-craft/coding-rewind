@@ -64,7 +64,7 @@ if (cmd === 'list') {
 }
 
 test('renderAuxPaneHtml renders pure textContent without innerHTML or hardcoded 9222', () => {
-  const html = renderAuxPaneHtml({ version: '0.9.0', language: 'zh-CN' });
+  const html = renderAuxPaneHtml({ version: '0.10.0', language: 'zh-CN' });
   assert.match(html, /<!doctype html>/i);
   assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg" \/>/);
   assert.match(html, /<img class="brand-icon" src="\/logo\.svg"/);
@@ -213,7 +213,7 @@ test('webUi serves /preload.js, /api/snippets scope/search, /api/jump, /api/inse
   const ui = await startWebUi({
     port: 0,
     token,
-    version: '0.9.0',
+    version: '0.10.0',
     cliBridge,
     host,
     env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
@@ -598,7 +598,7 @@ test('startWebUi maps malformed URI 400, non-object JSON 400, missing snippet 40
 });
 
 test('renderAuxPaneHtml UI supports collapsed setup disclosure, agy-powertools guidance, localStorage language, role pills, jump anchors, and scope sorting', async () => {
-  const html = renderAuxPaneHtml({ version: '0.9.0', language: 'zh-CN' });
+  const html = renderAuxPaneHtml({ version: '0.10.0', language: 'zh-CN' });
   assert.equal(html.includes('coding-rewind-pane-lang'), true);
   assert.equal(html.includes('agy-powertools'), true);
   assert.equal(html.includes('▸ 如何开启精准跳转与插入输入框？'), true);
@@ -890,7 +890,7 @@ test('renderAuxPaneHtml UI supports collapsed setup disclosure, agy-powertools g
 });
 
 function createPaneClientHarness({ fetchImpl, language = 'zh-CN' } = {}) {
-  const html = renderAuxPaneHtml({ version: '0.9.0', language });
+  const html = renderAuxPaneHtml({ version: '0.10.0', language });
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch);
   const inlineScript = scriptMatch[1];
@@ -1981,7 +1981,7 @@ test('GET /api/events enforces token auth, streams immediate snippets.changed SS
     portFile,
     webPort: 0,
     webToken: token,
-    version: '0.9.0',
+    version: '0.10.0',
     pollIntervalMs: 0,
     actionPollIntervalMs: 0,
   });
