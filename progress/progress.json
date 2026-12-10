@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "e061cf3b826e2cf100c39fb8564bf5a2fbe188f2",
+    "main": "54b8d9a57a395b6576735ca5491340f17a3a173d",
     "open_pulls": [],
     "pulls": [
       {
@@ -619,9 +619,24 @@
         "merged": true,
         "number": 78,
         "state": "closed"
+      },
+      {
+        "base": "901f3f3e19ca84ccc8d33e9aec3b6b6c9541a0e7",
+        "head": "97773a8c457130d9f2fcac563973f9bdcfe6485f",
+        "merge_commit": "54b8d9a57a395b6576735ca5491340f17a3a173d",
+        "merged": true,
+        "number": 79,
+        "state": "closed"
       }
     ],
     "releases": [
+      {
+        "draft": false,
+        "id": 476152549,
+        "prerelease": false,
+        "published_at": "2026-12-10T03:59:56Z",
+        "tag": "v0.10.0"
+      },
       {
         "draft": false,
         "id": 471358644,
@@ -705,7 +720,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-10T03:06:16.830264Z",
+  "observed_at": "2026-12-10T04:02:19.082159Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -730,6 +745,25 @@
           "evidence": [
             {
               "kind": "pull",
+              "note": "版本号与 22 处跨端常量升级至 v0.10.0（build 13 / 扩展 0.10.0.0），双端 CI 通过",
+              "ref": 79
+            },
+            {
+              "kind": "release",
+              "note": "Apple 公证通过（submission_id 7bd2391b-7e43-41fa-9ce2-ca1e2be89098，Notarized Developer ID），上传 macOS arm64、Chrome 扩展与 SHA256SUMS.txt 三件资产（CodingRewind-v0.10.0-macos-arm64.zip SHA-256 cdfdeed0...dc938，CodingRewind-WebClipper-v0.10.0.zip 2bb82a8f...cbb08）；已从公证包解压替换 /Applications/CodingRewind.app 并核验 spctl accepted、build 13、coding-rewind 0.10.0 与 plugin.json 0.10.0。",
+              "ref": "v0.10.0"
+            }
+          ],
+          "id": "v0-10-0-notarized-release",
+          "next": "无",
+          "status": "done",
+          "summary": "合入 PR #79（54b8d9a），完成 v0.10.0（build 13）Developer ID 签名、Apple 公证、staple 与 Gatekeeper 校验，发布 GitHub Release v0.10.0 并已安装至本机 /Applications/CodingRewind.app。",
+          "title": "v0.10.0 公证打包、GitHub Release 与本机安装"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
               "note": "合并主动式阅读与轻量化知识连接（Slice 1 + Slice 2 + 实机打磨与文档同步），Linux 与 macOS CI 双绿",
               "ref": 78
             },
@@ -740,7 +774,7 @@
             }
           ],
           "id": "active-reading-pr78-merged",
-          "next": "后续视使用反馈决定是否发版 v0.10.0。",
+          "next": "无",
           "status": "done",
           "summary": "合入 PR #78：扩展 #role/* 与 > **Link:** 线级契约（100% 原文保真）、确定性张力引擎（抑制已被取代主张的重复缺证告警）、11 工具 MCP 与 CLI（apply_knowledge_graph / list_knowledge_tensions / link / tensions）、macOS 三栏资料库 ⌥3 折叠串读与 ⌥D 瞬态并排对照台（含跨卡综合卡生成与关系微调），以及 README/AGENTS/architecture 同步。",
           "title": "主动式阅读工作台与 11 工具 MCP（PR #78）"
@@ -4264,7 +4298,8 @@
       75,
       76,
       77,
-      78
+      78,
+      79
     ]
   }
 }
