@@ -47,6 +47,18 @@ struct LibraryInspectorColumnView: View {
                             onWakeDSH: onWakeDSH,
                             onIntent: onIntent
                         )
+                        if let supersededBy = item.supersededBy, let peerTitle = supersededBy.peerTitle {
+                            LibraryInspectorSupersededBanner(
+                                itemID: item.id,
+                                peerID: supersededBy.peerID,
+                                peerTitle: peerTitle,
+                                rationale: supersededBy.rationale,
+                                isArchived: item.status == .synthesized,
+                                isLocked: isLocked,
+                                language: language,
+                                onIntent: onIntent
+                            )
+                        }
                         Divider()
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -62,6 +74,15 @@ struct LibraryInspectorColumnView: View {
                         }
                         LibraryInspectorProvenanceSection(item: item, detailState: detailState, detail: resolvedDetail, isTurnsExpanded: $isTurnsExpanded, language: language, onCopySessionID: onCopySessionID)
                         LibraryInspectorNotesSection(itemID: item.id, notes: resolvedDetail?.notes ?? [], isLocked: isLocked, draftNoteText: $draftNoteText, language: language, onIntent: onIntent)
+                        if !item.resolvedLinks.isEmpty {
+                            LibraryInspectorKnowledgeLinksSection(
+                                itemID: item.id,
+                                links: item.resolvedLinks,
+                                isLocked: isLocked,
+                                language: language,
+                                onIntent: onIntent
+                            )
+                        }
                         if !relatedItems.isEmpty {
                             LibraryInspectorRelatedSection(itemID: item.id, relatedItems: relatedItems, checkedIDs: checkedIDs, language: language, onIntent: onIntent)
                         }
@@ -175,6 +196,21 @@ private struct LibraryInspectorHeaderSection: View {
                 LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
                 Text(item.sourceTitle).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 4)
+                if let role = item.role {
+                    HStack(spacing: 4) {
+                        Image(systemName: role.symbolName)
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(AppStrings.snippetRoleName(role, in: language))
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(role.displayColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(role.displayColor.opacity(0.14)))
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("library.inspector.rolePill")
+                }
                 if let color = item.color {
                     HStack(spacing: 4) {
                         Circle()
@@ -332,6 +368,161 @@ private struct LibraryInspectorNotesSection: View {
         guard !isLocked, !trimmed.isEmpty else { return }
         onIntent(.appendNote(clipID: itemID, text: trimmed))
         draftNoteText = ""
+    }
+}
+
+@MainActor
+private struct LibraryInspectorSupersededBanner: View {
+    let itemID: String
+    let peerID: String
+    let peerTitle: String
+    let rationale: String?
+    let isArchived: Bool
+    let isLocked: Bool
+    let language: AppLanguage
+    let onIntent: @MainActor (LibraryUserIntent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(red: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0))
+                Text(AppStrings.librarySupersededBannerText(peerTitle, in: language))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(2)
+            }
+            if let rationale, !rationale.isEmpty {
+                Text(rationale)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                Button(AppStrings.libraryViewSupersedingClipButton(in: language)) {
+                    onIntent(.focusClip(peerID))
+                }
+                .rewindButtonRole(.secondary)
+                .controlSize(.mini)
+                if !isArchived {
+                    Button(AppStrings.libraryArchiveButton(in: language)) {
+                        onIntent(.archiveClips([itemID]))
+                    }
+                    .rewindButtonRole(.secondary)
+                    .controlSize(.mini)
+                    .disabled(isLocked)
+                }
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.10)))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.28), lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.inspector.supersededBanner")
+    }
+}
+
+@MainActor
+private struct LibraryInspectorKnowledgeLinksSection: View {
+    let itemID: String
+    let links: [ResolvedSnippetLink]
+    let isLocked: Bool
+    let language: AppLanguage
+    let onIntent: @MainActor (LibraryUserIntent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(AppStrings.libraryKnowledgeLinksLabel(links.count, in: language))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                let linkedExistingIDs = links.filter { !$0.isDangling }.map(\.peerID)
+                if !linkedExistingIDs.isEmpty {
+                    Button(AppStrings.libraryMergeStartChatButton(in: language)) {
+                        onIntent(.stageAndOpenHandoff(clipIDs: [itemID] + linkedExistingIDs))
+                    }
+                    .rewindButtonRole(.secondary)
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("library.inspector.linksStartChat")
+                }
+            }
+            ForEach(links) { link in
+                HStack(alignment: .top, spacing: 6) {
+                    Button {
+                        guard !link.isDangling else { return }
+                        onIntent(.focusClip(link.peerID))
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Image(systemName: link.kind.symbolName)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(link.kind.displayColor)
+                                Text(AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: link.direction, in: language))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(link.kind.displayColor)
+                                Text(link.peerTitle ?? AppStrings.libraryDanglingLinkTitle(link.peerID, in: language))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(link.isDangling ? .secondary : .primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                            }
+                            if let rationale = link.rationale, !rationale.isEmpty {
+                                Text(rationale)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .focusEffectDisabled()
+                    .disabled(link.isDangling)
+
+                    if !link.isDangling {
+                        Button {
+                            onIntent(.openCompareBench([itemID, link.peerID]))
+                        } label: {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                        }
+                        .rewindButtonRole(.toolbar)
+                        .focusEffectDisabled()
+                        .help(AppStrings.libraryCompareWithPeerHelp(in: language))
+                        .accessibilityLabel(AppStrings.libraryCompareWithPeerHelp(in: language))
+                        .accessibilityIdentifier("library.inspector.link.compare.\(link.id)")
+                    }
+
+                    Button {
+                        let sourceID = link.direction == .outgoing ? itemID : link.peerID
+                        let targetID = link.direction == .outgoing ? link.peerID : itemID
+                        onIntent(.removeLink(sourceID: sourceID, targetID: targetID, kind: link.kind))
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .focusEffectDisabled()
+                    .disabled(isLocked)
+                    .help(AppStrings.libraryRemoveLinkHelp(in: language))
+                    .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
+                    .accessibilityIdentifier("library.inspector.link.remove.\(link.id)")
+                }
+                .padding(7)
+                .librarySurface(cornerRadius: 6, fillOpacity: 0.04)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.inspector.knowledgeLinks")
     }
 }
 

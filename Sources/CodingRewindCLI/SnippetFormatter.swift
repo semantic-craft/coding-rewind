@@ -87,6 +87,28 @@ public enum SnippetFormatter {
         return line
     }
 
+    public static func formatKnowledgeGraphApplyMarkdown(_ result: KnowledgeGraphApplyResult) -> String {
+        "Updated \(result.updatedCount) snippet\(result.updatedCount == 1 ? "" : "s") (roles: \(result.appliedRoles), added links: \(result.addedLinks), removed links: \(result.removedLinks))."
+    }
+
+    public static func formatTensionsMarkdown(_ result: KnowledgeTensionsResult) -> String {
+        let header = "# Coding Rewind tensions (\(result.tensions.count), resolution: \(describeResolution(result.resolution)))"
+        guard !result.tensions.isEmpty else {
+            return "\(header)\n\nNo active knowledge tensions."
+        }
+        let lines = result.tensions.map { tension -> String in
+            var row = "- [\(tension.severity.rawValue)/\(tension.kind.rawValue)] `\(tension.primaryClipID)` \(tension.primaryTitle)"
+            if !tension.relatedClipIDs.isEmpty {
+                row += " ↔ " + tension.relatedClipIDs.map { "`\($0)`" }.joined(separator: ", ")
+            }
+            if let rationale = tension.rationale, !rationale.isEmpty {
+                row += " · \(rationale)"
+            }
+            return row
+        }
+        return "\(header)\n\n" + lines.joined(separator: "\n")
+    }
+
     private static func describeResolution(_ mode: SnippetResolutionMode) -> String {
         switch mode {
         case .online:
@@ -124,6 +146,18 @@ public enum SnippetFormatter {
         }
         if let color = record.color {
             lines.append("- Color: \(color.rawValue)")
+        }
+        if let role = record.role {
+            lines.append("- Role: #\(role.tag)")
+        }
+        if !record.links.isEmpty {
+            let formattedLinks = record.links.map { link in
+                if let rationale = link.rationale, !rationale.isEmpty {
+                    return "\(link.kind.rawValue) `\(link.targetID)` (\(rationale))"
+                }
+                return "\(link.kind.rawValue) `\(link.targetID)`"
+            }.joined(separator: "; ")
+            lines.append("- Links: \(formattedLinks)")
         }
         if !record.tags.isEmpty {
             lines.append("- Tags: \(record.tags.map { "#\($0)" }.joined(separator: " "))")

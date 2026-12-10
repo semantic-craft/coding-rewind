@@ -172,17 +172,20 @@ public struct ConversationDraft: Equatable, Sendable {
     public var text: String
     public var isEdited: Bool
     public var targetHost: ConversationHost?
+    public var mode: ConversationPromptMode
 
     public init(
         cardIDs: [String],
         text: String,
         isEdited: Bool = false,
-        targetHost: ConversationHost? = nil
+        targetHost: ConversationHost? = nil,
+        mode: ConversationPromptMode = .standard
     ) {
         self.cardIDs = cardIDs
         self.text = text
         self.isEdited = isEdited
         self.targetHost = targetHost
+        self.mode = mode
     }
 }
 
@@ -318,6 +321,7 @@ public final class AppCoordinator {
         }
     }
     public var libraryFocusedClipID: String?
+    public var libraryCompareBenchClipIDs: [String] = []
     public var isLibraryInspectorPresented: Bool = true
     public internal(set) var triagedInSessionCount: Int = 0
     public var checkedCardIDs: Set<String> = []
@@ -327,6 +331,7 @@ public final class AppCoordinator {
     @ObservationIgnored var cachedCardDetails: [String: CardDetail] = [:]
     @ObservationIgnored private var activeDetailTask: Task<Void, Never>?
     @ObservationIgnored private var activeDetailTaskGeneration: UInt64 = 0
+    @ObservationIgnored private var benchDetailTasks: [String: Task<Void, Never>] = [:]
     private var activeBannerNotice: BannerNotice?
     private var isUpdatingBannerFromNotice = false
     private var lastPluginInstallFailureNotice: BannerNotice?
@@ -1218,6 +1223,7 @@ public final class AppCoordinator {
             flushedTargetIDs.insert(item.card.id)
             if item.clientClipId != item.card.id {
                 recordSnippetIDRemap(from: item.clientClipId, to: item.card.id)
+                remapCompareBenchClipID(from: item.clientClipId, to: item.card.id)
                 try? localNotesStore.remapCardID(from: item.clientClipId, to: item.card.id)
                 removeObsoleteLocalRecordID(item.clientClipId, replacedBy: item.card.id)
             }
@@ -1354,14 +1360,23 @@ public final class AppCoordinator {
         let prompt = ConversationPrompt.buildPrompt(
             for: targetCards,
             language: language,
-            aiAccessMode: effectiveAIAccessMode
+            aiAccessMode: effectiveAIAccessMode,
+            mode: draft.mode
         )
         conversationDraft = ConversationDraft(
             cardIDs: targetCards.map(\.id),
             text: prompt,
             isEdited: false,
-            targetHost: draft.targetHost
+            targetHost: draft.targetHost,
+            mode: draft.mode
         )
+    }
+
+    public func selectConversationDraftMode(_ mode: ConversationPromptMode) {
+        guard var draft = conversationDraft, draft.mode != mode else { return }
+        draft.mode = mode
+        conversationDraft = draft
+        resetConversationDraft()
     }
 
     public func dismissConversationDraft() {
@@ -1881,6 +1896,7 @@ public final class AppCoordinator {
             let visibleIDs = libraryProjection.visibleItems.map(\.id)
             libraryFocusedClipID = visibleIDs.first(where: { !removedIDs.contains($0) }) ?? visibleIDs.first
         }
+        reconcileCompareBenchClipIDs()
         reconcilePendingDeleteConfirmation()
         reconcileConversationDraftState()
     }
@@ -2161,7 +2177,10 @@ public final class AppCoordinator {
                 guard let self,
                       !Task.isCancelled,
                       self.activeDetailTaskGeneration == generation,
-                      (self.inspectedCardID == id || self.libraryFocusedClipID == id || self.libraryProjection.inspectedItem?.id == id) else {
+                      (self.inspectedCardID == id
+                        || self.libraryFocusedClipID == id
+                        || self.libraryProjection.inspectedItem?.id == id
+                        || self.libraryCompareBenchClipIDs.contains(id)) else {
                     return
                 }
                 let latestLocalNotes = LocalNotesStore(fileURL: self.paths.localNotesFileURL).loadNotes(for: id)
@@ -2178,7 +2197,10 @@ public final class AppCoordinator {
                 guard let self,
                       !Task.isCancelled,
                       self.activeDetailTaskGeneration == generation,
-                      (self.inspectedCardID == id || self.libraryFocusedClipID == id || self.libraryProjection.inspectedItem?.id == id) else {
+                      (self.inspectedCardID == id
+                        || self.libraryFocusedClipID == id
+                        || self.libraryProjection.inspectedItem?.id == id
+                        || self.libraryCompareBenchClipIDs.contains(id)) else {
                     return
                 }
                 let message: String
@@ -2189,6 +2211,76 @@ public final class AppCoordinator {
                 }
                 self.cardDetailStates[id] = .failed(partial: partial, message: message)
                 self.activeDetailTask = nil
+            }
+        }
+    }
+
+    func preloadBenchCardDetails(ids: [String]) {
+        let activeIDSet = Set(ids)
+        for (existingID, task) in benchDetailTasks where !activeIDSet.contains(existingID) {
+            task.cancel()
+            benchDetailTasks.removeValue(forKey: existingID)
+        }
+        guard !ids.isEmpty else { return }
+        let baseURL = paths.resolveMemosBaseURL(environment: environment)
+        let token = KeychainTokenStore.resolveToken(environment: environment)
+        let client = memosClient
+
+        for id in ids {
+            if let cached = cachedCardDetails[id], cached.isCompleteFromServer {
+                continue
+            }
+            if benchDetailTasks[id] != nil {
+                continue
+            }
+            let matchedRecord = (libraryRecords ?? []).first(where: { $0.id == id })
+                ?? placeRecords.first(where: { $0.id == id })
+            guard let card = cards.first(where: { $0.id == id })
+                ?? matchedRecord.map(LibraryProjector.synthesizeRewindCard(from:)) else { continue }
+
+            let outboxEntry = inFlightCaptureEntries[id]
+                ?? outbox.loadEntries().first(where: { $0.clientClipId == id })
+            let localContext = outboxEntry?.commentContent.flatMap(MemosWireFormat.parseContextComment)
+                ?? matchedRecord?.conversationContext
+            let localNotes = LocalNotesStore(fileURL: paths.localNotesFileURL).loadNotes(for: id)
+            let existingCached = cachedCardDetails[id]
+            let mergedContext = localContext ?? existingCached?.context
+            let mergedNotes = LocalNotesStore.sortAndDeduplicate(
+                (existingCached?.notes ?? []) + localNotes + (matchedRecord?.notes ?? [])
+            )
+
+            if card.isOfflinePending || outboxEntry != nil || baseURL == nil || token == nil {
+                let localDetail = CardDetail(
+                    context: mergedContext,
+                    notes: mergedNotes,
+                    isCompleteFromServer: false
+                )
+                cachedCardDetails[id] = localDetail
+                cardDetailStates[id] = .loaded(localDetail)
+                continue
+            }
+
+            guard let baseURL, let token else { continue }
+            let recordNotes = matchedRecord?.notes ?? []
+            benchDetailTasks[id] = Task { @MainActor [weak self] in
+                defer { self?.benchDetailTasks.removeValue(forKey: id) }
+                do {
+                    let comments = try await client.listMemoComments(id: id, baseURL: baseURL, token: token)
+                    guard let self, !Task.isCancelled, self.libraryCompareBenchClipIDs.contains(id) else {
+                        return
+                    }
+                    let latestLocalNotes = LocalNotesStore(fileURL: self.paths.localNotesFileURL).loadNotes(for: id)
+                    let parsed = MemosWireFormat.parseMemoComments(comments, localNotes: latestLocalNotes)
+                    let detail = CardDetail(
+                        context: parsed.context ?? localContext,
+                        notes: LocalNotesStore.sortAndDeduplicate(parsed.notes + recordNotes),
+                        isCompleteFromServer: true
+                    )
+                    self.cachedCardDetails[id] = detail
+                    self.cardDetailStates[id] = .loaded(detail)
+                } catch {
+                    return
+                }
             }
         }
     }
@@ -2261,13 +2353,15 @@ public final class AppCoordinator {
         let prompt = ConversationPrompt.buildPrompt(
             for: targetCards,
             language: language,
-            aiAccessMode: effectiveAIAccessMode
+            aiAccessMode: effectiveAIAccessMode,
+            mode: draft.mode
         )
         conversationDraft = ConversationDraft(
             cardIDs: targetCards.map(\.id),
             text: prompt,
             isEdited: false,
-            targetHost: draft.targetHost
+            targetHost: draft.targetHost,
+            mode: draft.mode
         )
     }
 
@@ -2324,8 +2418,9 @@ public final class AppCoordinator {
 
     private func invalidateAndReconcileCardDetailsAfterRefresh() {
         reconcileInspectedCardVisibility()
+        reconcileCompareBenchClipIDs()
         pruneRemovedCardDetails()
-        let preservedIDs = Set([inspectedCardID, libraryFocusedClipID].compactMap { $0 })
+        let preservedIDs = Set([inspectedCardID, libraryFocusedClipID].compactMap { $0 } + libraryCompareBenchClipIDs)
         guard !preservedIDs.isEmpty else {
             cachedCardDetails.removeAll()
             cardDetailStates.removeAll()

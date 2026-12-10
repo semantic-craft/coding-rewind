@@ -30,6 +30,7 @@ struct LibrarySplitRootView: View {
             LibrarySidebarView(
                 selectedScope: coordinator.libraryScope,
                 scopeCounts: projection.scopeCounts,
+                highSeverityTensionCount: projection.highSeverityTensionCount,
                 activePlaces: coordinator.activePlaces,
                 placeTitle: { coordinator.placeTitle(for: $0) },
                 language: language,
@@ -84,28 +85,50 @@ struct LibrarySplitRootView: View {
                     .padding(.top, 10)
                 }
                 Group {
-                    switch coordinator.libraryLayoutMode {
-                    case .bentoCards:
-                        LibraryBentoGridView(
-                            projection: projection,
-                            scope: coordinator.libraryScope,
-                            checkedIDs: coordinator.checkedCardIDs,
+                    if projection.compareBench.isActive {
+                        LibraryCompareBenchView(
+                            bench: projection.compareBench,
                             focusedID: projection.inspectedItem?.id,
                             lockedIDs: coordinator.lockedConversationCardIDs,
                             placeTitle: { coordinator.placeTitle(for: $0) },
                             language: language,
                             onIntent: dispatchIntent
                         )
-                    case .sessionTimeline:
-                        LibrarySessionTimelineView(
-                            bundles: projection.sessionBundles,
-                            checkedIDs: coordinator.checkedCardIDs,
-                            focusedID: projection.inspectedItem?.id,
-                            lockedIDs: coordinator.lockedConversationCardIDs,
-                            placeTitle: { coordinator.placeTitle(for: $0) },
-                            language: language,
-                            onIntent: dispatchIntent
-                        )
+                    } else {
+                        switch coordinator.libraryLayoutMode {
+                        case .bentoCards:
+                            LibraryBentoGridView(
+                                projection: projection,
+                                scope: coordinator.libraryScope,
+                                checkedIDs: coordinator.checkedCardIDs,
+                                focusedID: projection.inspectedItem?.id,
+                                lockedIDs: coordinator.lockedConversationCardIDs,
+                                placeTitle: { coordinator.placeTitle(for: $0) },
+                                language: language,
+                                onIntent: dispatchIntent
+                            )
+                        case .sessionTimeline:
+                            LibrarySessionTimelineView(
+                                bundles: projection.sessionBundles,
+                                checkedIDs: coordinator.checkedCardIDs,
+                                focusedID: projection.inspectedItem?.id,
+                                lockedIDs: coordinator.lockedConversationCardIDs,
+                                placeTitle: { coordinator.placeTitle(for: $0) },
+                                language: language,
+                                onIntent: dispatchIntent
+                            )
+                        case .readingStrip:
+                            LibraryReadingStripView(
+                                projection: projection,
+                                scope: coordinator.libraryScope,
+                                checkedIDs: coordinator.checkedCardIDs,
+                                focusedID: projection.inspectedItem?.id,
+                                lockedIDs: coordinator.lockedConversationCardIDs,
+                                placeTitle: { coordinator.placeTitle(for: $0) },
+                                language: language,
+                                onIntent: dispatchIntent
+                            )
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,11 +181,13 @@ struct LibrarySplitRootView: View {
                 if hasDock {
                     LibraryHandoffDockView(
                         stagedCount: checkedIDs.count,
+                        canCompare: (2...4).contains(checkedIDs.count),
                         actionTitle: coordinator.conversationActionTitle,
                         isLaunching: coordinator.isLaunchingConversation,
                         language: language,
                         onClear: { dispatchIntent(.clearChecked) },
                         onBatchPlace: { dispatchIntent(.openPlacePicker(clipIDs: checkedIDs)) },
+                        onCompare: { dispatchIntent(.openCompareBench(Array(checkedIDs.prefix(4)))) },
                         onLaunch: { onCommand(.launchConversation) }
                     )
                 }
@@ -221,7 +246,7 @@ private struct LibraryTopBarView: View {
                 ForEach(LibraryLayoutMode.allCases, id: \.self) { mode in
                     let selected = layoutMode == mode
                     Button { onSelectLayout(mode) } label: {
-                        Image(systemName: mode == .bentoCards ? "rectangle.grid.2x2" : "list.bullet.indent")
+                        Image(systemName: layoutIconName(for: mode))
                             .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                             .foregroundStyle(selected ? .primary : .secondary)
                             .frame(width: 28, height: 24)
@@ -254,6 +279,17 @@ private struct LibraryTopBarView: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         .onChange(of: searchFocusToken) { _, newValue in
             if newValue > 0 { isSearchFocused = true }
+        }
+    }
+
+    private func layoutIconName(for mode: LibraryLayoutMode) -> String {
+        switch mode {
+        case .bentoCards:
+            return "rectangle.grid.2x2"
+        case .sessionTimeline:
+            return "list.bullet.indent"
+        case .readingStrip:
+            return "text.alignleft"
         }
     }
 }
@@ -313,11 +349,13 @@ private struct LibraryDeleteConfirmBar: View {
 @MainActor
 private struct LibraryHandoffDockView: View {
     let stagedCount: Int
+    let canCompare: Bool
     let actionTitle: String
     let isLaunching: Bool
     let language: AppLanguage
     let onClear: @MainActor () -> Void
     let onBatchPlace: @MainActor () -> Void
+    let onCompare: @MainActor () -> Void
     let onLaunch: @MainActor () -> Void
 
     var body: some View {
@@ -325,6 +363,11 @@ private struct LibraryHandoffDockView: View {
             Text(AppStrings.libraryHandoffSelectedCount(stagedCount, in: language)).font(.system(size: 12, weight: .semibold))
             Button(AppStrings.libraryClearSelectionButton(in: language), action: onClear).rewindButtonRole(.secondary)
             Button(AppStrings.libraryBatchPlaceButton(in: language), action: onBatchPlace).rewindButtonRole(.secondary)
+            if canCompare {
+                Button(AppStrings.libraryCompareShortcutButton(in: language), action: onCompare)
+                    .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier("library.handoffDock.compare")
+            }
             Spacer(minLength: 4)
             Button(action: onLaunch) {
                 HStack(spacing: 6) { Text(actionTitle); Text("⌘↩") }

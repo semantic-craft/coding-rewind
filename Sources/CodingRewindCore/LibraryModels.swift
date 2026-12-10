@@ -31,6 +31,7 @@ public enum SearchHitSlot: String, Codable, Equatable, Hashable, Sendable {
 public enum LibraryScope: Equatable, Hashable, Sendable {
     case all
     case unplacedInbox
+    case tensions
     case hot72Hours
     case archived
     case source(CaptureSourceKind)
@@ -40,6 +41,7 @@ public enum LibraryScope: Equatable, Hashable, Sendable {
 public enum LibraryLayoutMode: String, CaseIterable, Codable, Hashable, Sendable {
     case bentoCards
     case sessionTimeline
+    case readingStrip
 }
 
 public struct SessionGroupKey: Hashable, Codable, Sendable {
@@ -96,6 +98,10 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
     public let places: [PlaceRef]
     public let customTags: [String]
     public let color: SnippetColor?
+    public let role: SnippetRole?
+    public let links: [SnippetLink]
+    public let resolvedLinks: [ResolvedSnippetLink]
+    public let supersededBy: ResolvedSnippetLink?
     public let suggestedPlaces: [SuggestedPlaceCandidate]
     public let hitSlot: SearchHitSlot?
     public let status: SnippetStatus
@@ -130,7 +136,11 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         hasOriginal: Bool = false,
         messageAnchor: MessageAnchor? = nil,
         metadataTitle: String? = nil,
-        color: SnippetColor? = nil
+        color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        links: [SnippetLink] = [],
+        resolvedLinks: [ResolvedSnippetLink] = [],
+        supersededBy: ResolvedSnippetLink? = nil
     ) {
         self.id = id
         self.source = source
@@ -151,6 +161,10 @@ public struct LibraryClipItem: Identifiable, Equatable, Sendable {
         self.places = places
         self.customTags = customTags
         self.color = color
+        self.role = role
+        self.links = links
+        self.resolvedLinks = resolvedLinks
+        self.supersededBy = supersededBy
         self.suggestedPlaces = suggestedPlaces
         self.hitSlot = hitSlot
         self.status = status
@@ -203,14 +217,68 @@ public struct TriageProgressSnapshot: Equatable, Sendable {
     }
 }
 
+public struct LibraryBenchLink: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String {
+        "\(sourceID):\(kind.rawValue):\(targetID)"
+    }
+
+    public let sourceID: String
+    public let targetID: String
+    public let kind: SnippetLinkKind
+    public let rationale: String?
+
+    public init(sourceID: String, targetID: String, kind: SnippetLinkKind, rationale: String? = nil) {
+        self.sourceID = sourceID
+        self.targetID = targetID
+        self.kind = kind
+        self.rationale = rationale
+    }
+}
+
+public struct LibraryCompareBenchProjection: Equatable, Sendable {
+    public static let empty = LibraryCompareBenchProjection(items: [], internalLinks: [], sharedPlaces: [])
+
+    public let items: [LibraryClipItem]
+    public let internalLinks: [LibraryBenchLink]
+    public let sharedPlaces: [PlaceRef]
+
+    public var isActive: Bool {
+        items.count >= 2
+    }
+
+    public init(
+        items: [LibraryClipItem],
+        internalLinks: [LibraryBenchLink] = [],
+        sharedPlaces: [PlaceRef]? = nil
+    ) {
+        self.items = items
+        self.internalLinks = internalLinks
+        self.sharedPlaces = sharedPlaces ?? Self.computeSharedPlaces(for: items)
+    }
+
+    public static func computeSharedPlaces(for items: [LibraryClipItem]) -> [PlaceRef] {
+        guard let first = items.first, !first.places.isEmpty else { return [] }
+        var common = Set(first.places)
+        for item in items.dropFirst() {
+            common.formIntersection(item.places)
+            if common.isEmpty { return [] }
+        }
+        var seen: Set<PlaceRef> = []
+        return first.places.filter { common.contains($0) && seen.insert($0).inserted }
+    }
+}
+
 public struct LibraryWorkspaceProjection: Equatable, Sendable {
     public let visibleItems: [LibraryClipItem]
     public let sessionBundles: [LibrarySessionBundle]
     public let inspectedItem: LibraryClipItem?
     public let inspectedDetailState: CardDetailLoadState
     public let relatedPlaceItems: [LibraryClipItem]
+    public let tensions: [KnowledgeTension]
+    public let highSeverityTensionCount: Int
     public let triageProgress: TriageProgressSnapshot
     public let scopeCounts: [LibraryScope: Int]
+    public let compareBench: LibraryCompareBenchProjection
 
     public init(
         visibleItems: [LibraryClipItem],
@@ -218,16 +286,22 @@ public struct LibraryWorkspaceProjection: Equatable, Sendable {
         inspectedItem: LibraryClipItem?,
         inspectedDetailState: CardDetailLoadState,
         relatedPlaceItems: [LibraryClipItem],
+        tensions: [KnowledgeTension] = [],
+        highSeverityTensionCount: Int = 0,
         triageProgress: TriageProgressSnapshot,
-        scopeCounts: [LibraryScope: Int]
+        scopeCounts: [LibraryScope: Int],
+        compareBench: LibraryCompareBenchProjection = .empty
     ) {
         self.visibleItems = visibleItems
         self.sessionBundles = sessionBundles
         self.inspectedItem = inspectedItem
         self.inspectedDetailState = inspectedDetailState
         self.relatedPlaceItems = relatedPlaceItems
+        self.tensions = tensions
+        self.highSeverityTensionCount = highSeverityTensionCount
         self.triageProgress = triageProgress
         self.scopeCounts = scopeCounts
+        self.compareBench = compareBench
     }
 }
 
@@ -241,6 +315,13 @@ public enum LibraryUserIntent: Equatable, Sendable {
     case acceptSuggestedPlaces(clipID: String, refs: [PlaceRef], advanceFocus: Bool)
     case openPlacePicker(clipIDs: [String])
     case removePlace(clipID: String, ref: PlaceRef)
+    case addLink(sourceID: String, targetID: String, kind: SnippetLinkKind, rationale: String?)
+    case removeLink(sourceID: String, targetID: String, kind: SnippetLinkKind)
+    case openCompareBench([String])
+    case closeCompareBench
+    case addToCompareBench(String)
+    case removeFromCompareBench(String)
+    case createSynthesisClip(title: String?, text: String, role: SnippetRole, sourceClipIDs: [String])
     case archiveClips([String])
     case unarchiveClips([String])
     case requestDelete([String], immediate: Bool)

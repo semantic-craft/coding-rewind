@@ -52,6 +52,12 @@ actor FakeSnippetBackend: SnippetQuerying {
             if let color = query.color, record.color != color {
                 return false
             }
+            if let role = query.role, record.role != role {
+                return false
+            }
+            if let hasLinks = query.hasLinks, (!record.links.isEmpty) != hasLinks {
+                return false
+            }
             if let q = query.searchText?.lowercased(), !q.isEmpty {
                 let haystacks = [
                     record.title ?? "",
@@ -96,6 +102,12 @@ actor FakeSnippetBackend: SnippetQuerying {
     func createSnippet(_ input: SnippetCreateInput, now: Date) async throws -> SnippetRecord {
         recordedCreateInputs.append(input)
         let id = MemosWireFormat.makeClientClipID(now: now)
+        let knownIDs = Set(records.map(\.id))
+        for link in input.links {
+            guard knownIDs.contains(link.targetID) else {
+                throw RewindError.snippetNotFound(link.targetID)
+            }
+        }
         let raw = try MemosWireFormat.formatAgentCreatedContent(
             verbatimText: input.text,
             sourcePlatform: input.sourcePlatform,
@@ -108,6 +120,8 @@ actor FakeSnippetBackend: SnippetQuerying {
             keywords: input.keywords,
             tags: input.tags,
             color: input.color,
+            role: input.role,
+            links: input.links,
             messageAnchor: input.messageAnchor
         )
         let record = MemosWireFormat.parseSnippetRecord(
@@ -138,6 +152,7 @@ actor FakeSnippetBackend: SnippetQuerying {
             contextSummary: existing.contextSummary,
             keywords: existing.keywords,
             tags: existing.tags,
+            links: existing.links,
             messageAnchor: existing.messageAnchor
         )
         let baseRaw = existing.status == .synthesized
@@ -151,6 +166,9 @@ actor FakeSnippetBackend: SnippetQuerying {
             keywords: patch.keywords,
             addTags: patch.addTags,
             removeTags: patch.removeTags,
+            addLinks: patch.addLinks,
+            removeLinks: patch.removeLinks,
+            selfID: existing.id,
             archived: patch.archived
         )
         let parsed = MemosWireFormat.parseSnippetRecord(
@@ -243,6 +261,81 @@ actor FakeSnippetBackend: SnippetQuerying {
         recordedUpsertPlaces.append(place)
         places = places.filter { $0.ref != place.ref } + [place]
         return place
+    }
+
+    private(set) var recordedKnowledgeGraphInputs: [KnowledgeGraphApplyInput] = []
+
+    func applyKnowledgeGraph(_ input: KnowledgeGraphApplyInput, now: Date) async throws -> KnowledgeGraphApplyResult {
+        recordedKnowledgeGraphInputs.append(input)
+        let knownIDs = Set(records.map(\.id))
+        var roleByClipID: [String: SnippetRole?] = [:]
+        var addLinksBySource: [String: [SnippetLink]] = [:]
+        var removeLinksBySource: [String: [SnippetLinkRemoval]] = [:]
+        for assignment in input.setRoles {
+            guard knownIDs.contains(assignment.clipID) else { throw RewindError.snippetNotFound(assignment.clipID) }
+            roleByClipID[assignment.clipID] = assignment.role
+        }
+        for addition in input.addLinks {
+            guard addition.sourceID != addition.targetID else {
+                throw RewindError.invalidMetadataUpdate("Snippet '\(addition.sourceID)' cannot link to itself.")
+            }
+            guard knownIDs.contains(addition.sourceID) else { throw RewindError.snippetNotFound(addition.sourceID) }
+            guard knownIDs.contains(addition.targetID) else { throw RewindError.snippetNotFound(addition.targetID) }
+            addLinksBySource[addition.sourceID, default: []].append(
+                SnippetLink(kind: addition.kind, targetID: addition.targetID, rationale: addition.rationale)
+            )
+        }
+        for removal in input.removeLinks {
+            guard knownIDs.contains(removal.sourceID) else { throw RewindError.snippetNotFound(removal.sourceID) }
+            removeLinksBySource[removal.sourceID, default: []].append(
+                SnippetLinkRemoval(kind: removal.kind, targetID: removal.targetID)
+            )
+        }
+        let affectedIDs = Set(roleByClipID.keys).union(addLinksBySource.keys).union(removeLinksBySource.keys).sorted()
+        var updatedIDs: [String] = []
+        for clipID in affectedIDs {
+            var addTags: [String] = []
+            var removeTags: [String] = []
+            if let roleBox = roleByClipID[clipID] {
+                let delta = SnippetRole.replacementTags(setting: roleBox)
+                addTags.append(contentsOf: delta.addTags)
+                removeTags.append(contentsOf: delta.removeTags)
+            }
+            let patch = SnippetMetadataPatch(
+                addTags: addTags,
+                removeTags: removeTags,
+                addLinks: addLinksBySource[clipID] ?? [],
+                removeLinks: removeLinksBySource[clipID] ?? []
+            )
+            let updated = try await updateSnippetMetadata(id: clipID, patch: patch, now: now)
+            updatedIDs.append(updated.id)
+        }
+        return KnowledgeGraphApplyResult(
+            updatedClipIDs: updatedIDs,
+            appliedRoles: input.setRoles.count,
+            addedLinks: input.addLinks.count,
+            removedLinks: input.removeLinks.count
+        )
+    }
+
+    func listKnowledgeTensions(
+        place: PlaceRef?,
+        windowHours: Double?,
+        kinds: Set<KnowledgeTensionKind>?,
+        now: Date
+    ) async throws -> KnowledgeTensionsResult {
+        let nodes = records.map(KnowledgeNodeSnapshot.init(record:))
+        let analysis = KnowledgeTensionDetector.analyze(nodes: nodes, now: now)
+        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let cutoff = windowHours.map { now.addingTimeInterval(-max(0, $0) * 3600) }
+        let filtered = analysis.tensions.filter { tension in
+            if let kinds, !kinds.isEmpty, !kinds.contains(tension.kind) { return false }
+            let involved = tension.involvedClipIDs.compactMap { byID[$0] }
+            if let place, !involved.contains(where: { $0.places.contains(place) }) { return false }
+            if let cutoff, !involved.contains(where: { $0.createdAt >= cutoff }) { return false }
+            return true
+        }
+        return KnowledgeTensionsResult(tensions: filtered, resolution: resolution, pendingOutboxCount: pendingOutboxCount)
     }
 }
 

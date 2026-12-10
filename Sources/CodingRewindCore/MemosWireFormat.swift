@@ -500,6 +500,80 @@ public enum MemosWireFormat {
 
     public static let contextCommentMarker = "<!-- rewind-context-v1 -->"
     public static let noteCommentMarker = "<!-- rewind-note-v1 -->"
+    public static let linkLinePrefix = "> **Link:**"
+
+    public static func formatLinkLine(_ link: SnippetLink) -> String {
+        if let rationale = SnippetLink.sanitizeRationale(link.rationale) {
+            return "\(linkLinePrefix) \(link.kind.rawValue) `\(link.targetID)` · \(rationale)"
+        }
+        return "\(linkLinePrefix) \(link.kind.rawValue) `\(link.targetID)`"
+    }
+
+    public static func parseLinkLine(_ line: Substring) -> SnippetLink? {
+        guard line.hasPrefix(linkLinePrefix) else { return nil }
+        let remainder = trimHorizontalWhitespace(line.dropFirst(linkLinePrefix.count))
+        guard !remainder.isEmpty else { return nil }
+        guard let spaceIdx = remainder.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
+            return nil
+        }
+        let kindRaw = String(remainder[..<spaceIdx]).lowercased()
+        guard let kind = SnippetLinkKind(rawValue: kindRaw) else { return nil }
+        let afterKind = trimHorizontalWhitespace(remainder[spaceIdx...])
+        guard afterKind.hasPrefix("`") else { return nil }
+        let afterOpenTick = afterKind.index(after: afterKind.startIndex)
+        guard let closeTick = afterKind[afterOpenTick...].firstIndex(of: "`") else { return nil }
+        let targetID = String(afterKind[afterOpenTick..<closeTick])
+        guard isValidMemoID(targetID) else { return nil }
+        let trailing = trimHorizontalWhitespace(afterKind[afterKind.index(after: closeTick)...])
+        if trailing.isEmpty {
+            return SnippetLink(kind: kind, targetID: targetID, rationale: nil)
+        }
+        guard trailing.hasPrefix("·") else { return nil }
+        let rationale = SnippetLink.sanitizeRationale(String(trailing.dropFirst()))
+        return SnippetLink(kind: kind, targetID: targetID, rationale: rationale)
+    }
+
+    public static func parseLinks(in rawContent: String) -> [SnippetLink] {
+        let tags = headerTokens(rawContent)
+        guard snippetStatus(tags) != nil else { return [] }
+        return splitSnippetHeader(rawContent, tags: tags).0.links
+    }
+
+    public static func mergeLinks(
+        existing: [SnippetLink],
+        add: [SnippetLink] = [],
+        remove: [SnippetLinkRemoval] = [],
+        selfID: String? = nil
+    ) -> [SnippetLink] {
+        let normalizedSelf = selfID?.lowercased()
+        let removalKeys = Set(remove.map { "\($0.kind.rawValue)|\($0.targetID.lowercased())" })
+        var result: [SnippetLink] = []
+        var indexByKey: [String: Int] = [:]
+
+        func upsert(_ link: SnippetLink) {
+            guard isValidMemoID(link.targetID) else { return }
+            if let normalizedSelf, link.targetID.lowercased() == normalizedSelf { return }
+            let key = "\(link.kind.rawValue)|\(link.targetID.lowercased())"
+            let sanitized = SnippetLink(kind: link.kind, targetID: link.targetID, rationale: link.rationale)
+            if let existingIndex = indexByKey[key] {
+                result[existingIndex] = sanitized
+            } else {
+                indexByKey[key] = result.count
+                result.append(sanitized)
+            }
+        }
+
+        for link in existing {
+            let key = "\(link.kind.rawValue)|\(link.targetID.lowercased())"
+            if !removalKeys.contains(key) {
+                upsert(link)
+            }
+        }
+        for link in add {
+            upsert(link)
+        }
+        return result
+    }
 
     private static func sanitizeSingleLineMetadata(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -526,10 +600,15 @@ public enum MemosWireFormat {
         return result
     }
 
-    private static func deduplicateCustomTags(_ rawTags: [String], explicitColor: SnippetColor?) throws -> [String] {
+    private static func deduplicateCustomTags(
+        _ rawTags: [String],
+        explicitColor: SnippetColor?,
+        explicitRole: SnippetRole? = nil
+    ) throws -> [String] {
         var result: [String] = []
         var seen: Set<String> = []
         var resolvedColor: SnippetColor? = explicitColor
+        var resolvedRole: SnippetRole? = explicitRole
         for rawTag in rawTags {
             guard let cleaned = sanitizeCustomTag(rawTag) else {
                 throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
@@ -543,12 +622,24 @@ public enum MemosWireFormat {
                 }
                 continue
             }
+            if SnippetRole.isRoleNamespaceTag(cleaned) {
+                guard let parsedRole = SnippetRole(tag: cleaned) else {
+                    throw RewindError.invalidMetadataUpdate("Invalid role tag '\(rawTag)'.")
+                }
+                if explicitRole == nil {
+                    resolvedRole = parsedRole
+                }
+                continue
+            }
             if seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
             }
         }
         if let resolvedColor {
             result.append(resolvedColor.tag)
+        }
+        if let resolvedRole {
+            result.append(resolvedRole.tag)
         }
         return result
     }
@@ -565,6 +656,8 @@ public enum MemosWireFormat {
         keywords: [String] = [],
         tags: [String] = [],
         color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        links: [SnippetLink] = [],
         messageAnchor: MessageAnchor? = nil,
         hasContext: Bool = false
     ) throws -> String {
@@ -579,7 +672,8 @@ public enum MemosWireFormat {
         let cleanSession = sanitizeSingleLineMetadata(sessionTopic)
         let cleanContext = sanitizeSingleLineMetadata(contextSummary)
         let cleanKeywords = sanitizeKeywords(keywords)
-        let customTags = try deduplicateCustomTags(tags, explicitColor: color)
+        let customTags = try deduplicateCustomTags(tags, explicitColor: color, explicitRole: role)
+        let mergedLinks = mergeLinks(existing: [], add: links)
 
         let hasMetadataHeaders = cleanTitle != nil
             || cleanSession != nil
@@ -608,6 +702,9 @@ public enum MemosWireFormat {
         if !cleanKeywords.isEmpty {
             headerLines.append("> **Keywords:** \(cleanKeywords.joined(separator: ", "))")
         }
+        for link in mergedLinks {
+            headerLines.append(formatLinkLine(link))
+        }
         headerLines.append(
             formatSourceLine(
                 sourceTitle: trimmedSourceTitle,
@@ -629,6 +726,9 @@ public enum MemosWireFormat {
         keywords: [String]? = nil,
         addTags: [String] = [],
         removeTags: [String] = [],
+        addLinks: [SnippetLink] = [],
+        removeLinks: [SnippetLinkRemoval] = [],
+        selfID: String? = nil,
         archived: Bool? = nil
     ) -> String {
         let tags = headerTokens(rawContent)
@@ -638,14 +738,37 @@ public enum MemosWireFormat {
         let effectiveSession = sessionTopic != nil ? sanitizeSingleLineMetadata(sessionTopic) : header.sessionTopic
         let effectiveContext = contextSummary != nil ? sanitizeSingleLineMetadata(contextSummary) : header.contextSummary
         let effectiveKeywords = keywords.map(sanitizeKeywords) ?? header.keywords
+        let effectiveLinks = mergeLinks(
+            existing: header.links,
+            add: addLinks,
+            remove: removeLinks,
+            selfID: selfID
+        )
 
+        let addedColor = addTags.compactMap { sanitizeCustomTag($0).flatMap(SnippetColor.init(tag:)) }.last
+        let addedRole = addTags.compactMap { sanitizeCustomTag($0).flatMap(SnippetRole.init(tag:)) }.last
         let removeSet = Set(removeTags.compactMap { sanitizeCustomTag($0)?.lowercased() })
-        var mergedTags = header.customTags.filter { !removeSet.contains($0.lowercased()) }
+        var mergedTags = header.customTags.filter { existing in
+            let lowered = existing.lowercased()
+            if removeSet.contains(lowered) { return false }
+            if addedColor != nil && SnippetColor.isColorNamespaceTag(existing) { return false }
+            if addedRole != nil && SnippetRole.isRoleNamespaceTag(existing) { return false }
+            return true
+        }
         var seenMerged = Set(mergedTags.map { $0.lowercased() })
         for rawAdd in addTags {
-            if let cleaned = sanitizeCustomTag(rawAdd),
-               seenMerged.insert(cleaned.lowercased()).inserted {
-                mergedTags.append(cleaned)
+            if let cleaned = sanitizeCustomTag(rawAdd) {
+                if SnippetColor.isColorNamespaceTag(cleaned) {
+                    guard let parsedColor = SnippetColor(tag: cleaned) else { continue }
+                    if parsedColor != addedColor { continue }
+                }
+                if SnippetRole.isRoleNamespaceTag(cleaned) {
+                    guard let parsedRole = SnippetRole(tag: cleaned) else { continue }
+                    if parsedRole != addedRole { continue }
+                }
+                if seenMerged.insert(cleaned.lowercased()).inserted {
+                    mergedTags.append(cleaned)
+                }
             }
         }
 
@@ -687,6 +810,9 @@ public enum MemosWireFormat {
         }
         if !effectiveKeywords.isEmpty {
             metaLines.append("> **Keywords:** \(effectiveKeywords.joined(separator: ", "))")
+        }
+        for link in effectiveLinks {
+            metaLines.append(formatLinkLine(link))
         }
         if let sourceLine = header.sourceLines.last {
             metaLines.append(trimHorizontalWhitespace(sourceLine))
@@ -868,6 +994,7 @@ public enum MemosWireFormat {
             dataOrigin: dataOrigin,
             conversationContext: conversationContext,
             tags: header.customTags,
+            links: header.links,
             notes: notes,
             hasOriginal: tags.contains(Substring(originalTag)),
             messageAnchor: sourceAnchor ?? conversationContext?.messageAnchor
@@ -881,6 +1008,7 @@ public enum MemosWireFormat {
         var sessionTopic: String?
         var contextSummary: String?
         var keywords: [String] = []
+        var links: [SnippetLink] = []
         var sourceLines: [Substring] = []
     }
 
@@ -914,9 +1042,16 @@ public enum MemosWireFormat {
             metadataCursor = afterLine
         }
 
-        let prefixes = ["> **Title:**", "> **Session:**", "> **Context:**", "> **Keywords:**", "> **Source:**"]
+        let prefixes = ["> **Title:**", "> **Session:**", "> **Context:**", "> **Keywords:**", linkLinePrefix, "> **Source:**"]
         while let (line, afterLine) = nextLine(in: rawContent, from: metadataCursor),
               let prefix = prefixes.first(where: { line.hasPrefix($0) }) {
+            if prefix == linkLinePrefix {
+                guard let parsedLink = parseLinkLine(line) else { break }
+                header.links.append(parsedLink)
+                cursor = afterLine
+                metadataCursor = afterLine
+                continue
+            }
             let value = trimHorizontalWhitespace(line.dropFirst(prefix.count))
             switch prefix {
             case "> **Title:**": header.title = value.isEmpty ? nil : value

@@ -125,6 +125,75 @@ public enum SnippetFilterParser {
         removeTags.append(contentsOf: delta.removeTags)
     }
 
+    public static func parseSnippetRole(_ raw: String) throws -> SnippetRole {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let role = SnippetRole(rawValue: normalized) ?? SnippetRole(tag: normalized) {
+            return role
+        }
+        throw CLIValidationError(
+            "Invalid snippet role '\(raw)'. Expected one of: \(SnippetRole.allCases.map(\.rawValue).joined(separator: ", "))."
+        )
+    }
+
+    static func replaceRoleTags(setting role: SnippetRole?, addTags: inout [String], removeTags: inout [String]) {
+        addTags.removeAll(where: SnippetRole.isRoleNamespaceTag)
+        let delta = SnippetRole.replacementTags(setting: role)
+        addTags.append(contentsOf: delta.addTags)
+        removeTags.append(contentsOf: delta.removeTags)
+    }
+
+    public static func parseLinkKind(_ raw: String) throws -> SnippetLinkKind {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let kind = SnippetLinkKind(rawValue: normalized) else {
+            throw CLIValidationError(
+                "Invalid link kind '\(raw)'. Expected one of: \(SnippetLinkKind.allCases.map(\.rawValue).joined(separator: ", "))."
+            )
+        }
+        return kind
+    }
+
+    public static func parseLinkSpec(_ raw: String) throws -> SnippetLink {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let colonIdx = trimmed.firstIndex(of: ":") else {
+            throw CLIValidationError("Invalid link '\(raw)'. Expected '<kind>:<targetId>' or '<kind>:<targetId>::<rationale>'.")
+        }
+        let kind = try parseLinkKind(String(trimmed[..<colonIdx]))
+        let rest = String(trimmed[trimmed.index(after: colonIdx)...])
+        let targetPart: String
+        let rationalePart: String?
+        if let sepRange = rest.range(of: "::") {
+            targetPart = String(rest[..<sepRange.lowerBound])
+            rationalePart = String(rest[sepRange.upperBound...])
+        } else {
+            targetPart = rest
+            rationalePart = nil
+        }
+        let targetID = try normalizeSnippetID(targetPart)
+        guard MemosWireFormat.isValidMemoID(targetID) else {
+            throw CLIValidationError("Invalid target snippet id '\(targetPart)'.")
+        }
+        return SnippetLink(kind: kind, targetID: targetID, rationale: rationalePart)
+    }
+
+    public static func parseTensionKind(_ raw: String) throws -> KnowledgeTensionKind {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = KnowledgeTensionKind(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "contradicted", "conflict": return .contradiction
+        case "answered": return .answeredOpenQuestion
+        case "open": return .openQuestion
+        case "unsupported": return .unsupportedClaim
+        case "superseded": return .supersededActive
+        case "expiring": return .expiringHot
+        default:
+            throw CLIValidationError(
+                "Invalid tension kind '\(raw)'. Expected one of: \(KnowledgeTensionKind.allCases.map(\.rawValue).joined(separator: ", "))."
+            )
+        }
+    }
+
     public static func parseNonNegativeInt(_ raw: String, fieldName: String) throws -> Int {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = Int(trimmed), parsed >= 0 else {
@@ -185,6 +254,9 @@ public enum CLICommand: Equatable, Sendable {
     case delete(id: String, dataDir: String?, json: Bool)
     case placeList(includeArchived: Bool, dataDir: String?, json: Bool)
     case placeAdd(place: PlaceRecord, dataDir: String?, json: Bool)
+    case linkAdd(sourceID: String, kind: SnippetLinkKind, targetID: String, rationale: String?, dataDir: String?, json: Bool)
+    case linkRemove(sourceID: String, kind: SnippetLinkKind, targetID: String, dataDir: String?, json: Bool)
+    case tensions(place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, dataDir: String?, json: Bool)
     case mcp(dataDir: String?)
 }
 
@@ -195,17 +267,20 @@ public enum CLIParser {
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server
 
         USAGE:
-          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--conversation-id <id>] [--limit <1..500>] [--json]
-          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--conversation-id <id>] [--limit <1..500>] [--json]
+          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--json]
+          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--json]
           coding-rewind get <id> [--no-context | --with-context] [--json]
-          coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
+          coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--link <kind>:<targetId>[::<rationale>]...] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
           coding-rewind create (--text <markdown> | --stdin) --git-file <repo-relative-path> [--git-lines <N|N-M>] [--git-root <directory>] [--git-commit <full-id>] [--json]
-          coding-rewind update <id> [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--add-tag <tag>...] [--remove-tag <tag>...] [--color <amber|blue|green|purple|rose> | --clear-color] [--archive | --unarchive] [--json]
+          coding-rewind update <id> [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--add-tag <tag>...] [--remove-tag <tag>...] [--color <amber|blue|green|purple|rose> | --clear-color] [--snippet-role <question|claim|evidence|decision> | --clear-snippet-role] [--archive | --unarchive] [--json]
           coding-rewind note <id> (--text <markdown> | --stdin) [--author <name>] [--json]
           coding-rewind archive <id> [--json]
           coding-rewind delete <id> [--json]
           coding-rewind place list [--all] [--json]
           coding-rewind place add --kind <project|topic|person> --slug <slug> --title <t> [--alias <a>...] [--ref <r>] [--archived] [--json]
+          coding-rewind link add <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--rationale <text>] [--json]
+          coding-rewind link remove <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--json]
+          coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--kind <tension-kind>...] [--json]
           coding-rewind mcp
 
         PLACES:
@@ -246,6 +321,9 @@ public enum CLIParser {
         "--keywords",
         "--tag",
         "--color",
+        "--snippet-role",
+        "--link",
+        "--rationale",
         "--step-index",
         "--turn-index",
         "--role",
@@ -450,6 +528,10 @@ public enum CLIParser {
             return .delete(id: id, dataDir: parsed.dataDir, json: parsed.json)
         case "place":
             return try parsePlaceCommand(parsed)
+        case "link":
+            return try parseLinkCommand(parsed)
+        case "tensions":
+            return try parseTensionsCommand(parsed)
         case "mcp":
             guard parsed.positionals.isEmpty else {
                 throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'mcp'.")
@@ -476,6 +558,8 @@ public enum CLIParser {
         var keywords: [String] = []
         var tags: [String] = []
         var color: SnippetColor?
+        var snippetRole: SnippetRole?
+        var links: [SnippetLink] = []
         var stepIndex: Int?
         var turnIndex: Int?
         var role: MessageRole?
@@ -512,6 +596,10 @@ public enum CLIParser {
                 tags.append(try SnippetFilterParser.parseCustomTag(option.value ?? ""))
             case "--color":
                 color = try SnippetFilterParser.parseColor(option.value ?? "")
+            case "--snippet-role":
+                snippetRole = try SnippetFilterParser.parseSnippetRole(option.value ?? "")
+            case "--link":
+                links.append(try SnippetFilterParser.parseLinkSpec(option.value ?? ""))
             case "--step-index":
                 stepIndex = try SnippetFilterParser.parseNonNegativeInt(option.value ?? "", fieldName: "--step-index")
             case "--turn-index":
@@ -575,6 +663,8 @@ public enum CLIParser {
             keywords: keywords,
             tags: tags,
             color: color,
+            role: snippetRole,
+            links: links,
             sourcePlatform: sourcePlatform,
             sourceTitle: sourceTitle,
             sourceURL: sourceURL,
@@ -594,6 +684,8 @@ public enum CLIParser {
         var removeTags: [String] = []
         var color: SnippetColor?
         var sawClearColor = false
+        var snippetRole: SnippetRole?
+        var sawClearSnippetRole = false
         var sawArchive = false
         var sawUnarchive = false
 
@@ -624,6 +716,13 @@ public enum CLIParser {
                     throw CLIValidationError("Option '--clear-color' does not take a value.")
                 }
                 sawClearColor = true
+            case "--snippet-role":
+                snippetRole = try SnippetFilterParser.parseSnippetRole(option.value ?? "")
+            case "--clear-snippet-role":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--clear-snippet-role' does not take a value.")
+                }
+                sawClearSnippetRole = true
             case "--archive":
                 guard option.value == nil else {
                     throw CLIValidationError("Option '--archive' does not take a value.")
@@ -642,11 +741,17 @@ public enum CLIParser {
         if color != nil && sawClearColor {
             throw CLIValidationError("Specify either '--color' or '--clear-color', not both.")
         }
+        if snippetRole != nil && sawClearSnippetRole {
+            throw CLIValidationError("Specify either '--snippet-role' or '--clear-snippet-role', not both.")
+        }
         if sawArchive && sawUnarchive {
             throw CLIValidationError("Specify either '--archive' or '--unarchive', not both.")
         }
         if color != nil || sawClearColor {
             SnippetFilterParser.replaceColorTags(setting: color, addTags: &addTags, removeTags: &removeTags)
+        }
+        if snippetRole != nil || sawClearSnippetRole {
+            SnippetFilterParser.replaceRoleTags(setting: snippetRole, addTags: &addTags, removeTags: &removeTags)
         }
         let archived: Bool? = sawArchive ? true : (sawUnarchive ? false : nil)
         let patch = SnippetMetadataPatch(
@@ -784,6 +889,83 @@ public enum CLIParser {
         )
     }
 
+    private static func parseLinkCommand(_ parsed: TokenizedArgs) throws -> CLICommand {
+        guard let action = parsed.positionals.first else {
+            throw CLIValidationError("Missing link action. Expected one of: add, remove.")
+        }
+        guard parsed.positionals.count == 4 else {
+            throw CLIValidationError("Expected: link \(action) <sourceId> <kind> <targetId>.")
+        }
+        let sourceID = try SnippetFilterParser.normalizeSnippetID(parsed.positionals[1])
+        let kind = try SnippetFilterParser.parseLinkKind(parsed.positionals[2])
+        let targetID = try SnippetFilterParser.normalizeSnippetID(parsed.positionals[3])
+        switch action {
+        case "add":
+            var rationale: String?
+            for option in parsed.options {
+                guard option.name == "--rationale" else {
+                    throw CLIValidationError("Unknown option '\(option.name)' for 'link add'.")
+                }
+                rationale = try SnippetFilterParser.normalizeNonEmpty(option.value ?? "", fieldName: "--rationale")
+            }
+            return .linkAdd(
+                sourceID: sourceID,
+                kind: kind,
+                targetID: targetID,
+                rationale: rationale,
+                dataDir: parsed.dataDir,
+                json: parsed.json
+            )
+        case "remove":
+            guard parsed.options.isEmpty else {
+                throw CLIValidationError("Unknown option '\(parsed.options[0].name)' for 'link remove'.")
+            }
+            return .linkRemove(
+                sourceID: sourceID,
+                kind: kind,
+                targetID: targetID,
+                dataDir: parsed.dataDir,
+                json: parsed.json
+            )
+        default:
+            throw CLIValidationError("Unknown link action '\(action)'. Expected one of: add, remove.")
+        }
+    }
+
+    private static func parseTensionsCommand(_ parsed: TokenizedArgs) throws -> CLICommand {
+        guard parsed.positionals.isEmpty else {
+            throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'tensions'.")
+        }
+        var place: PlaceRef?
+        var windowHours: Double?
+        var kinds: Set<KnowledgeTensionKind> = []
+        for option in parsed.options {
+            switch option.name {
+            case "--place":
+                place = try SnippetFilterParser.parsePlaceRef(option.value ?? "")
+            case "--window":
+                windowHours = try SnippetFilterParser.parseWindow(option.value ?? "")
+            case "--window-hours":
+                let raw = (option.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let val = Double(raw) else {
+                    throw CLIValidationError("Invalid --window-hours '\(raw)'. Expected a positive number.")
+                }
+                windowHours = try SnippetFilterParser.validateWindowHours(val)
+            case "--kind":
+                kinds.insert(try SnippetFilterParser.parseTensionKind(option.value ?? ""))
+            default:
+                throw CLIValidationError("Unknown option '\(option.name)' for 'tensions'.")
+            }
+        }
+        return .tensions(
+            place: place,
+            windowHours: windowHours,
+            kinds: kinds.isEmpty ? nil : kinds,
+            dataDir: parsed.dataDir,
+            json: parsed.json
+        )
+    }
+
     private static func parseSingleIDArguments(_ parsed: TokenizedArgs, subcommand: String) throws -> String {
         guard let rawID = parsed.positionals.first else {
             throw CLIValidationError("Missing required <id> argument for '\(subcommand)'.")
@@ -809,6 +991,8 @@ public enum CLIParser {
         var place: PlaceRef?
         var unplaced = false
         var color: SnippetColor?
+        var snippetRole: SnippetRole?
+        var hasLinks: Bool?
         var limit = defaultLimit
 
         for option in options {
@@ -839,6 +1023,13 @@ public enum CLIParser {
                 unplaced = true
             case "--color":
                 color = try SnippetFilterParser.parseColor(option.value ?? "")
+            case "--snippet-role":
+                snippetRole = try SnippetFilterParser.parseSnippetRole(option.value ?? "")
+            case "--has-links":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--has-links' does not take a value.")
+                }
+                hasLinks = true
             default:
                 throw CLIValidationError("Unknown option '\(option.name)'.")
             }
@@ -855,6 +1046,8 @@ public enum CLIParser {
             place: place,
             unplaced: unplaced,
             color: color,
+            role: snippetRole,
+            hasLinks: hasLinks,
             conversationID: conversationID,
             limit: limit
         )

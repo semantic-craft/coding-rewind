@@ -310,6 +310,11 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
             }
             return true
         }
+        if !coordinator.libraryCompareBenchClipIDs.isEmpty {
+            resignTextInputIfNeeded()
+            dispatchIntent(.closeCompareBench)
+            return true
+        }
         if isEditingTextInput {
             resignTextInputIfNeeded()
             return true
@@ -339,6 +344,20 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
             if key == "2" || event.keyCode == 19 {
                 dispatchIntent(.setLayoutMode(.sessionTimeline))
                 return true
+            }
+            if key == "3" || event.keyCode == 20 {
+                dispatchIntent(.setLayoutMode(.readingStrip))
+                return true
+            }
+            if key == "d" || event.keyCode == 2 {
+                guard coordinator.conversationDraft == nil else { return false }
+                if !coordinator.libraryCompareBenchClipIDs.isEmpty {
+                    resignTextInputIfNeeded()
+                    dispatchIntent(.closeCompareBench)
+                    return true
+                }
+                guard !isEditingTextInput else { return false }
+                return triggerCompareBenchShortcut()
             }
         }
         if modifiers == [.command], key == "i" {
@@ -473,5 +492,19 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         guard !ids.isEmpty else { return false }
         dispatchIntent(.requestDelete(ids, immediate: immediate))
         return true
+    }
+
+    private func triggerCompareBenchShortcut() -> Bool {
+        let checked = coordinator.checkedActionableCardIDs
+        if checked.count >= 2 {
+            dispatchIntent(.openCompareBench(Array(checked.prefix(4))))
+            return true
+        }
+        if let focused = coordinator.libraryProjection.inspectedItem,
+           let peer = focused.resolvedLinks.first(where: { !$0.isDangling }) {
+            dispatchIntent(.openCompareBench([focused.id, peer.peerID]))
+            return true
+        }
+        return false
     }
 }

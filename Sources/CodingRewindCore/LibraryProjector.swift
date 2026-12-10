@@ -8,6 +8,11 @@ public struct ParsedLibraryQuery: Equatable, Sendable {
     public var placeFilter: String?
     public var statusFilter: SnippetStatus?
     public var hasInvalidStatusFilter: Bool = false
+    public var roleFilter: SnippetRole?
+    public var hasInvalidRoleFilter: Bool = false
+    public var tensionFilter: KnowledgeTensionKind?
+    public var hasInvalidTensionFilter: Bool = false
+    public var hasLinksOnly: Bool = false
     public var isUnplacedOnly: Bool = false
     public var isArchivedOnly: Bool = false
     public var isCodeOnly: Bool = false
@@ -28,6 +33,8 @@ public enum LibraryProjector {
         var places: [PlaceRef]
         var customTags: [String]
         var color: SnippetColor?
+        var role: SnippetRole?
+        var links: [SnippetLink]
         var sourceTitle: String
         var sourceURL: String?
         var verbatimMarkdown: String
@@ -74,6 +81,37 @@ public enum LibraryProjector {
                 default:
                     parsed.hasInvalidStatusFilter = true
                 }
+            } else if lowered.hasPrefix("role:") {
+                let value = String(lowered.dropFirst("role:".count))
+                if value.isEmpty {
+                    parsed.freeTextTerms.append(lowered)
+                } else if let role = SnippetRole(rawValue: value) {
+                    parsed.roleFilter = role
+                } else {
+                    parsed.hasInvalidRoleFilter = true
+                }
+            } else if lowered.hasPrefix("tension:") {
+                let value = String(lowered.dropFirst("tension:".count))
+                switch value {
+                case "contradiction", "contradicted", "conflict":
+                    parsed.tensionFilter = .contradiction
+                case "answered", "answered_open_question":
+                    parsed.tensionFilter = .answeredOpenQuestion
+                case "open", "open_question", "question":
+                    parsed.tensionFilter = .openQuestion
+                case "unsupported", "unsupported_claim":
+                    parsed.tensionFilter = .unsupportedClaim
+                case "superseded", "superseded_active":
+                    parsed.tensionFilter = .supersededActive
+                case "expiring", "expiring_hot":
+                    parsed.tensionFilter = .expiringHot
+                case "":
+                    parsed.freeTextTerms.append(lowered)
+                default:
+                    parsed.hasInvalidTensionFilter = true
+                }
+            } else if lowered == "has:links" || lowered == "is:linked" {
+                parsed.hasLinksOnly = true
             } else if lowered == "is:unplaced" {
                 parsed.isUnplacedOnly = true
             } else if lowered == "is:archived" {
@@ -99,6 +137,7 @@ public enum LibraryProjector {
         focusedClipID: String? = nil,
         triagedInSessionCount: Int = 0,
         archivedClipIDs: Set<String> = [],
+        compareBenchClipIDs: [String] = [],
         now: Date = Date()
     ) -> LibraryWorkspaceProjection {
         let onlyActivePlaces = activePlaces.filter { !$0.archived }.sorted { $0.ref < $1.ref }
@@ -146,30 +185,87 @@ public enum LibraryProjector {
             sessionPlacesByKey[item.sessionKey] = existing
         }
 
-        let allItems = baseItems.map { item -> LibraryClipItem in
-            guard item.places.isEmpty && item.status != .synthesized else {
-                return item
-            }
-            let suggestions = suggestPlaces(
-                for: item,
-                sessionPlaces: sessionPlacesByKey[item.sessionKey] ?? [],
-                activePlaces: onlyActivePlaces,
-                activePlaceByRef: activePlaceByRef
+        let graphNodes = baseItems.map { item in
+            KnowledgeNodeSnapshot(
+                id: item.id,
+                title: item.title,
+                status: item.status,
+                role: item.role,
+                links: item.links,
+                places: item.places,
+                noteCount: effectiveNotesByID[item.id]?.count ?? 0,
+                createdAt: item.createdAt
             )
-            return withSuggestions(item, suggestedPlaces: suggestions)
+        }
+        let graphAnalysis = KnowledgeTensionDetector.analyze(nodes: graphNodes, now: now)
+        let tensionKindsByClipID: [String: Set<KnowledgeTensionKind>] = {
+            var map: [String: Set<KnowledgeTensionKind>] = [:]
+            for tension in graphAnalysis.tensions {
+                for clipID in tension.involvedClipIDs {
+                    map[clipID, default: []].insert(tension.kind)
+                }
+            }
+            return map
+        }()
+        let tensionOrderedClipIDs: [String] = {
+            var ordered: [String] = []
+            var seen: Set<String> = []
+            for tension in graphAnalysis.tensions {
+                for clipID in tension.involvedClipIDs where seen.insert(clipID).inserted {
+                    ordered.append(clipID)
+                }
+            }
+            return ordered
+        }()
+        let tensionClipIDSet = Set(tensionOrderedClipIDs)
+        let tensionRankByID = Dictionary(uniqueKeysWithValues: tensionOrderedClipIDs.enumerated().map { ($1, $0) })
+
+        let allItems = baseItems.map { item -> LibraryClipItem in
+            let suggestions: [SuggestedPlaceCandidate]
+            if item.places.isEmpty && item.status != .synthesized {
+                suggestions = suggestPlaces(
+                    for: item,
+                    sessionPlaces: sessionPlacesByKey[item.sessionKey] ?? [],
+                    activePlaces: onlyActivePlaces,
+                    activePlaceByRef: activePlaceByRef
+                )
+            } else {
+                suggestions = []
+            }
+            return withProjectionDetails(
+                item,
+                suggestedPlaces: suggestions,
+                resolvedLinks: graphAnalysis.resolvedLinks(for: item.id),
+                supersededBy: graphAnalysis.supersedingLink(for: item.id)
+            )
         }
 
         let hotEntryIDs = Set(mergedEntries.filter(\.isInHotCards).map(\.id))
         let scopeCounts = computeScopeCounts(
             items: allItems,
             hotEntryIDs: hotEntryIDs,
+            tensionCount: graphAnalysis.tensions.count,
             activePlaces: onlyActivePlaces,
             now: now
         )
         let remainingUnplacedCount = scopeCounts[.unplacedInbox] ?? 0
 
-        let scopedItems = allItems.filter { item in
-            matchesScope(item, scope: scope, hotEntryIDs: hotEntryIDs, now: now)
+        var scopedItems = allItems.filter { item in
+            matchesScope(
+                item,
+                scope: scope,
+                hotEntryIDs: hotEntryIDs,
+                tensionClipIDs: tensionClipIDSet,
+                now: now
+            )
+        }
+        if scope == .tensions {
+            scopedItems.sort { lhs, rhs in
+                let lhsRank = tensionRankByID[lhs.id] ?? Int.max
+                let rhsRank = tensionRankByID[rhs.id] ?? Int.max
+                if lhsRank != rhsRank { return lhsRank < rhsRank }
+                return lhs.createdAt > rhs.createdAt
+            }
         }
 
         let parsedQuery = parseQuery(searchText)
@@ -183,13 +279,20 @@ public enum LibraryProjector {
                     query: parsedQuery,
                     context: effectiveContextsByID[item.id],
                     notes: effectiveNotesByID[item.id] ?? [],
+                    tensionKinds: tensionKindsByClipID[item.id] ?? [],
                     activePlaceByRef: activePlaceByRef
                 )
             }
         }
 
+        let compareBench = buildCompareBench(from: allItems, requestedIDs: compareBenchClipIDs)
+
         let inspectedItem: LibraryClipItem?
         if let focusedClipID, let matched = visibleItems.first(where: { $0.id == focusedClipID }) {
+            inspectedItem = matched
+        } else if compareBench.isActive,
+                  let focusedClipID,
+                  let matched = allItems.first(where: { $0.id == focusedClipID }) {
             inspectedItem = matched
         } else {
             inspectedItem = visibleItems.first
@@ -244,17 +347,83 @@ public enum LibraryProjector {
             contextsByID: effectiveContextsByID
         )
 
+        let visibleIDSet = Set(visibleItems.map(\.id))
+        let visibleTensions: [KnowledgeTension]
+        if scope == .tensions && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            visibleTensions = graphAnalysis.tensions.filter { tension in
+                tension.involvedClipIDs.contains(where: { visibleIDSet.contains($0) })
+            }
+        } else {
+            visibleTensions = graphAnalysis.tensions
+        }
+        let highSeverityTensionCount = graphAnalysis.tensions.filter { $0.severity == .high }.count
+
         return LibraryWorkspaceProjection(
             visibleItems: visibleItems,
             sessionBundles: sessionBundles,
             inspectedItem: inspectedItem,
             inspectedDetailState: inspectedDetailState,
             relatedPlaceItems: relatedPlaceItems,
+            tensions: visibleTensions,
+            highSeverityTensionCount: highSeverityTensionCount,
             triageProgress: TriageProgressSnapshot(
                 remainingUnplacedCount: remainingUnplacedCount,
                 triagedInSessionCount: triagedInSessionCount
             ),
-            scopeCounts: scopeCounts
+            scopeCounts: scopeCounts,
+            compareBench: compareBench
+        )
+    }
+
+    private static func buildCompareBench(
+        from allItems: [LibraryClipItem],
+        requestedIDs: [String]
+    ) -> LibraryCompareBenchProjection {
+        guard !requestedIDs.isEmpty else { return .empty }
+        let itemsByID = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
+        var seen: Set<String> = []
+        var benchItems: [LibraryClipItem] = []
+        for id in requestedIDs {
+            guard seen.insert(id).inserted, let item = itemsByID[id] else { continue }
+            benchItems.append(item)
+            if benchItems.count == 4 { break }
+        }
+        guard benchItems.count >= 2 else { return .empty }
+
+        let benchOrder = Dictionary(uniqueKeysWithValues: benchItems.enumerated().map { ($1.id, $0) })
+        let kindOrder = Dictionary(uniqueKeysWithValues: SnippetLinkKind.allCases.enumerated().map { ($1, $0) })
+        var seenLinkIDs: Set<String> = []
+        var internalLinks: [LibraryBenchLink] = []
+        for item in benchItems {
+            for link in item.links where link.targetID != item.id && benchOrder[link.targetID] != nil {
+                let candidate = LibraryBenchLink(
+                    sourceID: item.id,
+                    targetID: link.targetID,
+                    kind: link.kind,
+                    rationale: link.rationale
+                )
+                if seenLinkIDs.insert(candidate.id).inserted {
+                    internalLinks.append(candidate)
+                }
+            }
+        }
+        internalLinks.sort { lhs, rhs in
+            let lhsSource = benchOrder[lhs.sourceID] ?? Int.max
+            let rhsSource = benchOrder[rhs.sourceID] ?? Int.max
+            if lhsSource != rhsSource { return lhsSource < rhsSource }
+            let lhsKind = kindOrder[lhs.kind] ?? Int.max
+            let rhsKind = kindOrder[rhs.kind] ?? Int.max
+            if lhsKind != rhsKind { return lhsKind < rhsKind }
+            let lhsTarget = benchOrder[lhs.targetID] ?? Int.max
+            let rhsTarget = benchOrder[rhs.targetID] ?? Int.max
+            if lhsTarget != rhsTarget { return lhsTarget < rhsTarget }
+            return lhs.id < rhs.id
+        }
+        let sharedPlaces = LibraryCompareBenchProjection.computeSharedPlaces(for: benchItems)
+        return LibraryCompareBenchProjection(
+            items: benchItems,
+            internalLinks: internalLinks,
+            sharedPlaces: sharedPlaces
         )
     }
 
@@ -269,6 +438,7 @@ public enum LibraryProjector {
             sessionTopic: record.sessionTopic,
             contextSummary: record.contextSummary,
             keywords: record.keywords,
+            links: record.links,
             sourceTitle: record.sourceTitle,
             sourceURL: record.sourceURL,
             verbatimText: record.verbatimText,
@@ -303,6 +473,7 @@ public enum LibraryProjector {
         sessionTopic: String?,
         contextSummary: String?,
         keywords: [String],
+        links: [SnippetLink] = [],
         sourceTitle: String,
         sourceURL: String?,
         verbatimText: String,
@@ -340,6 +511,9 @@ public enum LibraryProjector {
         }
         if !keywords.isEmpty {
             headerLines.append("> **Keywords:** \(keywords.joined(separator: ", "))")
+        }
+        for link in links {
+            headerLines.append(MemosWireFormat.formatLinkLine(link))
         }
         headerLines.append(
             MemosWireFormat.formatSourceLine(
@@ -389,6 +563,8 @@ public enum LibraryProjector {
                     if !card.keywords.isEmpty { existing.keywords = card.keywords }
                     existing.places = card.places
                     existing.color = card.color
+                    existing.role = card.role
+                    existing.links = card.links
                     existing.customTags = cardCustomTags
                     existing.messageAnchor = card.messageAnchor ?? existing.messageAnchor
                 }
@@ -405,6 +581,8 @@ public enum LibraryProjector {
                     places: card.places,
                     customTags: cardCustomTags,
                     color: card.color,
+                    role: card.role,
+                    links: card.links,
                     sourceTitle: card.sourceTitle,
                     sourceURL: card.sourceURL,
                     verbatimMarkdown: card.verbatimText,
@@ -425,7 +603,10 @@ public enum LibraryProjector {
     private static func entry(from record: SnippetRecord) -> RawClipEntry {
         var customTags: [String] = []
         var seen: Set<String> = []
-        for tag in record.tags where PlaceRef(tag: tag) == nil && !SnippetColor.isColorNamespaceTag(tag) {
+        for tag in record.tags
+            where PlaceRef(tag: tag) == nil
+                && !SnippetColor.isColorNamespaceTag(tag)
+                && !SnippetRole.isRoleNamespaceTag(tag) {
             if seen.insert(tag.lowercased()).inserted {
                 customTags.append(tag)
             }
@@ -441,6 +622,8 @@ public enum LibraryProjector {
             places: record.places,
             customTags: customTags,
             color: record.color,
+            role: record.role,
+            links: record.links,
             sourceTitle: record.sourceTitle,
             sourceURL: record.sourceURL,
             verbatimMarkdown: record.verbatimText,
@@ -466,6 +649,8 @@ public enum LibraryProjector {
         if merged.places.isEmpty { merged.places = existing.places }
         if merged.customTags.isEmpty { merged.customTags = existing.customTags }
         if merged.color == nil { merged.color = existing.color }
+        if merged.role == nil { merged.role = existing.role }
+        if merged.links.isEmpty { merged.links = existing.links }
         if merged.recordContext == nil { merged.recordContext = existing.recordContext }
         if merged.messageAnchor == nil { merged.messageAnchor = existing.messageAnchor }
         merged.recordNotes = LocalNotesStore.sortAndDeduplicate(existing.recordNotes + newer.recordNotes)
@@ -482,6 +667,7 @@ public enum LibraryProjector {
                let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
                PlaceRef(tag: cleaned) == nil,
                !SnippetColor.isColorNamespaceTag(cleaned),
+               !SnippetRole.isRoleNamespaceTag(cleaned),
                seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
             }
@@ -538,7 +724,9 @@ public enum LibraryProjector {
             hasOriginal: entry.hasOriginal,
             messageAnchor: entry.messageAnchor ?? context?.messageAnchor,
             metadataTitle: normalizedMetadataTitle,
-            color: entry.color
+            color: entry.color,
+            role: entry.role,
+            links: entry.links
         )
     }
 
@@ -727,9 +915,11 @@ public enum LibraryProjector {
         return candidates
     }
 
-    private static func withSuggestions(
+    private static func withProjectionDetails(
         _ item: LibraryClipItem,
         suggestedPlaces: [SuggestedPlaceCandidate],
+        resolvedLinks: [ResolvedSnippetLink]? = nil,
+        supersededBy: ResolvedSnippetLink? = nil,
         hitSlot: SearchHitSlot? = nil
     ) -> LibraryClipItem {
         LibraryClipItem(
@@ -758,19 +948,25 @@ public enum LibraryProjector {
             hasOriginal: item.hasOriginal,
             messageAnchor: item.messageAnchor,
             metadataTitle: item.metadataTitle,
-            color: item.color
+            color: item.color,
+            role: item.role,
+            links: item.links,
+            resolvedLinks: resolvedLinks ?? item.resolvedLinks,
+            supersededBy: supersededBy ?? item.supersededBy
         )
     }
 
     private static func computeScopeCounts(
         items: [LibraryClipItem],
         hotEntryIDs: Set<String>,
+        tensionCount: Int,
         activePlaces: [PlaceRecord],
         now: Date
     ) -> [LibraryScope: Int] {
         var counts: [LibraryScope: Int] = [
             .all: 0,
             .unplacedInbox: 0,
+            .tensions: tensionCount,
             .hot72Hours: 0,
             .archived: 0
         ]
@@ -807,6 +1003,7 @@ public enum LibraryProjector {
         _ item: LibraryClipItem,
         scope: LibraryScope,
         hotEntryIDs: Set<String>,
+        tensionClipIDs: Set<String>,
         now: Date
     ) -> Bool {
         switch scope {
@@ -814,6 +1011,8 @@ public enum LibraryProjector {
             return item.status != .synthesized
         case .unplacedInbox:
             return item.status != .synthesized && item.places.isEmpty
+        case .tensions:
+            return tensionClipIDs.contains(item.id)
         case .hot72Hours:
             return item.status != .synthesized
                 && (hotEntryIDs.contains(item.id) || now.timeIntervalSince(item.createdAt) <= RewindCard.hotWindowSeconds)
@@ -831,9 +1030,10 @@ public enum LibraryProjector {
         query: ParsedLibraryQuery,
         context: CaptureContext?,
         notes: [SnippetNote],
+        tensionKinds: Set<KnowledgeTensionKind>,
         activePlaceByRef: [PlaceRef: PlaceRecord]
     ) -> LibraryClipItem? {
-        if query.hasInvalidStatusFilter {
+        if query.hasInvalidStatusFilter || query.hasInvalidRoleFilter || query.hasInvalidTensionFilter {
             return nil
         }
         if let rawSource = query.rawSourceFilter {
@@ -857,6 +1057,15 @@ public enum LibraryProjector {
         if let statusFilter = query.statusFilter {
             guard item.status == statusFilter else { return nil }
         }
+        if let roleFilter = query.roleFilter {
+            guard item.role == roleFilter else { return nil }
+        }
+        if let tensionFilter = query.tensionFilter {
+            guard tensionKinds.contains(tensionFilter) else { return nil }
+        }
+        if query.hasLinksOnly {
+            guard !item.resolvedLinks.isEmpty else { return nil }
+        }
         if query.isUnplacedOnly {
             guard item.status != .synthesized && item.places.isEmpty else { return nil }
         }
@@ -869,7 +1078,7 @@ public enum LibraryProjector {
 
         let terms = query.freeTextTerms
         guard !terms.isEmpty else {
-            return withSuggestions(item, suggestedPlaces: item.suggestedPlaces, hitSlot: nil)
+            return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: nil)
         }
 
         let placeStrings = item.places.flatMap { ref -> [String] in
@@ -919,7 +1128,7 @@ public enum LibraryProjector {
 
         for (slot, haystack) in slots {
             if terms.allSatisfy({ haystack.contains($0) }) {
-                return withSuggestions(item, suggestedPlaces: item.suggestedPlaces, hitSlot: slot)
+                return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: slot)
             }
         }
 
@@ -930,7 +1139,7 @@ public enum LibraryProjector {
         let fallbackSlot = slots.first(where: { _, haystack in
             terms.contains(where: { haystack.contains($0) })
         })?.0 ?? .metadata
-        return withSuggestions(item, suggestedPlaces: item.suggestedPlaces, hitSlot: fallbackSlot)
+        return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: fallbackSlot)
     }
 
     private static func buildSessionBundles(

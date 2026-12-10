@@ -188,21 +188,22 @@ Author: <single_line_author>
 1. 若记录已含 `#rewind/ready` 或 `#rewind/synthesized`，直接跳过，保证重复投递零额外模型调用。
 2. 若记录含 `#rewind/has-ctx`，拉取 `/api/memos/<serverId>/comments` 查找含 `<!-- rewind-context-v1 -->` 的评论；若尚未到达且距创建时间不足 15 秒则暂缓等待下一轮，满 15 秒后以现有信息继续处理。
 3. 调用环境变量配置的 OpenAI 兼容 `chat/completions` 接口请求严格 JSON 结构 `title`、`session_topic`、`context_summary` 与 `keywords`。
-4. 通过 `PATCH /api/memos/<serverId>?updateMask=content` 原子替换顶部标签与引用头，原样保留首行既有的 `#color/<amber|blue|green|purple|rose>`、位置标签、自定义标签与 `#rewind/original` 以及 `> **Source:**` 行尾的 `<!-- rewind-anchor:... -->` 后缀，100% 保持 `<verbatim_selected_markdown>` 原封不动：
+4. 通过 `PATCH /api/memos/<serverId>?updateMask=content` 原子替换顶部标签与引用头，原样保留首行既有的 `#color/<amber|blue|green|purple|rose>`、`#role/<question|claim|evidence|decision>`、位置标签、自定义标签与 `#rewind/original`，以及引用块内全部合法 `> **Link:**` 有向边行与 `> **Source:**` 行尾的 `<!-- rewind-anchor:... -->` 后缀，100% 保持 `<verbatim_selected_markdown>` 原封不动：
 
 ```markdown
-#rewind/ready #source/<platform> [#color/<amber|blue|green|purple|rose>]
+#rewind/ready #source/<platform> [#color/<amber|blue|green|purple|rose>] [#role/<question|claim|evidence|decision>]
 
 > **Title:** <title>
 > **Session:** <session_topic>
 > **Context:** <context_summary>
 > **Keywords:** <kw1>, <kw2>, <kw3>
+> **Link:** <supports|contradicts|answers|supersedes|derives-from> `<targetId>` [· <single-line rationale>]
 > **Source:** [<title_or_app>](<url_or_conversation_deeplink>) · <ISO8601_UTC> [<!-- rewind-anchor:step=<n>;turn=<n>;role=<user|assistant> -->]
 
 <verbatim_selected_markdown>
 ```
 
-Agent、终端、桌面 `SnippetMetadataEditorView` 或 Aux Pane 执行 `update_snippet_metadata`（`coding-rewind update`）时遵循同一原文零篡改铁律：只允许重写首行标签（含状态标签归档/取消归档流转、互斥单色 `#color/*` 替换或 `--clear-color` 清除，以及自定义 `#<tag>` 增删）与顶部引用块元数据（`Title`、`Session`、`Context`、`Keywords`），`> **Source:**` 及其行尾 `<!-- rewind-anchor:... -->` 后缀与正文区域的 `<verbatim_selected_markdown>`（包括代码围栏、缩进空行与正文内出现的 `#tag` 文本）必须 100% 逐字节原样保留。
+Agent、终端、桌面 `SnippetMetadataEditorView`、`LibraryCompareBenchView` 或 Aux Pane 执行 `update_snippet_metadata` / `apply_knowledge_graph`（`coding-rewind update` / `coding-rewind link`）时遵循同一原文零篡改铁律：只允许重写首行标签（含状态标签归档/取消归档流转、互斥单色 `#color/*` 与互斥认识论角色 `#role/*` 替换/清除，以及自定义 `#<tag>` 增删）与顶部引用块元数据（`Title`、`Session`、`Context`、`Keywords`、`Link`），`> **Source:**` 及其行尾 `<!-- rewind-anchor:... -->` 后缀与正文区域的 `<verbatim_selected_markdown>`（包括代码围栏、缩进空行与正文内出现的 `#tag` 或同名 `> **Link:**` 文本）必须 100% 逐字节原样保留。`apply_knowledge_graph` 在执行任何写入前全量校验 `clip_id`、`source_id` 与 `target_id` 均存在于当前库且无自环，任一非法引用整批拒绝。确定性张力引擎 `KnowledgeTensionDetector` 零 LLM 成本本地计算 `contradiction`、`answered_open_question`、`open_question`、`unsupported_claim`（已被 `supersedes` 取代的旧主张不再重复告警）、`superseded_active` 与 `expiring_hot` 六类张力，供三栏资料库（`待消化张力`、`⌥3` 折叠串读、`⌥D` 瞬态并排对照台）与 `list_knowledge_tensions` 共同消费。
 
 ### 4. 热流读取与成文归档
 
@@ -235,7 +236,7 @@ Agent、终端、桌面 `SnippetMetadataEditorView` 或 Aux Pane 执行 `update_
 | --- | --- | --- |
 | 数据目录 | `CODING_REWIND_DATA_DIR` > `~/Library/Application Support/CodingRewind` | 禁止指向 `/tmp` 或 `/private/tmp` |
 | Memos 地址 | `CODING_REWIND_MEMOS_URL` > `<dataDir>/config.json` 中 `memos_url` | 与 `ai_access_mode` 共享原子保存且互不覆盖；`config.json` 严禁包含任何令牌字段 |
-| AI 接入权限 | `CODING_REWIND_AI_ACCESS`（`read_only` / `read_write`） > `<dataDir>/config.json` 中 `ai_access_mode` > 默认 `read_write` | 非空非法环境变量值按故障关闭降级为 `read_only`；环境变量接管时设置页禁用开关并提示来源；`read_only` 下 `coding-rewind mcp` 拒绝全部 4 个写入工具 |
+| AI 接入权限 | `CODING_REWIND_AI_ACCESS`（`read_only` / `read_write`） > `<dataDir>/config.json` 中 `ai_access_mode` > 默认 `read_write` | 非空非法环境变量值按故障关闭降级为 `read_only`；环境变量接管时设置页禁用开关并提示来源；`read_only` 下 `coding-rewind mcp` 拒绝全部 6 个写入工具 |
 | Memos 令牌 | `CODING_REWIND_MEMOS_TOKEN` > 非 QA 下 `DeveloperCredentials.plist`（`op read`） > macOS Keychain `com.codingrewind.memos` | `CODING_REWIND_QA=1` 时忽略开发凭据并强制切换至 `com.codingrewind.memos.qa`；`DeveloperCredentials.plist` 存在但无效或 `op` 失败时严禁暗中回退个人钥匙串 |
 | 宿主 CLI | Antigravity sidecar 提供的 `PATH` | 仅由 sidecar 调用 `agentapi`，返回会话编号后确认成功 |
 

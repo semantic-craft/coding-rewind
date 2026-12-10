@@ -56,8 +56,12 @@ struct LibraryBentoGridView: View {
     var body: some View {
         if projection.visibleItems.isEmpty {
             VStack(spacing: 8) {
-                Image(systemName: "tray").font(.system(size: 28)).foregroundStyle(.secondary)
-                Text(AppStrings.libraryEmptyScopeTitle(in: language)).font(.system(size: 13)).foregroundStyle(.secondary)
+                Image(systemName: scope == .tensions ? "checkmark.circle" : "tray").font(.system(size: 28)).foregroundStyle(.secondary)
+                Text(scope == .tensions ? AppStrings.libraryEmptyTensionsHint(in: language) : AppStrings.libraryEmptyScopeTitle(in: language))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 380)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -67,6 +71,13 @@ struct LibraryBentoGridView: View {
                         LibraryTriageBannerView(
                             progress: projection.triageProgress,
                             inspectedItem: projection.inspectedItem,
+                            language: language,
+                            onIntent: onIntent
+                        )
+                    } else if scope == .tensions && !projection.tensions.isEmpty {
+                        LibraryTensionsBannerView(
+                            tensions: projection.tensions,
+                            focusedID: focusedID,
                             language: language,
                             onIntent: onIntent
                         )
@@ -149,6 +160,100 @@ private struct LibraryTriageBannerView: View {
 }
 
 @MainActor
+private struct LibraryTensionsBannerView: View {
+    let tensions: [KnowledgeTension]
+    let focusedID: String?
+    let language: AppLanguage
+    let onIntent: @MainActor (LibraryUserIntent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x06 / 255.0))
+                Text(AppStrings.libraryTensionsBannerHeadline(tensions.count, in: language))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 4)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(tensions.prefix(8)) { tension in
+                    let isSelected = focusedID == tension.primaryClipID
+                    HStack(alignment: .center, spacing: 8) {
+                        Button {
+                            onIntent(.focusClip(tension.primaryClipID))
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: tension.kind.symbolName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tension.kind.displayColor)
+                                Text(AppStrings.libraryTensionKindTitle(tension.kind, in: language))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(tension.kind.displayColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(tension.kind.displayColor.opacity(0.14)))
+                                Text(tensionTitle(tension))
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .rewindButtonRole(.toolbar)
+                        .focusEffectDisabled()
+
+                        if tension.involvedClipIDs.count >= 2 {
+                            Button(AppStrings.libraryCompareButton(in: language)) {
+                                onIntent(.openCompareBench(tension.involvedClipIDs))
+                            }
+                            .rewindButtonRole(.secondary)
+                            .controlSize(.mini)
+                            .accessibilityIdentifier("library.tension.compare.\(tension.id)")
+                        }
+                        if tension.kind == .supersededActive || tension.kind == .answeredOpenQuestion {
+                            Button(AppStrings.libraryArchiveButton(in: language)) {
+                                onIntent(.archiveClips([tension.primaryClipID]))
+                            }
+                            .rewindButtonRole(.secondary)
+                            .controlSize(.mini)
+                        }
+                        Button(AppStrings.libraryTensionSendToChatButton(in: language)) {
+                            onIntent(.stageAndOpenHandoff(clipIDs: tension.involvedClipIDs))
+                        }
+                        .rewindButtonRole(.secondary)
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("library.tension.chat.\(tension.id)")
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(isSelected ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.75))
+                    )
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.08)))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.24), lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("library.tensionsBanner")
+    }
+
+    private func tensionTitle(_ tension: KnowledgeTension) -> String {
+        if let firstRelated = tension.relatedTitles.first, !firstRelated.isEmpty {
+            return "\(tension.primaryTitle) ↔ \(firstRelated)"
+        }
+        return tension.primaryTitle
+    }
+}
+
+@MainActor
 private struct LibraryBentoCardView: View {
     let item: LibraryClipItem
     let isInbox: Bool
@@ -190,6 +295,25 @@ private struct LibraryBentoCardView: View {
             Divider()
             HStack(spacing: 6) {
                 LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
+                if let role = item.role {
+                    HStack(spacing: 3) {
+                        Image(systemName: role.symbolName).font(.system(size: 9, weight: .semibold))
+                        Text(AppStrings.snippetRoleName(role, in: language)).font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(role.displayColor)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(role.displayColor.opacity(0.13)))
+                    .accessibilityIdentifier("library.card.role.\(item.id)")
+                }
+                if !item.resolvedLinks.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "link").font(.system(size: 9, weight: .semibold))
+                        Text("\(item.resolvedLinks.count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
                 if let slot = item.hitSlot {
                     Text(AppStrings.libraryHitSlotBadge(slot, in: language))
                         .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.accentColor)
