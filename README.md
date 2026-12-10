@@ -2,11 +2,11 @@
 
 本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [MIT License](LICENSE)。
 
-当前发布版本为 `v0.9.0`，桌面端新增菜单栏文本暂存盘、按工作流程分组的设置，以及在速览浮窗和资料库内直接编辑元数据。Antigravity 新增官方 Aux Pane，通过 `window.sidecar` 在零 CDP 模式下运行，可选启用 CDP 跳转、引用和画布暂存按钮。片段支持五色 `#color/*` 标签，MCP 接口统一为 9 个工具，Aux Pane 采用持久 MCP 桥接，云端摘要服务和本地存储也得到加固。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
+当前发布版本为 `v0.10.0`，在 macOS 三栏资料库中新增主动式阅读与轻量化知识连接工作台：支持互斥认识论角色 `#role/<question|claim|evidence|decision>` 与顶部引用块有向边 `> **Link:**`（100% 保留原文）、零 LLM 确定性「待消化张力」体检视图、右侧双向「知识脉络」与被取代提示条、`⌥3` 折叠串读与 `⌥D` 瞬态 2 至 4 卡并排对照台（含跨卡综合卡生成与关系微调），以及接聊草稿框「主动阅读梳理」模式；单二进制 CLI 扩展至 11 个子命令、MCP 服务扩展至 11 个工具（新增 `apply_knowledge_graph` 与 `list_knowledge_tensions`），云端 `rewind-enricher` 同步保留角色与有向边。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.9.0，build 12；Chrome 扩展显示版本为 0.9.0，内部版本为 0.9.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
+桌面应用版本为 0.10.0，build 13；Chrome 扩展显示版本为 0.10.0，内部版本为 0.10.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
 
 ## 这是什么
 
