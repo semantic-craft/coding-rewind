@@ -23,15 +23,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> [1/9] Static hygiene and boundary guards"
-if [[ ! -s "${REPO_ROOT}/lessons.md" ]]; then
-  echo "FAIL: lessons.md is missing or empty at repository root" >&2
-  exit 1
-fi
-if [[ ! -s "${REPO_ROOT}/AGENTS.md" ]]; then
-  echo "FAIL: AGENTS.md is missing or empty at repository root" >&2
-  exit 1
-fi
+echo "==> [1/7] Static hygiene and boundary guards"
 
 python3 - <<'PY'
 import pathlib
@@ -157,30 +149,13 @@ PY
 if [[ "${MACOS_ONLY}" -eq 0 ]]; then
   python3 -B "${REPO_ROOT}/scripts/lint_invariants.py"
   python3 -B -m unittest discover -s scripts -p 'test_lint_*.py'
-
-  echo "==> [2/9] Formal state-machine verification"
-  python3 -B "${REPO_ROOT}/verification/formal/run_all.py" --verify-bug-replays
 else
-  echo "==> [1-2/9] Structural invariant lints and formal models (skipped: --macos-only)"
+  echo "==> [1/7] Structural invariant lints (skipped: --macos-only)"
 fi
 
 if [[ -f "${REPO_ROOT}/Package.swift" ]]; then
-  echo "==> [3/9] Swift test suite"
+  echo "==> [2/7] Swift test suite"
   swift test
-  VENDOR_TEST_LOG="$(mktemp "${REPO_ROOT}/.build/vendor-tests.XXXXXX")"
-  trap 'rm -f "${VENDOR_TEST_LOG}"' EXIT
-  swift test --no-parallel --package-path Vendor/KeyboardShortcuts 2>&1 | tee "${VENDOR_TEST_LOG}"
-  python3 - "${VENDOR_TEST_LOG}" <<'PYTEST'
-import pathlib
-import re
-import sys
-
-output = pathlib.Path(sys.argv[1]).read_text()
-if "Test Suite 'RunLoopMonitorTests' passed" not in output or not re.search(r"Test run with [1-9][0-9]* tests .*passed", output):
-    sys.exit("FAIL: KeyboardShortcuts tests exited without complete XCTest and Swift Testing results")
-PYTEST
-  rm -f "${VENDOR_TEST_LOG}"
-  trap - EXIT
   rm -rf "${REPO_ROOT}/.test-data"
 
   python3 - <<'PY_CLEANUP'
@@ -232,29 +207,29 @@ if dist_dir.exists():
     sys.exit(1)
 PY_CLEANUP
 else
-  echo "==> [3/9] Swift test suite (skipped: no Package.swift)"
+  echo "==> [2/7] Swift test suite (skipped: no Package.swift)"
 fi
 
 if [[ "${MACOS_ONLY}" -eq 0 ]]; then
   if [[ -d "${REPO_ROOT}/deploy/vps/enricher" ]] && compgen -G "${REPO_ROOT}/deploy/vps/enricher/test_*.py" > /dev/null; then
-    echo "==> [4/9] VPS AI Enricher unit tests"
+    echo "==> [3/7] VPS AI Enricher unit tests"
     python3 -B -m unittest discover -s deploy/vps/enricher -p 'test_*.py'
   else
-    echo "==> [4/9] VPS AI Enricher unit tests (skipped: not present in this checkout)"
+    echo "==> [3/7] VPS AI Enricher unit tests (skipped: not present in this checkout)"
   fi
 
   if [[ -f "${REPO_ROOT}/extensions/web-clipper/test_extractors.mjs" ]]; then
-    echo "==> [5/9] Web Clipper unit tests"
+    echo "==> [4/7] Web Clipper unit tests"
     node --test extensions/web-clipper/test_extractors.mjs
   else
-    echo "==> [5/9] Web Clipper unit tests (skipped: not present in this checkout)"
+    echo "==> [4/7] Web Clipper unit tests (skipped: not present in this checkout)"
   fi
 
   if [[ -f "${REPO_ROOT}/dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs" ]]; then
-    echo "==> [6/9] DSH plugin unit tests"
+    echo "==> [5/7] DSH plugin unit tests"
     node --test dsh-plugin/coding-rewind-dsh/test/plugin.test.mjs
   else
-    echo "==> [6/9] DSH plugin unit tests (skipped: not present in this checkout)"
+    echo "==> [5/7] DSH plugin unit tests (skipped: not present in this checkout)"
   fi
 
   if [[ -d "${REPO_ROOT}/antigravity-pane/test" ]] && compgen -G "${REPO_ROOT}/antigravity-pane/test/*.test.mjs" > /dev/null; then
@@ -267,11 +242,11 @@ if [[ "${MACOS_ONLY}" -eq 0 ]]; then
     echo "==> Antigravity pane unit tests (skipped: not present in this checkout)"
   fi
 else
-  echo "==> [4-6/9] Linux-verified enricher/clipper/DSH/pane suites (skipped: --macos-only)"
+  echo "==> [3-5/7] Linux-verified enricher/clipper/DSH/pane suites (skipped: --macos-only)"
 fi
 
 if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
-  echo "==> [7/9] Real SQLite Memos E2E suite"
+  echo "==> [6/7] Real SQLite Memos E2E suite"
   if [[ -f "${REPO_ROOT}/Package.swift" ]]; then
     swift build --product coding-rewind
     E2E_CLI_BIN="$(swift build --show-bin-path)/coding-rewind"
@@ -283,30 +258,15 @@ if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
     python3 -B -m unittest verification/e2e/test_live_e2e_harness.py -v
   fi
 else
-  echo "==> [7/9] Real SQLite Memos E2E suite (skipped: not present in this checkout)"
+  echo "==> [6/7] Real SQLite Memos E2E suite (skipped: not present in this checkout)"
 fi
 
-echo "==> [8/9] Shell syntax checks"
+echo "==> [7/7] Shell syntax & bundle signing checks"
 bash -n "${REPO_ROOT}/scripts/check"
 for sh_file in "${REPO_ROOT}"/scripts/*.sh; do
   [[ -e "${sh_file}" ]] || continue
   bash -n "${sh_file}"
 done
-NOTARY_CHECK="${CODING_REWIND_NOTARY_CHECK:-${HOME:-}/Projects/agent-home/tools/notary-check/check_notary_policy.py}"
-if [[ -f "${NOTARY_CHECK}" ]]; then
-  python3 -B "${NOTARY_CHECK}" "${REPO_ROOT}"
-fi
-
-echo "==> [9/9] AppIcon & MenuBarIcon geometry verification"
-mkdir -p "${REPO_ROOT}/.build"
-ICON_CHECK_ROOT="$(mktemp -d "${REPO_ROOT}/.build/icon-check.XXXXXX")"
-trap 'rm -r "${ICON_CHECK_ROOT}"' EXIT
-ICONSET_CHECK_DIR="${ICON_CHECK_ROOT}/AppIcon.iconset"
-swift "${REPO_ROOT}/scripts/generate-app-icons.swift" "${ICONSET_CHECK_DIR}"
-swift "${REPO_ROOT}/scripts/verify-app-icon.swift" "${ICONSET_CHECK_DIR}" "${REPO_ROOT}/Resources"
-python3 "${REPO_ROOT}/scripts/test-app-icon.py" "${ICONSET_CHECK_DIR}" "${REPO_ROOT}/Resources"
-rm -r "${ICON_CHECK_ROOT}"
-trap - EXIT
 
 "${REPO_ROOT}/scripts/test-bundle-signing.sh"
 

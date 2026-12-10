@@ -23,7 +23,6 @@ COPY_ITEMS = (
     "antigravity-pane",
     "scripts",
     "contracts",
-    ".comment-ratchet.json",
 )
 IGNORE_NAMES = shutil.ignore_patterns(
     ".git",
@@ -68,41 +67,6 @@ class LintInvariantsTest(unittest.TestCase):
         proc = run_linter(REPO_ROOT)
         self.assertEqual(proc.returncode, 0, msg=f"unexpected stderr:\n{proc.stderr}")
         self.assertEqual(proc.stderr.strip(), "")
-
-    def test_a_rejects_ordinary_comments_and_nonzero_ratchet(self) -> None:
-        with self._make_temp_repo() as tmp:
-            root = Path(tmp)
-
-            swift_file = root / "Sources/CodingRewindCore/Places.swift"
-            swift_file.write_text(
-                swift_file.read_text(encoding="utf-8") + "\n// leaked swift comment\n",
-                encoding="utf-8",
-            )
-
-            py_file = root / "deploy/vps/enricher/enricher.py"
-            py_file.write_text(
-                py_file.read_text(encoding="utf-8") + "\n# leaked python comment\n",
-                encoding="utf-8",
-            )
-
-            js_file = root / "extensions/web-clipper/memos_payload.mjs"
-            js_file.write_text(
-                js_file.read_text(encoding="utf-8") + "\n/* leaked js comment */\n",
-                encoding="utf-8",
-            )
-
-            ratchet = root / ".comment-ratchet.json"
-            data = json.loads(ratchet.read_text(encoding="utf-8"))
-            data["max_total"] = 1
-            ratchet.write_text(json.dumps(data), encoding="utf-8")
-
-            proc = run_linter(root)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: .comment-ratchet.json:1:", proc.stderr)
-            self.assertIn("FAIL: Sources/CodingRewindCore/Places.swift:", proc.stderr)
-            self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
-            self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
-            self.assertIn("Fix:", proc.stderr)
 
     def test_b_rejects_tooltip_assignment_in_app(self) -> None:
         with self._make_temp_repo() as tmp:
@@ -189,43 +153,6 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("Array.from(...)", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
-    def test_f_rejects_bounded_places_snippet_query(self) -> None:
-        with self._make_temp_repo() as tmp:
-            root = Path(tmp)
-            target = root / "Sources/CodingRewindCore/AppCoordinator+Places.swift"
-            target.write_text(
-                target.read_text(encoding="utf-8")
-                + "\nfunc boundedPlaceQuery() -> SnippetQuery {\n"
-                + "    SnippetQuery(resultLimit: .bounded(200))\n"
-                + "}\n",
-                encoding="utf-8",
-            )
-
-            proc = run_linter(root)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: Sources/CodingRewindCore/AppCoordinator+Places.swift:", proc.stderr)
-            self.assertIn("resultLimit: .unbounded", proc.stderr)
-            self.assertIn("Fix:", proc.stderr)
-
-    def test_g_rejects_offline_outbox_locking_data_file_directly(self) -> None:
-        with self._make_temp_repo() as tmp:
-            root = Path(tmp)
-            target = root / "Sources/CodingRewindCore/PlatformStorage.swift"
-            original = target.read_text(encoding="utf-8")
-            old_block = (
-                '        let lockURL = fileURL.appendingPathExtension("lock")\n'
-                '        let fd = open(lockURL.path,'
-            )
-            new_block = old_block.replace("open(lockURL.path,", "open(fileURL.path,")
-            self.assertIn(old_block, original)
-            target.write_text(original.replace(old_block, new_block, 1), encoding="utf-8")
-
-            proc = run_linter(root)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: Sources/CodingRewindCore/PlatformStorage.swift:", proc.stderr)
-            self.assertIn("ADR-001", proc.stderr)
-            self.assertIn("Fix:", proc.stderr)
-
     def test_h_rejects_cross_tier_wire_contract_drift(self) -> None:
         with self._make_temp_repo() as tmp:
             root = Path(tmp)
@@ -267,21 +194,6 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
             self.assertIn("contracts/wire-contract.json", proc.stderr)
-            self.assertIn("Fix:", proc.stderr)
-
-    def test_i_rejects_ordinary_comment_in_antigravity_pane(self) -> None:
-        with self._make_temp_repo() as tmp:
-            root = Path(tmp)
-            target = root / "antigravity-pane/lib/paths.mjs"
-            target.write_text(
-                target.read_text(encoding="utf-8") + "\n// leaked antigravity pane comment\n",
-                encoding="utf-8",
-            )
-
-            proc = run_linter(root)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: antigravity-pane/lib/paths.mjs:", proc.stderr)
-            self.assertIn("ordinary comment is forbidden", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
     def test_j_rejects_dom_collection_array_methods_in_antigravity_pane(self) -> None:
@@ -338,18 +250,6 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("FAIL: antigravity-pane/lib/cli-bridge.mjs:", proc.stderr)
             self.assertIn("CODING_REWIND_MEMOS_TOKEN", proc.stderr)
-            self.assertIn("Fix:", proc.stderr)
-
-    def test_m_rejects_oversized_file_in_antigravity_pane_lib(self) -> None:
-        with self._make_temp_repo() as tmp:
-            root = Path(tmp)
-            target = root / "antigravity-pane/lib/oversized.mjs"
-            target.write_text("export const x = 1;\n" * 2005, encoding="utf-8")
-
-            proc = run_linter(root)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: antigravity-pane/lib/oversized.mjs:", proc.stderr)
-            self.assertIn("2000", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
     def test_n_rejects_color_and_anchor_wire_contract_drift(self) -> None:

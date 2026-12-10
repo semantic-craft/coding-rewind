@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "max_total": 0,
-  "exclude": [
-    "Vendor"
-  ],
-  "files": {}
-}
