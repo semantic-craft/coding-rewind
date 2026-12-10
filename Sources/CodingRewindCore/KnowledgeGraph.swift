@@ -478,23 +478,6 @@ public enum KnowledgeTensionDetector {
                 }
             }
 
-            if node.role == .claim || node.role == .decision {
-                let hasSupport = incoming.contains { $0.kind == .supports && !$0.isDangling }
-                let hasDerivation = outgoing.contains { $0.kind == .derivesFrom && !$0.isDangling }
-                if !hasSupport && !hasDerivation {
-                    tensions.append(
-                        KnowledgeTension(
-                            id: "unsupported_claim:\(node.id)",
-                            kind: .unsupportedClaim,
-                            severity: .medium,
-                            primaryClipID: node.id,
-                            primaryTitle: node.title
-                        )
-                    )
-                    epistemicClipIDs.insert(node.id)
-                }
-            }
-
             let supersedingLinks = incoming.filter { $0.kind == .supersedes && !$0.isDangling }
             if !supersedingLinks.isEmpty {
                 tensions.append(
@@ -510,6 +493,23 @@ public enum KnowledgeTensionDetector {
                     )
                 )
                 epistemicClipIDs.insert(node.id)
+            }
+
+            if (node.role == .claim || node.role == .decision) && supersedingLinks.isEmpty {
+                let hasSupport = incoming.contains { $0.kind == .supports && !$0.isDangling }
+                let hasDerivation = outgoing.contains { $0.kind == .derivesFrom && !$0.isDangling }
+                if !hasSupport && !hasDerivation {
+                    tensions.append(
+                        KnowledgeTension(
+                            id: "unsupported_claim:\(node.id)",
+                            kind: .unsupportedClaim,
+                            severity: .medium,
+                            primaryClipID: node.id,
+                            primaryTitle: node.title
+                        )
+                    )
+                    epistemicClipIDs.insert(node.id)
+                }
             }
         }
 

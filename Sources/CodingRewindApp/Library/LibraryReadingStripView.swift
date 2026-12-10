@@ -54,8 +54,15 @@ struct LibraryReadingStripView: View {
     }
 
     private var controlBar: some View {
-        HStack(spacing: 8) {
-            Text(AppStrings.libraryReadingStripItemCount(projection.visibleItems.count, in: language))
+        let countSummary = (scope == .tensions && !projection.tensions.isEmpty)
+            ? AppStrings.libraryReadingStripTensionSummary(
+                tensions: projection.tensions.count,
+                clips: projection.visibleItems.count,
+                in: language
+            )
+            : AppStrings.libraryReadingStripItemCount(projection.visibleItems.count, in: language)
+        return HStack(spacing: 8) {
+            Text(countSummary)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 4)
@@ -233,6 +240,14 @@ private struct LibraryReadingStripRowView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(isExpanded ? 2 : 1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isFocused {
+                            onToggleExpanded()
+                        } else {
+                            onIntent(.focusClip(item.id))
+                        }
+                    }
 
                 LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
 
@@ -284,11 +299,13 @@ private struct LibraryReadingStripRowView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Button(AppStrings.libraryReadingStripFocusInspector(in: language)) {
-                        onIntent(.focusClip(item.id))
+                    if !isFocused {
+                        Button(AppStrings.libraryReadingStripFocusInspector(in: language)) {
+                            onIntent(.focusClip(item.id))
+                        }
+                        .rewindButtonRole(.secondary)
+                        .controlSize(.mini)
                     }
-                    .rewindButtonRole(.secondary)
-                    .controlSize(.mini)
 
                     if let peer = firstLinkedPeer {
                         Button(AppStrings.libraryCompareButton(in: language)) {
@@ -296,6 +313,13 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
+                    } else if !isFocused {
+                        Button(AppStrings.libraryCompareWithFocusedButton(in: language)) {
+                            onIntent(.addToCompareBench(item.id))
+                        }
+                        .rewindButtonRole(.secondary)
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("library.readingStrip.compareWithFocused.\(item.id)")
                     }
 
                     if item.sourceLocator != nil {
@@ -313,6 +337,14 @@ private struct LibraryReadingStripRowView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isFocused {
+                            onToggleExpanded()
+                        } else {
+                            onIntent(.focusClip(item.id))
+                        }
+                    }
 
                 if !item.resolvedLinks.isEmpty {
                     linkBadgeStrip

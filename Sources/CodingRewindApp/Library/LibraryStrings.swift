@@ -334,6 +334,16 @@ extension AppStrings {
         language == .zhHans ? "共 \(count) 条片段" : "\(count) clip\(count == 1 ? "" : "s")"
     }
 
+    static func libraryReadingStripTensionSummary(tensions: Int, clips: Int, in language: AppLanguage) -> String {
+        language == .zhHans
+            ? "\(tensions) 项张力 · 涉及 \(clips) 条片段"
+            : "\(tensions) tension\(tensions == 1 ? "" : "s") · \(clips) clip\(clips == 1 ? "" : "s")"
+    }
+
+    static func libraryCompareWithFocusedButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "与当前卡对照" : "Compare with Focused"
+    }
+
     static func libraryReadingStripOtherClipsHeading(in language: AppLanguage) -> String {
         language == .zhHans ? "其他张力片段" : "Other Clips"
     }

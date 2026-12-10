@@ -330,6 +330,35 @@ struct KnowledgeGraphTests {
         #expect(analysis.tensions[4].primaryClipID == "rw-old")
         #expect(analysis.tensions[5].primaryClipID == "rw-expiring")
         #expect(analysis.supersedingLink(for: "rw-old")?.peerID == "rw-new")
+
+        let supersededClaim = KnowledgeNodeSnapshot(
+            id: "rw-old-claim",
+            title: "Superseded claim",
+            status: .ready,
+            role: .claim,
+            links: [],
+            places: [],
+            noteCount: 0,
+            createdAt: now.addingTimeInterval(-9000)
+        )
+        let supersedingDecision = KnowledgeNodeSnapshot(
+            id: "rw-new-dec",
+            title: "Superseding decision",
+            status: .ready,
+            role: .decision,
+            links: [
+                SnippetLink(kind: .supersedes, targetID: "rw-old-claim", rationale: "Replaced"),
+                SnippetLink(kind: .derivesFrom, targetID: "rw-ev", rationale: nil)
+            ],
+            places: [],
+            noteCount: 0,
+            createdAt: now.addingTimeInterval(-500)
+        )
+        let supersededAnalysis = KnowledgeTensionDetector.analyze(
+            nodes: [supersededClaim, supersedingDecision, nodes[2]],
+            now: now
+        )
+        #expect(supersededAnalysis.tensions.map(\.kind) == [.supersededActive])
     }
 
     @Test("LibraryProjector projects tensions scope, bidirectional links, search filters, and draft prompt modes")
