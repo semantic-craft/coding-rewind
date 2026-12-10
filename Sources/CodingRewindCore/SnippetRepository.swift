@@ -40,6 +40,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
     public let tags: [String]
     public let places: [PlaceRef]
     public let color: SnippetColor?
+    public let role: SnippetRole?
+    public let links: [SnippetLink]
     public let sourceTitle: String
     public let sourceURL: String?
     public let verbatimText: String
@@ -61,6 +63,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         case tags
         case places
         case color
+        case role
+        case links
         case sourceTitle
         case sourceURL
         case verbatimText
@@ -87,6 +91,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         dataOrigin: SnippetDataOrigin,
         conversationContext: CaptureContext? = nil,
         tags: [String] = [],
+        links: [SnippetLink] = [],
         notes: [SnippetNote] = [],
         hasOriginal: Bool = false,
         messageAnchor: MessageAnchor? = nil
@@ -101,6 +106,8 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.tags = tags
         self.places = PlaceRef.refs(inTags: tags)
         self.color = SnippetColor.first(inTags: tags)
+        self.role = SnippetRole.first(inTags: tags)
+        self.links = links
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
         self.verbatimText = verbatimText
@@ -125,6 +132,9 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
         self.places = PlaceRef.refs(inTags: tags)
         let decodedColor = try container.decodeIfPresent(SnippetColor.self, forKey: .color)
         self.color = SnippetColor.first(inTags: tags) ?? decodedColor
+        let decodedRole = try container.decodeIfPresent(SnippetRole.self, forKey: .role)
+        self.role = SnippetRole.first(inTags: tags) ?? decodedRole
+        self.links = try container.decodeIfPresent([SnippetLink].self, forKey: .links) ?? []
         self.sourceTitle = try container.decode(String.self, forKey: .sourceTitle)
         self.sourceURL = try container.decodeIfPresent(String.self, forKey: .sourceURL)
         self.verbatimText = try container.decode(String.self, forKey: .verbatimText)
@@ -164,6 +174,7 @@ public struct SnippetRecord: Identifiable, Codable, Equatable, Sendable {
             dataOrigin: dataOrigin,
             conversationContext: conversationContext,
             tags: tags,
+            links: links,
             notes: notes,
             hasOriginal: hasOriginal,
             messageAnchor: messageAnchor ?? conversationContext?.messageAnchor
@@ -179,6 +190,8 @@ public struct SnippetCreateInput: Equatable, Sendable {
     public var keywords: [String]
     public var tags: [String]
     public var color: SnippetColor?
+    public var role: SnippetRole?
+    public var links: [SnippetLink]
     public var sourcePlatform: String
     public var sourceTitle: String?
     public var sourceURL: String?
@@ -193,6 +206,8 @@ public struct SnippetCreateInput: Equatable, Sendable {
         keywords: [String] = [],
         tags: [String] = [],
         color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        links: [SnippetLink] = [],
         sourcePlatform: String = "agent",
         sourceTitle: String? = nil,
         sourceURL: String? = nil,
@@ -206,6 +221,8 @@ public struct SnippetCreateInput: Equatable, Sendable {
         self.keywords = keywords
         self.tags = tags
         self.color = color
+        self.role = role
+        self.links = links
         self.sourcePlatform = sourcePlatform
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
@@ -221,6 +238,8 @@ public struct SnippetMetadataPatch: Equatable, Sendable {
     public var keywords: [String]?
     public var addTags: [String]
     public var removeTags: [String]
+    public var addLinks: [SnippetLink]
+    public var removeLinks: [SnippetLinkRemoval]
     public var archived: Bool?
 
     public init(
@@ -230,6 +249,8 @@ public struct SnippetMetadataPatch: Equatable, Sendable {
         keywords: [String]? = nil,
         addTags: [String] = [],
         removeTags: [String] = [],
+        addLinks: [SnippetLink] = [],
+        removeLinks: [SnippetLinkRemoval] = [],
         archived: Bool? = nil
     ) {
         self.title = title
@@ -238,6 +259,8 @@ public struct SnippetMetadataPatch: Equatable, Sendable {
         self.keywords = keywords
         self.addTags = addTags
         self.removeTags = removeTags
+        self.addLinks = addLinks
+        self.removeLinks = removeLinks
         self.archived = archived
     }
 
@@ -248,6 +271,8 @@ public struct SnippetMetadataPatch: Equatable, Sendable {
             && keywords == nil
             && addTags.isEmpty
             && removeTags.isEmpty
+            && addLinks.isEmpty
+            && removeLinks.isEmpty
             && archived == nil
     }
 }
@@ -259,6 +284,7 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
     public var keywordsText: String
     public var customTagsText: String
     public var color: SnippetColor?
+    public var role: SnippetRole?
 
     public init(
         title: String = "",
@@ -266,7 +292,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
         contextSummary: String = "",
         keywords: [String] = [],
         customTags: [String] = [],
-        color: SnippetColor? = nil
+        color: SnippetColor? = nil,
+        role: SnippetRole? = nil
     ) {
         self.title = title
         self.sessionTopic = sessionTopic
@@ -278,6 +305,7 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag),
                   !Self.isPlaceNamespaceTag(cleaned),
                   !SnippetColor.isColorNamespaceTag(cleaned),
+                  !SnippetRole.isRoleNamespaceTag(cleaned),
                   seenTags.insert(cleaned.lowercased()).inserted else {
                 continue
             }
@@ -285,6 +313,7 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
         }
         self.customTagsText = filteredTags.joined(separator: " ")
         self.color = color
+        self.role = role
     }
 
     public init(card: RewindCard) {
@@ -292,7 +321,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             guard token.hasPrefix("#"),
                   let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
                   !Self.isPlaceNamespaceTag(cleaned),
-                  !SnippetColor.isColorNamespaceTag(cleaned) else {
+                  !SnippetColor.isColorNamespaceTag(cleaned),
+                  !SnippetRole.isRoleNamespaceTag(cleaned) else {
                 return nil
             }
             return cleaned
@@ -303,7 +333,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             contextSummary: card.contextSummary ?? "",
             keywords: card.keywords,
             customTags: customTags,
-            color: card.color
+            color: card.color,
+            role: card.role
         )
     }
 
@@ -314,7 +345,8 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             contextSummary: item.contextSummary ?? "",
             keywords: item.keywords,
             customTags: item.customTags,
-            color: item.color
+            color: item.color,
+            role: item.role
         )
     }
 
@@ -338,6 +370,9 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             }
             if SnippetColor.isColorNamespaceTag(cleaned) {
                 throw RewindError.invalidMetadataUpdate("Color tag '#\(cleaned)' must be managed via the color selector, not custom tags.")
+            }
+            if SnippetRole.isRoleNamespaceTag(cleaned) {
+                throw RewindError.invalidMetadataUpdate("Role tag '#\(cleaned)' must be managed via the role selector, not custom tags.")
             }
             if seen.insert(cleaned.lowercased()).inserted {
                 result.append(cleaned)
@@ -366,6 +401,11 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             let colorDelta = SnippetColor.replacementTags(setting: color)
             addTags.append(contentsOf: colorDelta.addTags)
             removeTags.append(contentsOf: colorDelta.removeTags)
+        }
+        if role != original.role {
+            let roleDelta = SnippetRole.replacementTags(setting: role)
+            addTags.append(contentsOf: roleDelta.addTags)
+            removeTags.append(contentsOf: roleDelta.removeTags)
         }
 
         let patch = SnippetMetadataPatch(
@@ -439,6 +479,8 @@ public struct SnippetQuery: Equatable, Sendable {
     public var place: PlaceRef?
     public var unplaced: Bool
     public var color: SnippetColor?
+    public var role: SnippetRole?
+    public var hasLinks: Bool?
     public let conversationID: String?
     public var resultLimit: SnippetResultLimit
 
@@ -450,6 +492,8 @@ public struct SnippetQuery: Equatable, Sendable {
         place: PlaceRef? = nil,
         unplaced: Bool = false,
         color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        hasLinks: Bool? = nil,
         conversationID: String? = nil,
         resultLimit: SnippetResultLimit = .clamped(50)
     ) {
@@ -460,6 +504,8 @@ public struct SnippetQuery: Equatable, Sendable {
         self.place = place
         self.unplaced = unplaced
         self.color = color
+        self.role = role
+        self.hasLinks = hasLinks
         self.conversationID = conversationID
         switch resultLimit {
         case .bounded(let count):
@@ -477,6 +523,8 @@ public struct SnippetQuery: Equatable, Sendable {
         place: PlaceRef? = nil,
         unplaced: Bool = false,
         color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        hasLinks: Bool? = nil,
         conversationID: String? = nil,
         limit: Int
     ) {
@@ -488,6 +536,8 @@ public struct SnippetQuery: Equatable, Sendable {
             place: place,
             unplaced: unplaced,
             color: color,
+            role: role,
+            hasLinks: hasLinks,
             conversationID: conversationID,
             resultLimit: .clamped(limit)
         )
@@ -544,6 +594,13 @@ public protocol SnippetQuerying: Sendable {
     func deleteSnippet(id: String) async throws -> SnippetDeletionResult
     func listPlaces(includeArchived: Bool) async throws -> PlaceListResult
     func upsertPlace(_ place: PlaceRecord) async throws -> PlaceRecord
+    func applyKnowledgeGraph(_ input: KnowledgeGraphApplyInput, now: Date) async throws -> KnowledgeGraphApplyResult
+    func listKnowledgeTensions(
+        place: PlaceRef?,
+        windowHours: Double?,
+        kinds: Set<KnowledgeTensionKind>?,
+        now: Date
+    ) async throws -> KnowledgeTensionsResult
 }
 
 public struct SnippetRepository: SnippetQuerying, Sendable {
@@ -770,6 +827,24 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     public func createSnippet(_ input: SnippetCreateInput, now: Date = Date()) async throws -> SnippetRecord {
         let clientClipId = MemosWireFormat.makeClientClipID(now: now)
+        var validatedLinks: [SnippetLink] = []
+        if !input.links.isEmpty {
+            let snapshot = try await loadLibrarySnapshot(now: now)
+            let knownIDs = Set(snapshot.snippets.map(\.id))
+            for link in input.links {
+                let targetID = try MemosWireFormat.normalizeSnippetID(link.targetID)
+                guard MemosWireFormat.isValidMemoID(targetID) else {
+                    throw RewindError.invalidClipID(link.targetID)
+                }
+                guard targetID != clientClipId else {
+                    throw RewindError.invalidMetadataUpdate("Snippet cannot link to itself ('\(targetID)').")
+                }
+                guard knownIDs.contains(targetID) else {
+                    throw RewindError.snippetNotFound(targetID)
+                }
+                validatedLinks.append(SnippetLink(kind: link.kind, targetID: targetID, rationale: link.rationale))
+            }
+        }
         let effectiveContext = input.conversationContext.flatMap { $0.isEmpty ? nil : $0 }
         let contextComment = effectiveContext?.formattedCommentMarkdown()
         let explicitAnchor = input.messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
@@ -789,9 +864,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             keywords: input.keywords,
             tags: input.tags,
             color: input.color,
+            role: input.role,
+            links: validatedLinks,
             messageAnchor: effectiveAnchor,
             hasContext: contextComment != nil
         )
+        invalidateSnapshotCache()
 
         guard let baseURL = memosBaseURL else {
             return try enqueueLocalCreatedClip(
@@ -878,15 +956,44 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         guard !patch.isEmpty else {
             throw RewindError.invalidMetadataUpdate("At least one metadata field or tag change is required.")
         }
-        for rawTag in patch.addTags where MemosWireFormat.sanitizeCustomTag(rawTag) == nil {
-            throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
+        for rawTag in patch.addTags {
+            guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag) else {
+                throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
+            }
+            if SnippetColor.isColorNamespaceTag(cleaned), SnippetColor(tag: cleaned) == nil {
+                throw RewindError.invalidMetadataUpdate("Invalid color tag '\(rawTag)'.")
+            }
+            if SnippetRole.isRoleNamespaceTag(cleaned), SnippetRole(tag: cleaned) == nil {
+                throw RewindError.invalidMetadataUpdate("Invalid role tag '\(rawTag)'.")
+            }
         }
         for rawTag in patch.removeTags where MemosWireFormat.sanitizeCustomTag(rawTag) == nil {
             throw RewindError.invalidMetadataUpdate("Invalid custom tag '\(rawTag)'.")
         }
+        var normalizedAddLinks: [SnippetLink] = []
+        for link in patch.addLinks {
+            let targetID = try MemosWireFormat.normalizeSnippetID(link.targetID)
+            guard MemosWireFormat.isValidMemoID(targetID) else {
+                throw RewindError.invalidClipID(link.targetID)
+            }
+            guard targetID != normalizedID else {
+                throw RewindError.invalidMetadataUpdate("Snippet '\(normalizedID)' cannot link to itself.")
+            }
+            normalizedAddLinks.append(SnippetLink(kind: link.kind, targetID: targetID, rationale: link.rationale))
+        }
+        var normalizedRemoveLinks: [SnippetLinkRemoval] = []
+        for removal in patch.removeLinks {
+            let targetID = try MemosWireFormat.normalizeSnippetID(removal.targetID)
+            normalizedRemoveLinks.append(SnippetLinkRemoval(kind: removal.kind, targetID: targetID))
+        }
+        var effectivePatch = patch
+        effectivePatch.addLinks = normalizedAddLinks
+        effectivePatch.removeLinks = normalizedRemoveLinks
+
+        invalidateSnapshotCache()
 
         guard let baseURL = memosBaseURL else {
-            return try updateLocalSnippetMetadata(id: normalizedID, patch: patch, now: now)
+            return try updateLocalSnippetMetadata(id: normalizedID, patch: effectivePatch, now: now)
         }
 
         let token: String
@@ -902,16 +1009,22 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let (targetID, content, record, _) = try await loadSnippetForMutation(
             id: normalizedID, baseURL: baseURL, token: token, now: now
         )
+        if effectivePatch.addLinks.contains(where: { $0.targetID == targetID }) {
+            throw RewindError.invalidMetadataUpdate("Snippet '\(targetID)' cannot link to itself.")
+        }
 
         let updatedContent = MemosWireFormat.updatingSnippetMetadata(
             rawContent: content,
-            title: patch.title,
-            sessionTopic: patch.sessionTopic,
-            contextSummary: patch.contextSummary,
-            keywords: patch.keywords,
-            addTags: patch.addTags,
-            removeTags: patch.removeTags,
-            archived: patch.archived
+            title: effectivePatch.title,
+            sessionTopic: effectivePatch.sessionTopic,
+            contextSummary: effectivePatch.contextSummary,
+            keywords: effectivePatch.keywords,
+            addTags: effectivePatch.addTags,
+            removeTags: effectivePatch.removeTags,
+            addLinks: effectivePatch.addLinks,
+            removeLinks: effectivePatch.removeLinks,
+            selfID: targetID,
+            archived: effectivePatch.archived
         )
         async let remoteComments = try? loadSnippetComments(
             id: targetID, baseURL: baseURL, token: token, includeContext: false, now: now
@@ -1203,7 +1316,131 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.invalidServerResponse
         }
         try? placesCache.upsert(saved)
+        invalidateSnapshotCache()
         return saved
+    }
+
+    public func applyKnowledgeGraph(
+        _ input: KnowledgeGraphApplyInput,
+        now: Date = Date()
+    ) async throws -> KnowledgeGraphApplyResult {
+        guard !input.isEmpty else {
+            throw RewindError.invalidMetadataUpdate("At least one role assignment or link change is required.")
+        }
+        invalidateSnapshotCache()
+        let snapshot = try await loadLibrarySnapshot(now: now)
+        let knownIDs = Set(snapshot.snippets.map(\.id))
+
+        var roleByClipID: [String: SnippetRole?] = [:]
+        var addLinksBySource: [String: [SnippetLink]] = [:]
+        var removeLinksBySource: [String: [SnippetLinkRemoval]] = [:]
+
+        for assignment in input.setRoles {
+            let clipID = try MemosWireFormat.normalizeSnippetID(assignment.clipID)
+            guard knownIDs.contains(clipID) else {
+                throw RewindError.snippetNotFound(clipID)
+            }
+            roleByClipID[clipID] = assignment.role
+        }
+
+        for addition in input.addLinks {
+            let sourceID = try MemosWireFormat.normalizeSnippetID(addition.sourceID)
+            let targetID = try MemosWireFormat.normalizeSnippetID(addition.targetID)
+            guard MemosWireFormat.isValidMemoID(targetID) else {
+                throw RewindError.invalidClipID(addition.targetID)
+            }
+            guard sourceID != targetID else {
+                throw RewindError.invalidMetadataUpdate("Snippet '\(sourceID)' cannot link to itself.")
+            }
+            guard knownIDs.contains(sourceID) else {
+                throw RewindError.snippetNotFound(sourceID)
+            }
+            guard knownIDs.contains(targetID) else {
+                throw RewindError.snippetNotFound(targetID)
+            }
+            addLinksBySource[sourceID, default: []].append(
+                SnippetLink(kind: addition.kind, targetID: targetID, rationale: addition.rationale)
+            )
+        }
+
+        for removal in input.removeLinks {
+            let sourceID = try MemosWireFormat.normalizeSnippetID(removal.sourceID)
+            let targetID = try MemosWireFormat.normalizeSnippetID(removal.targetID)
+            guard knownIDs.contains(sourceID) else {
+                throw RewindError.snippetNotFound(sourceID)
+            }
+            removeLinksBySource[sourceID, default: []].append(
+                SnippetLinkRemoval(kind: removal.kind, targetID: targetID)
+            )
+        }
+
+        let affectedIDs = Set(roleByClipID.keys)
+            .union(addLinksBySource.keys)
+            .union(removeLinksBySource.keys)
+            .sorted()
+
+        var updatedIDs: [String] = []
+        for clipID in affectedIDs {
+            var addTags: [String] = []
+            var removeTags: [String] = []
+            if let roleBox = roleByClipID[clipID] {
+                let delta = SnippetRole.replacementTags(setting: roleBox)
+                addTags.append(contentsOf: delta.addTags)
+                removeTags.append(contentsOf: delta.removeTags)
+            }
+            let patch = SnippetMetadataPatch(
+                addTags: addTags,
+                removeTags: removeTags,
+                addLinks: addLinksBySource[clipID] ?? [],
+                removeLinks: removeLinksBySource[clipID] ?? []
+            )
+            guard !patch.isEmpty else { continue }
+            let updated = try await updateSnippetMetadata(id: clipID, patch: patch, now: now)
+            updatedIDs.append(updated.id)
+        }
+        invalidateSnapshotCache()
+        return KnowledgeGraphApplyResult(
+            updatedClipIDs: updatedIDs,
+            appliedRoles: input.setRoles.count,
+            addedLinks: input.addLinks.count,
+            removedLinks: input.removeLinks.count
+        )
+    }
+
+    public func listKnowledgeTensions(
+        place: PlaceRef? = nil,
+        windowHours: Double? = nil,
+        kinds: Set<KnowledgeTensionKind>? = nil,
+        now: Date = Date()
+    ) async throws -> KnowledgeTensionsResult {
+        let snapshot = try await loadLibrarySnapshot(now: now)
+        let nodes = snapshot.snippets.map(KnowledgeNodeSnapshot.init(record:))
+        let analysis = KnowledgeTensionDetector.analyze(nodes: nodes, now: now)
+        let recordsByID = Dictionary(uniqueKeysWithValues: snapshot.snippets.map { ($0.id, $0) })
+        let cutoff = windowHours.map { now.addingTimeInterval(-max(0, $0) * 3600) }
+
+        let filtered = analysis.tensions.filter { tension in
+            if let kinds, !kinds.isEmpty, !kinds.contains(tension.kind) {
+                return false
+            }
+            let involved = tension.involvedClipIDs.compactMap { recordsByID[$0] }
+            if let place, !involved.contains(where: { $0.places.contains(place) }) {
+                return false
+            }
+            if let cutoff, !involved.contains(where: { $0.createdAt >= cutoff }) {
+                return false
+            }
+            return true
+        }
+        return KnowledgeTensionsResult(
+            tensions: filtered,
+            resolution: snapshot.resolution,
+            pendingOutboxCount: snapshot.pendingOutboxCount
+        )
+    }
+
+    private func invalidateSnapshotCache() {
+        snapshotCache?.withLock { $0 = nil }
     }
 
     private func finalizePendingDeletion(
@@ -1274,6 +1511,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 keywords: patch.keywords,
                 addTags: patch.addTags,
                 removeTags: patch.removeTags,
+                addLinks: patch.addLinks,
+                removeLinks: patch.removeLinks,
+                selfID: normalizedID,
                 archived: patch.archived
             )
             let updatedEntry = OutboxEntry(
@@ -1326,6 +1566,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 keywords: patch.keywords,
                 addTags: patch.addTags,
                 removeTags: patch.removeTags,
+                addLinks: patch.addLinks,
+                removeLinks: patch.removeLinks,
+                selfID: card.id,
                 archived: patch.archived
             )
             let updatedEntry = OutboxEntry(
@@ -1489,6 +1732,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             if let place = query.place, !record.places.contains(place) { return nil }
             if query.unplaced, !record.isUnplaced { return nil }
             if let color = query.color, record.color != color { return nil }
+            if let role = query.role, record.role != role { return nil }
+            if let hasLinks = query.hasLinks, (!record.links.isEmpty) != hasLinks { return nil }
             if !conversationID.isEmpty {
                 let parsedID = SourceLocator.parse(sourceURL: record.sourceURL)?.sessionID?.lowercased()
                 let rawSource = record.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

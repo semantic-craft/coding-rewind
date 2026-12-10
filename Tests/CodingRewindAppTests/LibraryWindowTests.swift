@@ -91,6 +91,12 @@ private final class LibraryWindowMockServer: @unchecked Sendable {
         return memos[id]?.content
     }
 
+    func allMemoIDs() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(memos.keys)
+    }
+
     func handle(_ req: URLRequest, _ body: Data) -> (Int, Data) {
         lock.lock()
         defer { lock.unlock() }
@@ -102,6 +108,14 @@ private final class LibraryWindowMockServer: @unchecked Sendable {
 
         if method == "GET" && path == "/api/memos" {
             return (200, (try? enc.encode(["memos": Array(memos.values)])) ?? Data())
+        }
+        if method == "POST" && path == "/api/memos" {
+            let memoID = comps?.queryItems?.first(where: { $0.name == "memoId" })?.value ?? "rw-created-\(memos.count + 1)"
+            let obj = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let content = obj["content"] as? String ?? ""
+            let dto = MemoWireDTO(name: "memos/\(memoID)", content: content, createTime: isoNow)
+            memos[memoID] = dto
+            return (200, (try? enc.encode(dto)) ?? Data())
         }
         if path.hasPrefix("/api/memos/") && path.hasSuffix("/comments") {
             let mid = path.replacingOccurrences(of: "/api/memos/", with: "").replacingOccurrences(of: "/comments", with: "")
@@ -382,7 +396,8 @@ private func setLibraryAXTextValue(_ value: String, identifier: String, in windo
     guard let element = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) else {
         return false
     }
-    if let field = element as? NSTextField {
+    let resolvedField = (element as? NSTextField) ?? ((element as? NSCell)?.controlView as? NSTextField)
+    if let field = resolvedField {
         _ = window.makeFirstResponder(field)
         drainLibraryRunLoop(0.02)
         if let editor = field.currentEditor() as? NSTextView {
@@ -1257,6 +1272,244 @@ extension AppShortcutsTests {
             #expect(headerTags(from: seeded.server.memoContent(id: "clip-batch-1")).filter { $0.lowercased() == "#project/alpha" }.count == 1)
             #expect(headerTags(from: seeded.server.memoContent(id: "clip-batch-2")).filter { $0.lowercased() == "#project/alpha" }.count == 1)
             #expect(seeded.server.memoContent(id: "clip-batch-1")?.hasSuffix("First checked clip already in alpha.") == true)
+        }
+
+        @Test("Tensions scope, inspector knowledge links, superseded banner, link removal, role edit, and active-reading draft mode work end to end")
+        func tensionsScopeInspectorLinksRoleEditAndActiveReadingDraft() async throws {
+            let now = Date()
+            let nowISO = MemosWireFormat.formatISO8601UTC(now)
+            let t1 = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-600))
+            let t2 = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-1200))
+            let t3 = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-1800))
+
+            let memos: [String: MemoWireDTO] = [
+                "clip-kg-claim": MemoWireDTO(
+                    name: "memos/clip-kg-claim",
+                    content: "#rewind/ready #source/antigravity #role/claim\n\n> **Title:** Blockquote Links Claim\n> **Link:** contradicts `clip-kg-old` · Conflicts with legacy local DB\n> **Link:** supersedes `clip-kg-old` · Replaces legacy design\n> **Source:** [Antigravity](conversation://kg-1) · \(t1)\n\nVerbatim claim body.",
+                    createTime: t1
+                ),
+                "clip-kg-old": MemoWireDTO(
+                    name: "memos/clip-kg-old",
+                    content: "#rewind/ready #source/dsh #role/claim\n\n> **Title:** Legacy Local SQLite Claim\n> **Source:** [DSH](dsh-session://kg-2) · \(t2)\n\nVerbatim legacy body.",
+                    createTime: t2
+                ),
+                "clip-kg-q": MemoWireDTO(
+                    name: "memos/clip-kg-q",
+                    content: "#rewind/ready #source/gemini #role/question\n\n> **Title:** Open Persistence Question\n> **Source:** [Gemini](https://gemini.google.com/app/kg-3) · \(t3)\n\nVerbatim question body.",
+                    createTime: t3
+                )
+            ]
+
+            let server = LibraryWindowMockServer(memos: memos, isoNow: nowISO)
+            let harness = try makeHarness(server: server, language: .zhHans)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            #expect(hasLibraryAXIdentifier("library.scope.tensions", in: window))
+            #expect(pressLibraryAXElement(identifier: "library.scope.tensions", in: window))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryScope == .tensions
+                    && hasLibraryAXIdentifier("library.tensionsBanner", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-kg-old"))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.supersededBanner", in: window)
+                    && hasLibraryAXIdentifier("library.inspector.rolePill", in: window)
+                    && hasLibraryAXIdentifier("library.inspector.knowledgeLinks", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-kg-claim"))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.inspectedItem?.id == "clip-kg-claim"
+                    && hasLibraryAXIdentifier("library.inspector.link.remove.outgoing:contradicts:clip-kg-old", in: window)
+            })
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.link.remove.outgoing:contradicts:clip-kg-old", in: window))
+            #expect(try await waitForLibraryCondition(timeoutIterations: 50) {
+                let item = harness.coordinator.libraryProjection.inspectedItem
+                return item?.id == "clip-kg-claim"
+                    && item?.links.contains(where: { $0.kind == .contradicts }) == false
+            })
+            let updatedClaimRaw = server.memoContent(id: "clip-kg-claim")
+            #expect(updatedClaimRaw?.contains("> **Link:** contradicts") == false)
+            #expect(updatedClaimRaw?.contains("> **Link:** supersedes `clip-kg-old`") == true)
+            #expect(updatedClaimRaw?.hasSuffix("Verbatim claim body.") == true)
+
+            #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.metadata.role.decision", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.role.decision", in: window))
+            #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
+            #expect(try await waitForLibraryCondition(timeoutIterations: 50) {
+                !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
+                    && harness.coordinator.libraryProjection.inspectedItem?.role == .decision
+            })
+            #expect(headerTags(from: server.memoContent(id: "clip-kg-claim")).contains("#role/decision"))
+
+            await harness.coordinator.handleLibraryIntent(.stageAndOpenHandoff(clipIDs: ["clip-kg-claim", "clip-kg-q"]))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("hud.draft.mode.activeReading", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "hud.draft.mode.activeReading", in: window))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.conversationDraft?.mode == .activeReading
+                    && harness.coordinator.conversationDraft?.text.contains("apply_knowledge_graph") == true
+            })
+        }
+
+        @Test("Option+3 Reading Strip, tension pairing, Option+D Compare Bench link adjustment, synthesis creation, and Esc close work end to end")
+        func readingStripAndCompareBenchSynthesisAndLinkAdjustment() async throws {
+            let now = Date()
+            let nowISO = MemosWireFormat.formatISO8601UTC(now)
+            let t1 = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-600))
+            let t2 = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-1200))
+            let placeISO = MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-86400))
+
+            let projectRef = try #require(PlaceRef(tag: "project/active-reading"))
+            let placeRecord = PlaceRecord(ref: projectRef, title: "Active Reading", aliases: ["reading"])
+
+            let memos: [String: MemoWireDTO] = [
+                projectRef.memoID: MemoWireDTO(
+                    name: "memos/\(projectRef.memoID)",
+                    content: MemosWireFormat.formatPlaceMemo(placeRecord),
+                    createTime: placeISO
+                ),
+                "clip-s2-a": MemoWireDTO(
+                    name: "memos/clip-s2-a",
+                    content: "#rewind/ready #source/antigravity #project/active-reading #role/claim\n\n> **Title:** Claim Alpha\n> **Link:** contradicts `clip-s2-b` · Direct storage conflict\n> **Source:** [Antigravity](conversation://s2-1) · \(t1)\n\nVerbatim alpha body with detailed rationale.",
+                    createTime: t1
+                ),
+                "clip-s2-b": MemoWireDTO(
+                    name: "memos/clip-s2-b",
+                    content: "#rewind/ready #source/dsh #project/active-reading #role/claim\n\n> **Title:** Claim Beta\n> **Source:** [DSH](dsh-session://s2-2) · \(t2)\n\nVerbatim beta body with alternate proposal.",
+                    createTime: t2
+                )
+            ]
+
+            let server = LibraryWindowMockServer(memos: memos, isoNow: nowISO)
+            let harness = try makeHarness(server: server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+
+            let opt3 = try makeLibraryKeyEvent(
+                windowNumber: window.windowNumber,
+                keyCode: 20,
+                characters: "3",
+                charactersIgnoringModifiers: "3",
+                modifiers: [.option]
+            )
+            #expect(autoreleasepool { window.performKeyEquivalent(with: opt3) })
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryLayoutMode == .readingStrip
+                    && hasLibraryAXIdentifier("library.readingStrip", in: window)
+                    && hasLibraryAXIdentifier("library.readingStrip.toggle.clip-s2-a", in: window)
+            })
+
+            #expect(!hasLibraryAXIdentifier("library.readingStrip.expanded.clip-s2-a", in: window))
+            #expect(pressLibraryAXElement(identifier: "library.readingStrip.toggle.clip-s2-a", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.readingStrip.expanded.clip-s2-a", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.selectScope(.tensions))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryScope == .tensions
+                    && hasLibraryAXIdentifier("library.readingStrip.tension.contradiction:clip-s2-a|clip-s2-b", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-s2-a"))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.inspector.link.compare.outgoing:contradicts:clip-s2-b", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.inspector.link.compare.outgoing:contradicts:clip-s2-b", in: window))
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.compareBench.isActive
+                    && harness.coordinator.libraryCompareBenchClipIDs == ["clip-s2-a", "clip-s2-b"]
+                    && hasLibraryAXIdentifier("library.compareBench", in: window)
+                    && hasLibraryAXIdentifier("library.compareBench.column.clip-s2-a", in: window)
+                    && hasLibraryAXIdentifier("library.compareBench.column.clip-s2-b", in: window)
+            })
+
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.tab.links", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.compareBench.link.add", in: window)
+            })
+            #expect(setLibraryAXTextValue("Aligned after comparison", identifier: "library.compareBench.link.rationale", in: window))
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.link.add", in: window))
+            #expect(try await waitForLibraryCondition(timeoutIterations: 60) {
+                server.memoContent(id: "clip-s2-a")?.contains("> **Link:** supports `clip-s2-b` · Aligned after comparison") == true
+            })
+            #expect(server.memoContent(id: "clip-s2-a")?.hasSuffix("Verbatim alpha body with detailed rationale.") == true)
+
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.tab.synthesis", in: window))
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier("library.compareBench.synth.create", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.synth.role.decision", in: window))
+            #expect(setLibraryAXTextValue("Unified Reading Decision", identifier: "library.compareBench.synth.title", in: window))
+            #expect(setLibraryAXTextValue("Adopt transient compare bench without local DB.", identifier: "library.compareBench.synth.body", in: window))
+            #expect(try await waitForLibraryCondition {
+                isLibraryAXEnabled(identifier: "library.compareBench.synth.create", in: window) == true
+            })
+
+            let beforeIDs = server.allMemoIDs()
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.synth.create", in: window))
+            #expect(try await waitForLibraryCondition(timeoutIterations: 60) {
+                !server.allMemoIDs().subtracting(beforeIDs).isEmpty
+            })
+
+            let synthID = try #require(server.allMemoIDs().subtracting(beforeIDs).first)
+            let synthRaw = try #require(server.memoContent(id: synthID))
+            #expect(headerTags(from: synthRaw).contains("#role/decision"))
+            #expect(headerTags(from: synthRaw).contains("#project/active-reading"))
+            #expect(synthRaw.contains("> **Title:** Unified Reading Decision"))
+            #expect(synthRaw.contains("> **Link:** derives-from `clip-s2-a`"))
+            #expect(synthRaw.contains("> **Link:** derives-from `clip-s2-b`"))
+            #expect(synthRaw.hasSuffix("Adopt transient compare bench without local DB."))
+
+            let escKey = try makeLibraryKeyEvent(
+                windowNumber: window.windowNumber,
+                keyCode: 53,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                modifiers: []
+            )
+            #expect(autoreleasepool { window.performKeyEquivalent(with: escKey) })
+            #expect(try await waitForLibraryCondition {
+                !harness.coordinator.libraryProjection.compareBench.isActive
+                    && harness.coordinator.libraryCompareBenchClipIDs.isEmpty
+                    && !hasLibraryAXIdentifier("library.compareBench", in: window)
+            })
+
+            await harness.coordinator.handleLibraryIntent(.focusClip("clip-s2-a"))
+            try await settleLibraryLoop()
+            let optD = try makeLibraryKeyEvent(
+                windowNumber: window.windowNumber,
+                keyCode: 2,
+                characters: "d",
+                charactersIgnoringModifiers: "d",
+                modifiers: [.option]
+            )
+            #expect(autoreleasepool { window.performKeyEquivalent(with: optD) })
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.compareBench.isActive
+                    && hasLibraryAXIdentifier("library.compareBench", in: window)
+            })
+            #expect(pressLibraryAXElement(identifier: "library.compareBench.close", in: window))
+            #expect(try await waitForLibraryCondition {
+                !harness.coordinator.libraryProjection.compareBench.isActive
+            })
         }
     }
 }

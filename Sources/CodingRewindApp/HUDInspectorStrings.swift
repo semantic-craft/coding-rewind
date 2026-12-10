@@ -376,4 +376,40 @@ extension AppStrings {
         case .en: return "Clear color"
         }
     }
+
+    static func metadataRoleLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "角色"
+        case .en: return "Role"
+        }
+    }
+
+    static func snippetRoleName(_ role: SnippetRole, in language: AppLanguage) -> String {
+        switch (role, language) {
+        case (.question, .zhHans): return "问题"
+        case (.question, .en): return "Question"
+        case (.claim, .zhHans): return "主张"
+        case (.claim, .en): return "Claim"
+        case (.evidence, .zhHans): return "证据"
+        case (.evidence, .en): return "Evidence"
+        case (.decision, .zhHans): return "决策"
+        case (.decision, .en): return "Decision"
+        }
+    }
+
+    static func metadataClearRoleLabel(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "清除角色"
+        case .en: return "Clear role"
+        }
+    }
+
+    static func draftPromptModeTitle(_ mode: ConversationPromptMode, in language: AppLanguage) -> String {
+        switch (mode, language) {
+        case (.standard, .zhHans): return "常规推演"
+        case (.standard, .en): return "Standard"
+        case (.activeReading, .zhHans): return "主动阅读梳理"
+        case (.activeReading, .en): return "Active Reading"
+        }
+    }
 }

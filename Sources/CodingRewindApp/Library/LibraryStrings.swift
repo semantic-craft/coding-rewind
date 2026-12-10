@@ -31,6 +31,8 @@ extension AppStrings {
         case (.bentoCards, .en): return "Cards"
         case (.sessionTimeline, .zhHans): return "会话时间轴"
         case (.sessionTimeline, .en): return "Sessions"
+        case (.readingStrip, .zhHans): return "折叠串读"
+        case (.readingStrip, .en): return "Reading Strip"
         }
     }
 
@@ -44,6 +46,8 @@ extension AppStrings {
             return language == .zhHans ? "全部片段" : "All Clips"
         case .unplacedInbox:
             return language == .zhHans ? "未落位收件箱" : "Unplaced Inbox"
+        case .tensions:
+            return language == .zhHans ? "待消化张力" : "Tensions"
         case .hot72Hours:
             return language == .zhHans ? "最近 72 小时" : "Last 72 Hours"
         case .archived:
@@ -216,7 +220,195 @@ extension AppStrings {
 
     static func libraryEditMetadataHelp(in language: AppLanguage) -> String {
         language == .zhHans
-            ? "内联编辑标题、会话主题、摘要、关键词与自定义标签"
-            : "Edit title, session topic, summary, keywords, and custom tags"
+            ? "内联编辑标题、会话主题、摘要、关键词、角色与自定义标签"
+            : "Edit title, session topic, summary, keywords, role, and custom tags"
+    }
+
+    static func libraryKnowledgeLinksLabel(_ count: Int, in language: AppLanguage) -> String {
+        language == .zhHans ? "知识脉络 (\(count))" : "Knowledge Links (\(count))"
+    }
+
+    static func libraryLinkDirectionLabel(
+        kind: SnippetLinkKind,
+        direction: SnippetLinkDirection,
+        in language: AppLanguage
+    ) -> String {
+        switch (kind, direction, language) {
+        case (.supports, .outgoing, .zhHans): return "支持"
+        case (.supports, .outgoing, .en): return "Supports"
+        case (.supports, .incoming, .zhHans): return "被支持"
+        case (.supports, .incoming, .en): return "Supported by"
+        case (.contradicts, .outgoing, .zhHans): return "反驳"
+        case (.contradicts, .outgoing, .en): return "Contradicts"
+        case (.contradicts, .incoming, .zhHans): return "被反驳"
+        case (.contradicts, .incoming, .en): return "Contradicted by"
+        case (.answers, .outgoing, .zhHans): return "回答"
+        case (.answers, .outgoing, .en): return "Answers"
+        case (.answers, .incoming, .zhHans): return "已获回答"
+        case (.answers, .incoming, .en): return "Answered by"
+        case (.supersedes, .outgoing, .zhHans): return "取代"
+        case (.supersedes, .outgoing, .en): return "Supersedes"
+        case (.supersedes, .incoming, .zhHans): return "已被取代"
+        case (.supersedes, .incoming, .en): return "Superseded by"
+        case (.derivesFrom, .outgoing, .zhHans): return "提炼自"
+        case (.derivesFrom, .outgoing, .en): return "Derives from"
+        case (.derivesFrom, .incoming, .zhHans): return "派生出"
+        case (.derivesFrom, .incoming, .en): return "Derived into"
+        }
+    }
+
+    static func libraryDanglingLinkTitle(_ id: String, in language: AppLanguage) -> String {
+        language == .zhHans ? "未加载片段 (\(id))" : "Unloaded clip (\(id))"
+    }
+
+    static func libraryRemoveLinkHelp(in language: AppLanguage) -> String {
+        language == .zhHans ? "移除这条关系" : "Remove this link"
+    }
+
+    static func librarySupersededBannerText(_ peerTitle: String, in language: AppLanguage) -> String {
+        language == .zhHans ? "已被「\(peerTitle)」取代" : "Superseded by \"\(peerTitle)\""
+    }
+
+    static func libraryViewSupersedingClipButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "查看新卡" : "View Newer"
+    }
+
+    static func libraryTensionKindTitle(_ kind: KnowledgeTensionKind, in language: AppLanguage) -> String {
+        switch (kind, language) {
+        case (.contradiction, .zhHans): return "观点冲突"
+        case (.contradiction, .en): return "Contradiction"
+        case (.answeredOpenQuestion, .zhHans): return "已答待收口"
+        case (.answeredOpenQuestion, .en): return "Answered Question"
+        case (.openQuestion, .zhHans): return "待解问题"
+        case (.openQuestion, .en): return "Open Question"
+        case (.unsupportedClaim, .zhHans): return "缺证主张"
+        case (.unsupportedClaim, .en): return "Unsupported Claim"
+        case (.supersededActive, .zhHans): return "已被取代"
+        case (.supersededActive, .en): return "Superseded"
+        case (.expiringHot, .zhHans): return "临期未消化"
+        case (.expiringHot, .en): return "Expiring Soon"
+        }
+    }
+
+    static func libraryTensionsBannerHeadline(_ count: Int, in language: AppLanguage) -> String {
+        language == .zhHans
+            ? "检出 \(count) 项待消化张力 · 点击聚焦或带入宿主梳理"
+            : "\(count) active knowledge tension\(count == 1 ? "" : "s") · click to focus or send to host"
+    }
+
+    static func libraryTensionSendToChatButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "带入梳理" : "Review in Chat"
+    }
+
+    static func libraryEmptyTensionsHint(in language: AppLanguage) -> String {
+        language == .zhHans
+            ? "当前没有待消化张力 · 在接聊时切换「主动阅读梳理」即可自动沉淀角色与关系"
+            : "No active knowledge tensions · use Active Reading mode in chat handoff to synthesize roles and links"
+    }
+
+    static func libraryReadingStripExpandAll(in language: AppLanguage) -> String {
+        language == .zhHans ? "全部展开" : "Expand All"
+    }
+
+    static func libraryReadingStripCollapseAll(in language: AppLanguage) -> String {
+        language == .zhHans ? "全部折叠" : "Collapse All"
+    }
+
+    static func libraryReadingStripExpandExcerpt(in language: AppLanguage) -> String {
+        language == .zhHans ? "展开摘录" : "Expand Excerpt"
+    }
+
+    static func libraryReadingStripCollapseExcerpt(in language: AppLanguage) -> String {
+        language == .zhHans ? "折叠摘录" : "Collapse Excerpt"
+    }
+
+    static func libraryReadingStripFocusInspector(in language: AppLanguage) -> String {
+        language == .zhHans ? "聚焦右侧" : "Inspect"
+    }
+
+    static func libraryReadingStripOpenSource(in language: AppLanguage) -> String {
+        language == .zhHans ? "跳回原处" : "Open Source"
+    }
+
+    static func libraryReadingStripItemCount(_ count: Int, in language: AppLanguage) -> String {
+        language == .zhHans ? "共 \(count) 条片段" : "\(count) clip\(count == 1 ? "" : "s")"
+    }
+
+    static func libraryReadingStripOtherClipsHeading(in language: AppLanguage) -> String {
+        language == .zhHans ? "其他张力片段" : "Other Clips"
+    }
+
+    static func libraryCompareBenchTitle(count: Int, in language: AppLanguage) -> String {
+        language == .zhHans ? "并排对照 (\(count)/4)" : "Compare Bench (\(count)/4)"
+    }
+
+    static func libraryCompareButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "并排对照" : "Compare"
+    }
+
+    static func libraryCompareShortcutButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "并排对照 ⌥D" : "Compare ⌥D"
+    }
+
+    static func libraryCompareCloseButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "退出对照" : "Close Compare"
+    }
+
+    static func libraryCompareRemoveClipHelp(in language: AppLanguage) -> String {
+        language == .zhHans ? "从对照台移除" : "Remove from Compare"
+    }
+
+    static func libraryCompareWithPeerHelp(in language: AppLanguage) -> String {
+        language == .zhHans ? "并排对照此对片段" : "Compare pair side by side"
+    }
+
+    static func libraryCompareTabSynthesis(in language: AppLanguage) -> String {
+        language == .zhHans ? "跨卡综合" : "Synthesize"
+    }
+
+    static func libraryCompareTabLinks(in language: AppLanguage) -> String {
+        language == .zhHans ? "微调关系" : "Adjust Link"
+    }
+
+    static func libraryCompareSynthTitlePlaceholder(in language: AppLanguage) -> String {
+        language == .zhHans ? "综合卡标题（可选）" : "Synthesis title (optional)"
+    }
+
+    static func libraryCompareSynthBodyPlaceholder(in language: AppLanguage) -> String {
+        language == .zhHans
+            ? "写下跨卡综合结论、裁决或待验证假设…"
+            : "Write a cross-clip synthesis, decision, or open question…"
+    }
+
+    static func libraryCompareSynthCreateButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "生成综合卡" : "Create Synthesis"
+    }
+
+    static func libraryCompareLinkSourceLabel(in language: AppLanguage) -> String {
+        language == .zhHans ? "源卡" : "Source"
+    }
+
+    static func libraryCompareLinkKindLabel(in language: AppLanguage) -> String {
+        language == .zhHans ? "关系" : "Relation"
+    }
+
+    static func libraryCompareLinkTargetLabel(in language: AppLanguage) -> String {
+        language == .zhHans ? "目标卡" : "Target"
+    }
+
+    static func libraryCompareLinkRationalePlaceholder(in language: AppLanguage) -> String {
+        language == .zhHans ? "关系理由（可选）" : "Rationale (optional)"
+    }
+
+    static func libraryCompareLinkAddButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "添加关系" : "Add Link"
+    }
+
+    static func libraryCompareExistingLinksLabel(_ count: Int, in language: AppLanguage) -> String {
+        language == .zhHans ? "台内已有关系 (\(count))" : "Bench Links (\(count))"
+    }
+
+    static func libraryCompareSendToChatButton(in language: AppLanguage) -> String {
+        language == .zhHans ? "带入梳理 ⌘↩" : "Review in Chat ⌘↩"
     }
 }

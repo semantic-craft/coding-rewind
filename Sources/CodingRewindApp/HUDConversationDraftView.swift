@@ -212,6 +212,31 @@ struct HUDConversationDraftView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    ForEach(ConversationPromptMode.allCases, id: \.self) { mode in
+                        let selected = draft.mode == mode
+                        Button {
+                            coordinator.selectConversationDraftMode(mode)
+                        } label: {
+                            Text(AppStrings.draftPromptModeTitle(mode, in: language))
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? .primary : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5)
+                                        .fill(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                                )
+                        }
+                        .rewindButtonRole(.toolbar)
+                        .focusEffectDisabled()
+                        .disabled(coordinator.isLaunchingConversation)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("hud.draft.mode.\(mode.rawValue)")
+                    }
+                }
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
                 if draft.isEdited {
                     Button(AppStrings.draftResetButton(in: language)) {
                         coordinator.resetConversationDraft()

@@ -105,6 +105,7 @@ struct SnippetMetadataEditorView: View {
                 identifier: "\(accessibilityPrefix).tags"
             )
             colorSelectorRow
+            roleSelectorRow
 
             Text(AppStrings.metadataCustomTagsPlaceHint(in: language))
                 .font(.system(size: 10))
@@ -215,6 +216,59 @@ struct SnippetMetadataEditorView: View {
                     .disabled(isDisabled)
                     .accessibilityLabel(AppStrings.metadataClearColorLabel(in: language))
                     .accessibilityIdentifier("\(accessibilityPrefix).color.clear")
+                }
+            }
+            Spacer(minLength: 4)
+        }
+    }
+
+    private var roleSelectorRow: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(AppStrings.metadataRoleLabel(in: language))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 60, alignment: .leading)
+                .lineLimit(1)
+            HStack(spacing: 5) {
+                ForEach(SnippetRole.allCases, id: \.self) { role in
+                    let isSelected = draft.role == role
+                    Button {
+                        draft.role = isSelected ? nil : role
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: role.symbolName)
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(AppStrings.snippetRoleName(role, in: language))
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? role.displayColor : Color.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(isSelected ? role.displayColor.opacity(0.16) : Color.primary.opacity(0.05))
+                        )
+                        .overlay {
+                            if isSelected {
+                                Capsule().strokeBorder(role.displayColor.opacity(0.45), lineWidth: 1)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDisabled)
+                    .accessibilityLabel(AppStrings.snippetRoleName(role, in: language))
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    .accessibilityIdentifier("\(accessibilityPrefix).role.\(role.rawValue)")
+                }
+                if draft.role != nil {
+                    Button(AppStrings.metadataClearColorButton(in: language)) {
+                        draft.role = nil
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .disabled(isDisabled)
+                    .accessibilityLabel(AppStrings.metadataClearRoleLabel(in: language))
+                    .accessibilityIdentifier("\(accessibilityPrefix).role.clear")
                 }
             }
             Spacer(minLength: 4)

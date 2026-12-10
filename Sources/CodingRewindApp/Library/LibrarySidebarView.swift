@@ -7,12 +7,13 @@ import SwiftUI
 struct LibrarySidebarView: View {
     let selectedScope: LibraryScope
     let scopeCounts: [LibraryScope: Int]
+    let highSeverityTensionCount: Int
     let activePlaces: [PlaceRecord]
     let placeTitle: (PlaceRef) -> String
     let language: AppLanguage
     let onSelectScope: @MainActor (LibraryScope) -> Void
 
-    private static let smartViews: [LibraryScope] = [.all, .unplacedInbox, .hot72Hours, .archived]
+    private static let smartViews: [LibraryScope] = [.all, .unplacedInbox, .tensions, .hot72Hours, .archived]
 
     var body: some View {
         ScrollView {
@@ -25,6 +26,7 @@ struct LibrarySidebarView: View {
                             count: scopeCounts[scope] ?? 0,
                             isSelected: selectedScope == scope,
                             accentBadge: scope == .unplacedInbox,
+                            warningBadge: scope == .tensions && highSeverityTensionCount > 0,
                             identifier: identifier(for: scope),
                             action: { onSelectScope(scope) }
                         )
@@ -103,6 +105,7 @@ struct LibrarySidebarView: View {
         switch scope {
         case .all: return "square.grid.2x2"
         case .unplacedInbox: return "tray"
+        case .tensions: return "bolt.circle"
         case .hot72Hours: return "clock"
         case .archived: return "archivebox"
         case .source(let kind): return iconName(for: kind)
@@ -130,6 +133,7 @@ struct LibrarySidebarView: View {
         switch scope {
         case .all: return "library.scope.all"
         case .unplacedInbox: return "library.scope.unplaced"
+        case .tensions: return "library.scope.tensions"
         case .hot72Hours: return "library.scope.hot"
         case .archived: return "library.scope.archived"
         case .source(let kind): return "library.scope.source.\(kind.rawValue)"
@@ -145,6 +149,7 @@ private struct LibrarySidebarRow: View {
     let count: Int
     let isSelected: Bool
     let accentBadge: Bool
+    var warningBadge: Bool = false
     let identifier: String
     let action: @MainActor () -> Void
 
@@ -184,6 +189,9 @@ private struct LibrarySidebarRow: View {
     }
 
     private var badgeForeground: Color {
+        if warningBadge && count > 0 {
+            return Color(red: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0)
+        }
         if accentBadge && count > 0 {
             return .accentColor
         }
@@ -191,6 +199,9 @@ private struct LibrarySidebarRow: View {
     }
 
     private var badgeBackground: Color {
+        if warningBadge && count > 0 {
+            return Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.18)
+        }
         if accentBadge && count > 0 {
             return Color.accentColor.opacity(0.16)
         }

@@ -1517,6 +1517,35 @@ class PlaceVocabularyTests(unittest.TestCase):
         self.assertIn(f"\n{source_line}\n\n", patched)
         self.assertTrue(patched.endswith("\n\n" + verbatim))
 
+    def test_preserves_role_tag_and_link_header_lines_without_touching_verbatim_body(self) -> None:
+        source_line = "> **Source:** [AI Synthesis](https://example.com/a) · 2026-12-08T05:30:00Z"
+        link_one = "> **Link:** supports `rw-1733500001-a1b2c3d4` · 实测证实零锁冲突"
+        link_two = "> **Link:** derives-from `rw-1733500002-e5f67890`"
+        verbatim = "> **Link:** plain quote in body should stay verbatim\nSecond line\n"
+        raw_memo = (
+            f"#rewind/pending #source/agent #role/claim #color/blue\n\n"
+            f"{link_one}\n{link_two}\n{source_line}\n\n{verbatim}"
+        )
+        parsed = enricher.parse_raw_memo(raw_memo)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["ready_tag_line"], "#rewind/ready #source/agent #role/claim #color/blue")
+        self.assertEqual(parsed["link_lines"], [link_one, link_two])
+        self.assertEqual(parsed["source_line"], source_line)
+        self.assertEqual(parsed["verbatim_body"], verbatim)
+
+        enriched = enricher.build_enriched_content(
+            parsed,
+            {
+                "title": "零锁冲突方案",
+                "session_topic": "主动阅读架构",
+                "context_summary": "记录新结论及其佐证来源。",
+                "keywords": ["links", "role"],
+            },
+        )
+        self.assertIn(f"\n{link_one}\n{link_two}\n{source_line}\n\n", enriched)
+        self.assertTrue(enriched.endswith("\n\n" + verbatim))
+
 
 if __name__ == "__main__":
     unittest.main()

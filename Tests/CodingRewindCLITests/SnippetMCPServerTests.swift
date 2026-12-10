@@ -109,7 +109,9 @@ struct SnippetMCPServerTests {
             "update_snippet_metadata",
             "append_snippet_note",
             "list_places",
-            "upsert_place"
+            "upsert_place",
+            "apply_knowledge_graph",
+            "list_knowledge_tensions"
         ])
         #expect(!toolNames.contains("delete_snippet"))
         #expect(!toolNames.contains("delete"))

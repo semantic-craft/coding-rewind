@@ -50,6 +50,10 @@ MAX_PLACE_SLUG_LENGTH = 28
 MAX_ENRICH_ATTEMPTS = 5
 _PLACE_REF_RE = re.compile(r"(?:project|topic|person)/[a-z0-9]+(?:-[a-z0-9]+)*")
 _PLACE_HEADER_RE = re.compile(r"^> \*\*(Title|Aliases|Ref|Status):\*\*[ \t]*(.*?)[ \t]*$")
+_LINK_LINE_RE = re.compile(
+    r"^> \*\*Link:\*\*[ \t]+(?:supports|contradicts|answers|supersedes|derives-from)"
+    r"[ \t]+`[A-Za-z0-9](?:[A-Za-z0-9-]{0,34}[A-Za-z0-9])?`(?:[ \t]+·.*)?$"
+)
 
 _FENCED_CODE_RE = re.compile(r"(`{3,}|~{3,})[\s\S]*?(?:\1|$)")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
@@ -173,16 +177,36 @@ def parse_raw_memo(content: str) -> dict | None:
         mapped = "#rewind/ready" if tok == "#rewind/pending" else tok
         if mapped != "#rewind/has-ctx" and mapped not in out_tags:
             out_tags.append(mapped)
-    body, source_line = rest, None
+    body, source_line, link_lines = rest, None, []
     if sep:
         after_blanks = re.sub(r"^(?:[ \t]*\r?\n)+", "", rest)
-        if after_blanks.startswith("> **Source:**"):
-            raw_source, nl, after = after_blanks.partition("\n")
-            source_line = raw_source.removesuffix("\r")
-            body = _strip_single_newline(after) if nl else after
+        cursor = after_blanks
+        matched_header = False
+        while True:
+            raw_line, nl, after = cursor.partition("\n")
+            stripped_line = raw_line.removesuffix("\r")
+            if _LINK_LINE_RE.match(stripped_line):
+                link_lines.append(stripped_line)
+                matched_header = True
+                cursor = after if nl else ""
+                continue
+            if stripped_line.startswith("> **Source:**"):
+                source_line = stripped_line
+                matched_header = True
+                cursor = after if nl else ""
+                continue
+            break
+        if matched_header:
+            body = _strip_single_newline(cursor)
         else:
             body = _strip_single_newline(rest)
-    return {"has_ctx": "#rewind/has-ctx" in tags, "ready_tag_line": " ".join(out_tags), "source_line": source_line, "verbatim_body": body}
+    return {
+        "has_ctx": "#rewind/has-ctx" in tags,
+        "ready_tag_line": " ".join(out_tags),
+        "link_lines": link_lines,
+        "source_line": source_line,
+        "verbatim_body": body,
+    }
 
 
 def _place_ref(text: str) -> str | None:
@@ -271,12 +295,16 @@ def build_enriched_content(parsed: dict, ai_meta: dict, language: str = "zh-Hans
         title_fallback = "代码片段摘录"
         session_fallback = "直接捕获会话"
         context_fallback = "已保留原始片段供后续串联分析。"
-    lines = [
-        f"> **Title:** {_line(ai_meta.get('title'), title_fallback)}",
-        f"> **Session:** {_line(ai_meta.get('session_topic'), session_fallback)}",
-        f"> **Context:** {_line(ai_meta.get('context_summary'), context_fallback)}",
-        f"> **Keywords:** {keywords}",
-    ] + ([parsed["source_line"]] if parsed["source_line"] else [])
+    lines = (
+        [
+            f"> **Title:** {_line(ai_meta.get('title'), title_fallback)}",
+            f"> **Session:** {_line(ai_meta.get('session_topic'), session_fallback)}",
+            f"> **Context:** {_line(ai_meta.get('context_summary'), context_fallback)}",
+            f"> **Keywords:** {keywords}",
+        ]
+        + list(parsed.get("link_lines") or [])
+        + ([parsed["source_line"]] if parsed["source_line"] else [])
+    )
     return f"{parsed['ready_tag_line']}\n\n" + "\n".join(lines) + f"\n\n{parsed['verbatim_body']}"
 
 

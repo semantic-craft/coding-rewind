@@ -20,6 +20,85 @@ extension SnippetColor {
     }
 }
 
+extension SnippetRole {
+    var displayColor: Color {
+        switch self {
+        case .question:
+            return Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x06 / 255.0)
+        case .claim:
+            return Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0)
+        case .evidence:
+            return Color(red: 0x05 / 255.0, green: 0x96 / 255.0, blue: 0x69 / 255.0)
+        case .decision:
+            return Color(red: 0x7C / 255.0, green: 0x3A / 255.0, blue: 0xED / 255.0)
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .question: return "questionmark.circle"
+        case .claim: return "text.quote"
+        case .evidence: return "checkmark.seal"
+        case .decision: return "flag.checkered"
+        }
+    }
+}
+
+extension SnippetLinkKind {
+    var displayColor: Color {
+        switch self {
+        case .supports:
+            return Color(red: 0x05 / 255.0, green: 0x96 / 255.0, blue: 0x69 / 255.0)
+        case .contradicts:
+            return Color(red: 0xDC / 255.0, green: 0x26 / 255.0, blue: 0x26 / 255.0)
+        case .answers:
+            return Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0)
+        case .supersedes:
+            return Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x06 / 255.0)
+        case .derivesFrom:
+            return Color(red: 0x7C / 255.0, green: 0x3A / 255.0, blue: 0xED / 255.0)
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .supports: return "hand.thumbsup"
+        case .contradicts: return "bolt.fill"
+        case .answers: return "checkmark.bubble"
+        case .supersedes: return "arrow.triangle.2.circlepath"
+        case .derivesFrom: return "arrow.turn.down.right"
+        }
+    }
+}
+
+extension KnowledgeTensionKind {
+    var displayColor: Color {
+        switch self {
+        case .contradiction:
+            return Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x06 / 255.0)
+        case .answeredOpenQuestion:
+            return Color(red: 0x05 / 255.0, green: 0x96 / 255.0, blue: 0x69 / 255.0)
+        case .openQuestion:
+            return Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0)
+        case .unsupportedClaim:
+            return Color(red: 0x7C / 255.0, green: 0x3A / 255.0, blue: 0xED / 255.0)
+        case .supersededActive, .expiringHot:
+            return Color.secondary
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .contradiction: return "bolt.circle.fill"
+        case .answeredOpenQuestion: return "checkmark.circle"
+        case .openQuestion: return "questionmark.circle"
+        case .unsupportedClaim: return "exclamationmark.magnifyingglass"
+        case .supersededActive: return "arrow.triangle.2.circlepath"
+        case .expiringHot: return "clock.badge.exclamationmark"
+        }
+    }
+}
+
 enum RewindButtonRole {
     case primary
     case secondary

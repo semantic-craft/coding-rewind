@@ -20,7 +20,8 @@ public struct MCPServer: Sendable {
         "update_snippet_metadata",
         "append_snippet_note",
         "archive_snippet",
-        "upsert_place"
+        "upsert_place",
+        "apply_knowledge_graph"
     ]
 
     private let repositoryProvider: @Sendable () throws -> any SnippetQuerying
@@ -328,6 +329,17 @@ public struct MCPServer: Sendable {
             case "upsert_place":
                 let place = try Self.parsePlaceArguments(arguments)
                 payload = try await repositoryProvider().upsertPlace(place)
+            case "apply_knowledge_graph":
+                let input = try Self.parseApplyKnowledgeGraphArguments(arguments)
+                payload = try await repositoryProvider().applyKnowledgeGraph(input, now: now())
+            case "list_knowledge_tensions":
+                let (place, windowHours, kinds) = try Self.parseListKnowledgeTensionsArguments(arguments)
+                payload = try await repositoryProvider().listKnowledgeTensions(
+                    place: place,
+                    windowHours: windowHours,
+                    kinds: kinds,
+                    now: now()
+                )
             default:
                 return ("Unknown tool '\(name)'. Supported tools: \(Self.toolNames.joined(separator: ", ")).", true)
             }
@@ -436,6 +448,8 @@ public struct MCPServer: Sendable {
             place: place,
             unplaced: unplaced,
             color: parseOptionalString(arguments, key: "color").map(SnippetFilterParser.parseColor),
+            role: parseOptionalString(arguments, key: "snippet_role").map(SnippetFilterParser.parseSnippetRole),
+            hasLinks: parseOptionalBool(arguments, key: "has_links"),
             conversationID: parseOptionalString(arguments, key: "conversation_id"),
             limit: parseOptionalInt(arguments, key: "limit").map(SnippetFilterParser.validateLimit) ?? (isSearch ? 20 : 50)
         )
@@ -520,7 +534,7 @@ public struct MCPServer: Sendable {
                 "tags",
                 "source",
                 "source_title",
-                "source_url", "color", "step_index", "turn_index", "role"
+                "source_url", "color", "snippet_role", "links", "step_index", "turn_index", "role"
             ],
             toolName: "create_snippet"
         )
@@ -545,6 +559,8 @@ public struct MCPServer: Sendable {
         let sourceURL = try parseOptionalString(arguments, key: "source_url")
 
         let color = try parseOptionalString(arguments, key: "color").map(SnippetFilterParser.parseColor)
+        let snippetRole = try parseOptionalString(arguments, key: "snippet_role").map(SnippetFilterParser.parseSnippetRole)
+        let links = try parseOptionalCreateLinks(arguments, key: "links")
         let stepIndex = try parseOptionalInt(arguments, key: "step_index").map {
             try SnippetFilterParser.parseNonNegativeInt(String($0), fieldName: "step_index")
         }
@@ -561,6 +577,8 @@ public struct MCPServer: Sendable {
             keywords: keywords,
             tags: tags,
             color: color,
+            role: snippetRole,
+            links: links,
             sourcePlatform: sourcePlatform,
             sourceTitle: sourceTitle,
             sourceURL: sourceURL,
@@ -581,7 +599,7 @@ public struct MCPServer: Sendable {
                 "keywords",
                 "add_tags",
                 "remove_tags",
-                "archived", "color", "clear_color"
+                "archived", "color", "clear_color", "snippet_role", "clear_snippet_role"
             ],
             toolName: "update_snippet_metadata"
         )
@@ -606,6 +624,14 @@ public struct MCPServer: Sendable {
         }
         if color != nil || clearColor {
             SnippetFilterParser.replaceColorTags(setting: color, addTags: &addTags, removeTags: &removeTags)
+        }
+        let snippetRole = try parseOptionalString(arguments, key: "snippet_role").map(SnippetFilterParser.parseSnippetRole)
+        let clearSnippetRole = try parseOptionalBool(arguments, key: "clear_snippet_role") ?? false
+        if snippetRole != nil && clearSnippetRole {
+            throw CLIValidationError("Specify either 'snippet_role' or 'clear_snippet_role', not both.")
+        }
+        if snippetRole != nil || clearSnippetRole {
+            SnippetFilterParser.replaceRoleTags(setting: snippetRole, addTags: &addTags, removeTags: &removeTags)
         }
 
         let patch = SnippetMetadataPatch(
@@ -638,6 +664,132 @@ public struct MCPServer: Sendable {
         let note = try parseRequiredVerbatimString(arguments, key: "note")
         let author = try parseOptionalString(arguments, key: "author")
         return (id, SnippetNoteInput(note: note, author: author))
+    }
+
+    private static func parseOptionalCreateLinks(
+        _ arguments: [String: JSONValue],
+        key: String
+    ) throws -> [SnippetLink] {
+        guard let raw = arguments[key], raw != .null else { return [] }
+        guard case .array(let items) = raw else {
+            throw CLIValidationError("Argument '\(key)' must be an array of link objects.")
+        }
+        var links: [SnippetLink] = []
+        links.reserveCapacity(items.count)
+        for item in items {
+            guard case .object(let dict) = item else {
+                throw CLIValidationError("Each entry in '\(key)' must be an object with 'target_id' and 'kind'.")
+            }
+            try rejectUnknownKeys(dict, allowed: ["target_id", "kind", "rationale"], toolName: "create_snippet.links")
+            let targetID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "target_id"))
+            let kind = try SnippetFilterParser.parseLinkKind(parseRequiredString(dict, key: "kind"))
+            let rationale = try parseOptionalString(dict, key: "rationale")
+            links.append(SnippetLink(kind: kind, targetID: targetID, rationale: rationale))
+        }
+        return links
+    }
+
+    private static func parseApplyKnowledgeGraphArguments(
+        _ arguments: [String: JSONValue]
+    ) throws -> KnowledgeGraphApplyInput {
+        try rejectUnknownKeys(
+            arguments,
+            allowed: ["set_roles", "add_links", "remove_links"],
+            toolName: "apply_knowledge_graph"
+        )
+        var setRoles: [KnowledgeRoleAssignment] = []
+        if let rawRoles = arguments["set_roles"], rawRoles != .null {
+            guard case .array(let items) = rawRoles else {
+                throw CLIValidationError("Argument 'set_roles' must be an array of objects.")
+            }
+            for item in items {
+                guard case .object(let dict) = item else {
+                    throw CLIValidationError("Each entry in 'set_roles' must be an object with 'clip_id' and 'role'.")
+                }
+                try rejectUnknownKeys(dict, allowed: ["clip_id", "role"], toolName: "apply_knowledge_graph.set_roles")
+                let clipID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "clip_id"))
+                let role = try parseOptionalString(dict, key: "role").map(SnippetFilterParser.parseSnippetRole)
+                setRoles.append(KnowledgeRoleAssignment(clipID: clipID, role: role))
+            }
+        }
+
+        var addLinks: [KnowledgeLinkAddition] = []
+        if let rawAdd = arguments["add_links"], rawAdd != .null {
+            guard case .array(let items) = rawAdd else {
+                throw CLIValidationError("Argument 'add_links' must be an array of objects.")
+            }
+            for item in items {
+                guard case .object(let dict) = item else {
+                    throw CLIValidationError("Each entry in 'add_links' must be an object.")
+                }
+                try rejectUnknownKeys(
+                    dict,
+                    allowed: ["source_id", "target_id", "kind", "rationale"],
+                    toolName: "apply_knowledge_graph.add_links"
+                )
+                let sourceID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "source_id"))
+                let targetID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "target_id"))
+                let kind = try SnippetFilterParser.parseLinkKind(parseRequiredString(dict, key: "kind"))
+                let rationale = try parseOptionalString(dict, key: "rationale")
+                addLinks.append(KnowledgeLinkAddition(sourceID: sourceID, targetID: targetID, kind: kind, rationale: rationale))
+            }
+        }
+
+        var removeLinks: [KnowledgeLinkRemoval] = []
+        if let rawRemove = arguments["remove_links"], rawRemove != .null {
+            guard case .array(let items) = rawRemove else {
+                throw CLIValidationError("Argument 'remove_links' must be an array of objects.")
+            }
+            for item in items {
+                guard case .object(let dict) = item else {
+                    throw CLIValidationError("Each entry in 'remove_links' must be an object.")
+                }
+                try rejectUnknownKeys(
+                    dict,
+                    allowed: ["source_id", "target_id", "kind"],
+                    toolName: "apply_knowledge_graph.remove_links"
+                )
+                let sourceID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "source_id"))
+                let targetID = try SnippetFilterParser.normalizeSnippetID(parseRequiredString(dict, key: "target_id"))
+                let kind = try SnippetFilterParser.parseLinkKind(parseRequiredString(dict, key: "kind"))
+                removeLinks.append(KnowledgeLinkRemoval(sourceID: sourceID, targetID: targetID, kind: kind))
+            }
+        }
+
+        let input = KnowledgeGraphApplyInput(setRoles: setRoles, addLinks: addLinks, removeLinks: removeLinks)
+        guard !input.isEmpty else {
+            throw CLIValidationError(
+                "Provide at least one entry in 'set_roles', 'add_links', or 'remove_links' for apply_knowledge_graph."
+            )
+        }
+        return input
+    }
+
+    private static func parseListKnowledgeTensionsArguments(
+        _ arguments: [String: JSONValue]
+    ) throws -> (place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?) {
+        try rejectUnknownKeys(
+            arguments,
+            allowed: ["place", "window", "window_hours", "kinds"],
+            toolName: "list_knowledge_tensions"
+        )
+        let place = try parseOptionalString(arguments, key: "place").map(SnippetFilterParser.parsePlaceRef)
+        let windowString = try parseOptionalString(arguments, key: "window")
+        let windowHoursNumber = try parseOptionalNumber(arguments, key: "window_hours")
+        let windowHours: Double?
+        if windowString == nil && windowHoursNumber == nil {
+            windowHours = nil
+        } else {
+            windowHours = try resolveWindowHours(windowString: windowString, windowHoursNumber: windowHoursNumber)
+        }
+        let rawKinds = try parseOptionalStringArray(arguments, key: "kinds")
+        let kinds: Set<KnowledgeTensionKind>?
+        if let rawKinds, !rawKinds.isEmpty {
+            kinds = Set(try rawKinds.map(SnippetFilterParser.parseTensionKind))
+        } else {
+            kinds = nil
+        }
+        return (place, windowHours, kinds)
     }
 
     private func makeSuccessResponse(id: JSONValue, result: JSONValue) -> JSONValue {
@@ -679,6 +831,17 @@ public struct MCPServer: Sendable {
         "enum": .array(SnippetColor.allCases.map { .string($0.rawValue) })
     ])
 
+    private static let snippetRoleProperty = JSONValue.object([
+        "type": .string("string"),
+        "enum": .array(SnippetRole.allCases.map { .string($0.rawValue) }),
+        "description": .string("Optional epistemic role tag (#role/question, #role/claim, #role/evidence, or #role/decision).")
+    ])
+
+    private static let linkKindProperty = JSONValue.object([
+        "type": .string("string"),
+        "enum": .array(SnippetLinkKind.allCases.map { .string($0.rawValue) })
+    ])
+
     private static let queryProperties: [String: JSONValue] = [
         "window": .object(["type": .string("string"), "description": .string("Time window such as 72h (default), 168h, or all.")]),
         "window_hours": .object(["type": .string("number"), "exclusiveMinimum": .int(0)]),
@@ -692,6 +855,8 @@ public struct MCPServer: Sendable {
         "place": .object(["type": .string("string"), "description": .string("Place tag in kind/slug form.")]),
         "unplaced": .object(["type": .string("boolean"), "description": .string("Only ready or archived snippets without a place.")]),
         "color": colorProperty,
+        "snippet_role": snippetRoleProperty,
+        "has_links": .object(["type": .string("boolean"), "description": .string("Filter by whether the snippet declares outgoing knowledge links.")]),
         "conversation_id": .object(["type": .string("string"), "description": .string("Antigravity or DSH conversation ID.")])
     ]
 
@@ -801,6 +966,21 @@ public struct MCPServer: Sendable {
                 "type": .string("object"),
                 "properties": .object([
                     "color": colorProperty,
+                    "snippet_role": snippetRoleProperty,
+                    "links": .object([
+                        "type": .string("array"),
+                        "description": .string("Optional directed knowledge links from this new snippet to existing clip IDs (e.g. derives-from or answers)."),
+                        "items": .object([
+                            "type": .string("object"),
+                            "properties": .object([
+                                "target_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                                "kind": linkKindProperty,
+                                "rationale": .object(["type": .string("string")])
+                            ]),
+                            "required": .array([.string("target_id"), .string("kind")]),
+                            "additionalProperties": .bool(false)
+                        ])
+                    ]),
                     "step_index": .object(["type": .string("integer"), "minimum": .int(0)]),
                     "turn_index": .object(["type": .string("integer"), "minimum": .int(0)]),
                     "role": .object(["type": .string("string"), "enum": .array([.string("user"), .string("assistant")])]),
@@ -863,6 +1043,8 @@ public struct MCPServer: Sendable {
                 "properties": .object([
                     "color": colorProperty,
                     "clear_color": .object(["type": .string("boolean")]),
+                    "snippet_role": snippetRoleProperty,
+                    "clear_snippet_role": .object(["type": .string("boolean")]),
                     "id": .object([
                         "type": .string("string"),
                         "minLength": .int(1),
@@ -948,6 +1130,71 @@ public struct MCPServer: Sendable {
         tool(
             "upsert_place", "Create or update a private place memo by kind and slug.",
             properties: placeProperties, required: ["kind", "slug", "title"], readOnly: false
+        ),
+        tool(
+            "apply_knowledge_graph",
+            "Atomically validate and apply epistemic roles (#role/question|claim|evidence|decision) and directed links (supports, contradicts, answers, supersedes, derives-from) across existing snippets without modifying verbatimText. Rejects unknown clip IDs and self-links.",
+            properties: [
+                "set_roles": .object([
+                    "type": .string("array"),
+                    "items": .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "clip_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                            "role": .object([
+                                "type": .array([.string("string"), .string("null")]),
+                                "enum": .array(SnippetRole.allCases.map { .string($0.rawValue) } + [.null])
+                            ])
+                        ]),
+                        "required": .array([.string("clip_id")]),
+                        "additionalProperties": .bool(false)
+                    ])
+                ]),
+                "add_links": .object([
+                    "type": .string("array"),
+                    "items": .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "source_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                            "target_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                            "kind": linkKindProperty,
+                            "rationale": .object(["type": .string("string")])
+                        ]),
+                        "required": .array([.string("source_id"), .string("target_id"), .string("kind")]),
+                        "additionalProperties": .bool(false)
+                    ])
+                ]),
+                "remove_links": .object([
+                    "type": .string("array"),
+                    "items": .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "source_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                            "target_id": .object(["type": .string("string"), "minLength": .int(1)]),
+                            "kind": linkKindProperty
+                        ]),
+                        "required": .array([.string("source_id"), .string("target_id"), .string("kind")]),
+                        "additionalProperties": .bool(false)
+                    ])
+                ])
+            ],
+            readOnly: false
+        ),
+        tool(
+            "list_knowledge_tensions",
+            "Run deterministic knowledge checks over Coding Rewind snippets to find contradictions, open or answered questions, unsupported claims, superseded active clips, and 48h-72h expiring unconsumed hot clips.",
+            properties: [
+                "place": .object(["type": .string("string"), "description": .string("Optional place filter in kind/slug form.")]),
+                "window": .object(["type": .string("string"), "description": .string("Optional time window such as 72h, 168h, or all.")]),
+                "window_hours": .object(["type": .string("number"), "exclusiveMinimum": .int(0)]),
+                "kinds": .object([
+                    "type": .string("array"),
+                    "items": .object([
+                        "type": .string("string"),
+                        "enum": .array(KnowledgeTensionKind.allCases.map { .string($0.rawValue) })
+                    ])
+                ])
+            ]
         )
     ]
 }

@@ -15,8 +15,48 @@ extension AppCoordinator {
             searchText: librarySearchText,
             focusedClipID: libraryFocusedClipID,
             triagedInSessionCount: triagedInSessionCount,
-            archivedClipIDs: archivedClipIDs
+            archivedClipIDs: archivedClipIDs,
+            compareBenchClipIDs: libraryCompareBenchClipIDs
         )
+    }
+
+    var allKnownClipIDs: Set<String> {
+        var ids = Set(cards.map(\.id))
+        ids.formUnion((libraryRecords ?? []).map(\.id))
+        ids.formUnion(placeRecords.map(\.id))
+        ids.subtract(deletedClipIDs)
+        return ids
+    }
+
+    func remapCompareBenchClipID(from oldID: String, to newID: String) {
+        guard oldID != newID, !libraryCompareBenchClipIDs.isEmpty else { return }
+        var seen: Set<String> = []
+        var updated: [String] = []
+        for id in libraryCompareBenchClipIDs {
+            let resolved = (id == oldID) ? newID : id
+            if seen.insert(resolved).inserted {
+                updated.append(resolved)
+            }
+        }
+        libraryCompareBenchClipIDs = updated.count >= 2 ? Array(updated.prefix(4)) : []
+    }
+
+    func reconcileCompareBenchClipIDs() {
+        guard !libraryCompareBenchClipIDs.isEmpty else { return }
+        let known = allKnownClipIDs
+        var seen: Set<String> = []
+        var remaining: [String] = []
+        for rawID in libraryCompareBenchClipIDs {
+            let resolved = canonicalSnippetID(for: rawID)
+            if known.contains(resolved), seen.insert(resolved).inserted {
+                remaining.append(resolved)
+            }
+        }
+        libraryCompareBenchClipIDs = remaining.count >= 2 ? Array(remaining.prefix(4)) : []
+    }
+
+    private func ensureCompareBenchDetailsLoaded(for ids: [String]) {
+        preloadBenchCardDetails(ids: ids)
     }
 
     public func refreshLibraryWorkspace() async {
@@ -52,6 +92,16 @@ extension AppCoordinator {
             libraryLayoutMode = mode
 
         case .focusClip(let id):
+            if let id {
+                let currentVisible = libraryProjection.visibleItems.contains { $0.id == id }
+                if !currentVisible {
+                    if let targetRecord = (libraryRecords ?? []).first(where: { $0.id == id }) {
+                        libraryScope = targetRecord.status == .synthesized ? .archived : .all
+                    } else if cards.contains(where: { $0.id == id }) {
+                        libraryScope = .all
+                    }
+                }
+            }
             libraryFocusedClipID = id
             if id != nil {
                 ensureLibraryInspectedDetailLoaded()
@@ -112,6 +162,76 @@ extension AppCoordinator {
 
         case .removePlace(let clipID, let ref):
             await removePlace(ref, from: clipID)
+
+        case .addLink(let sourceID, let targetID, let kind, let rationale):
+            let canonicalSource = canonicalSnippetID(for: sourceID)
+            let canonicalTarget = canonicalSnippetID(for: targetID)
+            guard !canonicalSource.isEmpty, !canonicalTarget.isEmpty, canonicalSource != canonicalTarget else {
+                return
+            }
+            let cleanedRationale = SnippetLink.sanitizeRationale(rationale)
+            _ = await updateSnippetMetadata(
+                id: canonicalSource,
+                patch: SnippetMetadataPatch(addLinks: [
+                    SnippetLink(kind: kind, targetID: canonicalTarget, rationale: cleanedRationale)
+                ])
+            )
+
+        case .removeLink(let sourceID, let targetID, let kind):
+            _ = await updateSnippetMetadata(
+                id: sourceID,
+                patch: SnippetMetadataPatch(removeLinks: [SnippetLinkRemoval(kind: kind, targetID: targetID)])
+            )
+
+        case .openCompareBench(let ids):
+            let known = allKnownClipIDs
+            var seen: Set<String> = []
+            var resolved: [String] = []
+            for rawID in ids {
+                let id = canonicalSnippetID(for: rawID)
+                guard known.contains(id), seen.insert(id).inserted else { continue }
+                resolved.append(id)
+                if resolved.count == 4 { break }
+            }
+            if resolved.count >= 2 {
+                libraryCompareBenchClipIDs = resolved
+                ensureCompareBenchDetailsLoaded(for: resolved)
+            }
+
+        case .closeCompareBench:
+            libraryCompareBenchClipIDs = []
+            preloadBenchCardDetails(ids: [])
+
+        case .addToCompareBench(let rawID):
+            let known = allKnownClipIDs
+            let id = canonicalSnippetID(for: rawID)
+            guard known.contains(id) else { return }
+            if libraryCompareBenchClipIDs.isEmpty {
+                if let focusedRaw = libraryFocusedClipID ?? libraryProjection.inspectedItem?.id {
+                    let focused = canonicalSnippetID(for: focusedRaw)
+                    if focused != id, known.contains(focused) {
+                        libraryCompareBenchClipIDs = [focused, id]
+                        ensureCompareBenchDetailsLoaded(for: libraryCompareBenchClipIDs)
+                    }
+                }
+            } else if !libraryCompareBenchClipIDs.contains(id), libraryCompareBenchClipIDs.count < 4 {
+                libraryCompareBenchClipIDs.append(id)
+                ensureCompareBenchDetailsLoaded(for: [id])
+            }
+
+        case .removeFromCompareBench(let rawID):
+            let canonicalID = canonicalSnippetID(for: rawID)
+            let remaining = libraryCompareBenchClipIDs.filter { $0 != rawID && $0 != canonicalID }
+            libraryCompareBenchClipIDs = remaining.count >= 2 ? remaining : []
+            preloadBenchCardDetails(ids: libraryCompareBenchClipIDs)
+
+        case .createSynthesisClip(let title, let text, let role, let sourceClipIDs):
+            await createLibrarySynthesisClip(
+                title: title,
+                text: text,
+                role: role,
+                sourceClipIDs: sourceClipIDs
+            )
 
         case .archiveClips(let ids):
             await archiveLibraryClips(ids: ids)
@@ -254,10 +374,12 @@ extension AppCoordinator {
             )
             if updated.id != resolvedClipID {
                 recordSnippetIDRemap(from: resolvedClipID, to: updated.id)
+                remapCompareBenchClipID(from: resolvedClipID, to: updated.id)
             }
             if updated.id != clipID {
                 recordSnippetIDRemap(from: clipID, to: updated.id)
                 remapCardDetailState(from: clipID, to: updated.id)
+                remapCompareBenchClipID(from: clipID, to: updated.id)
                 if checkedCardIDs.remove(clipID) != nil {
                     checkedCardIDs.insert(updated.id)
                 }
@@ -278,6 +400,82 @@ extension AppCoordinator {
             )
             cachedCardDetails[targetID] = detail
             cardDetailStates[targetID] = .loaded(detail)
+            if isErrorBanner {
+                bannerMessage = nil
+                isErrorBanner = false
+            }
+        } catch {
+            setErrorBanner(error)
+        }
+    }
+
+    private func createLibrarySynthesisClip(
+        title: String?,
+        text: String,
+        role: SnippetRole,
+        sourceClipIDs: [String]
+    ) async {
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty else { return }
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedTitle = (trimmedTitle?.isEmpty == false) ? trimmedTitle : nil
+
+        var seenSources: Set<String> = []
+        var resolvedSourceIDs: [String] = []
+        for rawID in sourceClipIDs {
+            let canonical = canonicalSnippetID(for: rawID)
+            if !canonical.isEmpty, seenSources.insert(canonical).inserted {
+                resolvedSourceIDs.append(canonical)
+            }
+        }
+
+        let sharedPlaces: [PlaceRef] = {
+            guard let firstID = resolvedSourceIDs.first else { return [] }
+            let firstPlaces = currentPlaces(of: firstID)
+            guard !firstPlaces.isEmpty else { return [] }
+            var common = Set(firstPlaces)
+            for otherID in resolvedSourceIDs.dropFirst() {
+                common.formIntersection(currentPlaces(of: otherID))
+                if common.isEmpty { return [] }
+            }
+            var seen: Set<PlaceRef> = []
+            return firstPlaces.filter { common.contains($0) && seen.insert($0).inserted }
+        }()
+
+        let input = SnippetCreateInput(
+            text: trimmedText,
+            title: cleanedTitle,
+            tags: sharedPlaces.map(\.tag),
+            role: role,
+            links: resolvedSourceIDs.map { SnippetLink(kind: .derivesFrom, targetID: $0, rationale: nil) },
+            sourcePlatform: "macos",
+            sourceTitle: language == .zhHans ? "资料库综合" : "Library Synthesis"
+        )
+
+        do {
+            let created = try await placeRepository().createSnippet(input, now: Date())
+            mutateLibrarySnapshots { library, place in
+                if var existing = library {
+                    if !existing.contains(where: { $0.id == created.id }) {
+                        existing.insert(created, at: 0)
+                    }
+                    library = existing
+                } else {
+                    library = [created]
+                }
+                if case .place(let activeRef) = libraryScope,
+                   created.places.contains(activeRef),
+                   !place.contains(where: { $0.id == created.id }) {
+                    place.insert(created, at: 0)
+                }
+            }
+            let newCard = hotCache.loadCards().first(where: { $0.id == created.id })
+                ?? LibraryProjector.synthesizeRewindCard(from: created)
+            updateLocalCards { cards in
+                cards.removeAll { $0.id == created.id }
+                cards = Self.mergeCards(cached: cards + [newCard], pendingOutbox: [])
+            }
+            libraryFocusedClipID = created.id
             if isErrorBanner {
                 bannerMessage = nil
                 isErrorBanner = false
@@ -316,6 +514,7 @@ extension AppCoordinator {
                     dataOrigin: record.dataOrigin,
                     conversationContext: record.conversationContext,
                     tags: record.tags,
+                    links: record.links,
                     notes: record.notes,
                     hasOriginal: record.hasOriginal,
                     messageAnchor: record.messageAnchor

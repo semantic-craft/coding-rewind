@@ -471,6 +471,14 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         SnippetColor.first(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
     }
 
+    public var role: SnippetRole? {
+        SnippetRole.first(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
+    }
+
+    public var links: [SnippetLink] {
+        MemosWireFormat.parseLinks(in: rawContent)
+    }
+
     public func effectiveSessionID(context: CaptureContext? = nil) -> String? {
         sourceLocator?.sessionID ?? context?.sessionID
     }

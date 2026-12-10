@@ -50,27 +50,50 @@ public enum ConversationHost: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum ConversationPromptMode: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case standard
+    case activeReading
+}
+
 public enum ConversationPrompt {
     public static func buildPrompt(
         for cards: [RewindCard],
         language: AppLanguage = .zhHans,
-        aiAccessMode: AIAccessMode = .readWrite
+        aiAccessMode: AIAccessMode = .readWrite,
+        mode: ConversationPromptMode = .standard
     ) -> String {
         switch language {
         case .zhHans:
-            var sections: [String] = [
-                "请围绕以下我在 Coding Rewind 暂存的灵感卡片展开分析与写作推演，保留关键原文论据并在引用处附上出处链接："
-            ]
+            let opening: String
+            switch mode {
+            case .standard:
+                opening = "请围绕以下我在 Coding Rewind 暂存的灵感卡片展开分析与写作推演，保留关键原文论据并在引用处附上出处链接："
+            case .activeReading:
+                opening = "请对以下我在 Coding Rewind 暂存的片段做主动式阅读与知识梳理：提炼各片段的角色（问题 / 主张 / 证据 / 决策），识别它们之间的支持、反驳、回答、取代或提炼关系，并明确指出其中的矛盾点、缺证主张与未解问题："
+            }
+            var sections: [String] = [opening]
             for (index, card) in cards.enumerated() {
                 var lines: [String] = []
                 let heading = card.title ?? card.sourceTitle
                 lines.append("### 卡片 \(index + 1)：\(heading)")
                 lines.append("- 卡片 ID：`\(card.id)`")
+                if let role = card.role {
+                    lines.append("- 角色：`#\(role.tag)`")
+                }
                 if let session = card.sessionTopic, !session.isEmpty {
                     lines.append("- 会话主题：\(session)")
                 }
                 if let ctx = card.contextSummary, !ctx.isEmpty {
                     lines.append("- 上下文脉络：\(ctx)")
+                }
+                if !card.links.isEmpty {
+                    let renderedLinks = card.links.map { link -> String in
+                        if let rationale = link.rationale, !rationale.isEmpty {
+                            return "\(link.kind.rawValue) `\(link.targetID)`（\(rationale)）"
+                        }
+                        return "\(link.kind.rawValue) `\(link.targetID)`"
+                    }.joined(separator: "；")
+                    lines.append("- 已有关系：\(renderedLinks)")
                 }
                 if let rawURL = card.sourceURL,
                    case let url = MemosWireFormat.sanitizeMarkdownURL(rawURL),
@@ -88,25 +111,49 @@ public enum ConversationPrompt {
                 sections.append(lines.joined(separator: "\n"))
             }
             if !cards.isEmpty && aiAccessMode == .readWrite {
-                sections.append(
-                    "完成梳理后，如需将推演结论写回 Coding Rewind，可按上方卡片 ID 调用 `append_snippet_note` 追加批注，或调用 `create_snippet` 将新整理出的提纲与草稿存回片段库。"
-                )
+                switch mode {
+                case .standard:
+                    sections.append(
+                        "完成梳理后，如需将推演结论写回 Coding Rewind，可按上方卡片 ID 调用 `append_snippet_note` 追加批注，调用 `apply_knowledge_graph` 补齐角色与关联关系，或调用 `create_snippet` 将新整理出的提纲与草稿存回片段库。"
+                    )
+                case .activeReading:
+                    sections.append(
+                        "完成主动阅读梳理后，请优先使用上方真实卡片 ID 调用 `apply_knowledge_graph` 一次性回写高信噪比的角色（`question` / `claim` / `evidence` / `decision`）与有向关系（`supports` / `contradicts` / `answers` / `supersedes` / `derives-from`），切勿编造不存在的卡片 ID；如有跨卡综合结论或待解提纲，可调用 `create_snippet` 附带 `derives-from` 关联写回片段库。"
+                    )
+                }
             }
             return sections.joined(separator: "\n\n")
         case .en:
-            var sections: [String] = [
-                "Analyze and synthesize the following highlights I stashed in Coding Rewind, preserving key verbatim arguments and citing original provenance links:"
-            ]
+            let opening: String
+            switch mode {
+            case .standard:
+                opening = "Analyze and synthesize the following highlights I stashed in Coding Rewind, preserving key verbatim arguments and citing original provenance links:"
+            case .activeReading:
+                opening = "Perform active-reading synthesis on the following Coding Rewind highlights: identify each clip's epistemic role (question / claim / evidence / decision), map directed links (supports / contradicts / answers / supersedes / derives-from), and highlight contradictions, unsupported claims, and open questions:"
+            }
+            var sections: [String] = [opening]
             for (index, card) in cards.enumerated() {
                 var lines: [String] = []
                 let heading = card.title ?? card.sourceTitle
                 lines.append("### Clip \(index + 1): \(heading)")
                 lines.append("- Clip ID: `\(card.id)`")
+                if let role = card.role {
+                    lines.append("- Role: `#\(role.tag)`")
+                }
                 if let session = card.sessionTopic, !session.isEmpty {
                     lines.append("- Session Topic: \(session)")
                 }
                 if let ctx = card.contextSummary, !ctx.isEmpty {
                     lines.append("- Context: \(ctx)")
+                }
+                if !card.links.isEmpty {
+                    let renderedLinks = card.links.map { link -> String in
+                        if let rationale = link.rationale, !rationale.isEmpty {
+                            return "\(link.kind.rawValue) `\(link.targetID)` (\(rationale))"
+                        }
+                        return "\(link.kind.rawValue) `\(link.targetID)`"
+                    }.joined(separator: "; ")
+                    lines.append("- Existing Links: \(renderedLinks)")
                 }
                 if let rawURL = card.sourceURL,
                    case let url = MemosWireFormat.sanitizeMarkdownURL(rawURL),
@@ -124,9 +171,16 @@ public enum ConversationPrompt {
                 sections.append(lines.joined(separator: "\n"))
             }
             if !cards.isEmpty && aiAccessMode == .readWrite {
-                sections.append(
-                    "After synthesis, if you want to save conclusions back to Coding Rewind, you may call `append_snippet_note` (using the Clip ID above) to attach notes to the original card, or `create_snippet` to stash a newly synthesized outline or draft."
-                )
+                switch mode {
+                case .standard:
+                    sections.append(
+                        "After synthesis, if you want to save conclusions back to Coding Rewind, you may call `append_snippet_note` (using the Clip ID above) to attach notes to the original card, `apply_knowledge_graph` to write back roles and links, or `create_snippet` to stash a newly synthesized outline or draft."
+                    )
+                case .activeReading:
+                    sections.append(
+                        "After active-reading synthesis, call `apply_knowledge_graph` with the exact Clip IDs above to write back high-signal roles (`question`, `claim`, `evidence`, `decision`) and directed links (`supports`, `contradicts`, `answers`, `supersedes`, `derives-from`)—never invent clip IDs. When synthesizing across multiple clips, call `create_snippet` with `derives-from` links back to the source clips."
+                    )
+                }
             }
             return sections.joined(separator: "\n\n")
         }

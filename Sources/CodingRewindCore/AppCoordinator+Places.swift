@@ -340,6 +340,7 @@ extension AppCoordinator {
         let previousIDs = Set([originalID, targetID])
         for oldID in previousIDs where oldID != updated.id {
             remapCardDetailState(from: oldID, to: updated.id)
+            remapCompareBenchClipID(from: oldID, to: updated.id)
             if checkedCardIDs.remove(oldID) != nil {
                 checkedCardIDs.insert(updated.id)
             }

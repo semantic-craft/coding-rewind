@@ -376,6 +376,91 @@ public enum CLIRunner {
                 return 1
             }
 
+        case .linkAdd(let sourceID, let kind, let targetID, let rationale, let dataDir, let json):
+            do {
+                try ensureCLIWriteAccessAllowed(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath
+                )
+                let repo = try makeRepository(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath,
+                    factory: factory
+                )
+                let result = try await repo.applyKnowledgeGraph(
+                    KnowledgeGraphApplyInput(
+                        addLinks: [KnowledgeLinkAddition(sourceID: sourceID, targetID: targetID, kind: kind, rationale: rationale)]
+                    ),
+                    now: now()
+                )
+                if json {
+                    writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                } else {
+                    writeStdout(SnippetFormatter.formatKnowledgeGraphApplyMarkdown(result) + "\n")
+                }
+                return 0
+            } catch {
+                writeStderr("Error: \(describeError(error))\n")
+                return 1
+            }
+
+        case .linkRemove(let sourceID, let kind, let targetID, let dataDir, let json):
+            do {
+                try ensureCLIWriteAccessAllowed(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath
+                )
+                let repo = try makeRepository(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath,
+                    factory: factory
+                )
+                let result = try await repo.applyKnowledgeGraph(
+                    KnowledgeGraphApplyInput(
+                        removeLinks: [KnowledgeLinkRemoval(sourceID: sourceID, targetID: targetID, kind: kind)]
+                    ),
+                    now: now()
+                )
+                if json {
+                    writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                } else {
+                    writeStdout(SnippetFormatter.formatKnowledgeGraphApplyMarkdown(result) + "\n")
+                }
+                return 0
+            } catch {
+                writeStderr("Error: \(describeError(error))\n")
+                return 1
+            }
+
+        case .tensions(let place, let windowHours, let kinds, let dataDir, let json):
+            do {
+                let repo = try makeRepository(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath,
+                    factory: factory
+                )
+                let result = try await repo.listKnowledgeTensions(
+                    place: place,
+                    windowHours: windowHours,
+                    kinds: kinds,
+                    now: now()
+                )
+                if json {
+                    writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                } else {
+                    writeStdout(SnippetFormatter.formatTensionsMarkdown(result) + "\n")
+                }
+                return 0
+            } catch {
+                writeStderr("Error: \(describeError(error))\n")
+                return 1
+            }
+
         case .mcp(let dataDir):
             let sessionTokenBox = MCPSessionTokenBox()
             let server = MCPServer(
