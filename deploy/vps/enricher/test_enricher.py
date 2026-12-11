@@ -1383,30 +1383,56 @@ class PlaceVocabularyTests(unittest.TestCase):
             self.assertTrue(content.startswith("#rewind/ready #source/web\n\n> **Title:** "), raw_places)
             self.assertTrue(content.endswith("\n\nClip body"))
 
-    def test_vocabulary_cache_is_refreshed_by_polling_scan_and_expires(self) -> None:
+    def test_vocabulary_cache_is_decoupled_300s_and_refreshed_on_webhook_or_expiry(self) -> None:
         now = [1_000.0]
-        list_calls = []
+        list_calls: list[tuple[str, dict[str, list[str]]]] = []
         place = {"name": "memos/p", "content": _place_memo("topic/embodiment", "具身")}
 
         def request(method, url, auth, payload=None):
-            self.assertEqual((method, urlparse(url).path), ("GET", "/api/memos"))
-            list_calls.append(url)
-            return {"memos": [place]}
+            parsed = urlparse(url)
+            self.assertEqual((method, parsed.path), ("GET", "/api/memos"))
+            query = parse_qs(parsed.query)
+            list_calls.append((url, query))
+            if query.get("filter") == [enricher.PLACE_MEMO_FILTER]:
+                return {"memos": [place]}
+            return {"memos": []}
 
         svc = enricher.EnricherService("http://memos.invalid", "memos-tok", "http://ai.invalid", "ai-tok", "fixture", clock=lambda: now[0])
         expected = [{"place": "topic/embodiment", "title": "具身", "aliases": [], "ref": "Linear XWR-12"}]
         with patch.object(enricher, "_json_req", side_effect=request):
             self.assertEqual(svc.reconcile_once(), 0)
             self.assertEqual(len(list_calls), 1)
-            now[0] += 59
-            self.assertEqual(svc.places_vocabulary(), expected)
-            self.assertEqual(len(list_calls), 1)
-            now[0] += 2
+            self.assertEqual(list_calls[0][1].get("filter"), [enricher.PENDING_MEMO_FILTER])
+
             self.assertEqual(svc.places_vocabulary(), expected)
             self.assertEqual(len(list_calls), 2)
-            now[0] += 30
+            self.assertEqual(list_calls[1][1].get("filter"), [enricher.PLACE_MEMO_FILTER])
+
+            now[0] += 299
             self.assertEqual(svc.places_vocabulary(), expected)
             self.assertEqual(len(list_calls), 2)
+
+            svc.on_webhook(json.dumps({
+                "activityType": "memos.memo.created",
+                "memo": {"content": "#rewind/pending #source/web\n\nNew clip"},
+            }).encode("utf-8"))
+            self.assertEqual(svc.places_vocabulary(), expected)
+            self.assertEqual(len(list_calls), 2, "regular clip creation webhook must not invalidate place cache")
+
+            svc.on_webhook(json.dumps({
+                "activityType": "memos.memo.created",
+                "memo": {"content": "#rewind/place #project/new-proj\n\n> **Title:** New"},
+            }).encode("utf-8"))
+            self.assertEqual(svc.places_vocabulary(), expected)
+            self.assertEqual(len(list_calls), 3, "place creation webhook must invalidate place cache")
+
+            now[0] += 301
+            self.assertEqual(svc.places_vocabulary(), expected)
+            self.assertEqual(len(list_calls), 4, "place cache must expire after 300s")
+
+            svc.on_webhook(json.dumps({"activityType": "memos.memo.deleted"}).encode("utf-8"))
+            self.assertEqual(svc.places_vocabulary(), expected)
+            self.assertEqual(len(list_calls), 5, "delete webhook must invalidate place cache")
 
     def test_source_anchor_marker_survives_enrichment_and_context_headers_do_not_bias_language(self) -> None:
         source_line = (
@@ -1545,6 +1571,528 @@ class PlaceVocabularyTests(unittest.TestCase):
         )
         self.assertIn(f"\n{link_one}\n{link_two}\n{source_line}\n\n", enriched)
         self.assertTrue(enriched.endswith("\n\n" + verbatim))
+
+
+class EnricherHardeningTests(unittest.TestCase):
+    def _start_http11_memos_server(
+        self,
+        memos_in_order: list[dict],
+        *,
+        reject_filter_status: int | None = None,
+        close_after_first: bool = False,
+    ):
+        state = {
+            "memos": {m["name"].split("/", 1)[1]: dict(m) for m in memos_in_order},
+            "order": [m["name"].split("/", 1)[1] for m in memos_in_order],
+            "list_queries": [],
+            "client_addrs": set(),
+            "request_count": 0,
+            "patch_calls": [],
+        }
+        lock = threading.Lock()
+
+        def _extract_filter_tag(filter_expr: str) -> str | None:
+            if filter_expr == enricher.PENDING_MEMO_FILTER:
+                return "#rewind/pending"
+            if filter_expr == enricher.PLACE_MEMO_FILTER:
+                return "#rewind/place"
+            return None
+
+        class HTTP11Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _send(self, code: int, payload: dict, *, force_close: bool = False) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                if force_close:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _record(self) -> int:
+                with lock:
+                    state["client_addrs"].add(self.client_address)
+                    state["request_count"] += 1
+                    return state["request_count"]
+
+            def do_GET(self) -> None:
+                req_no = self._record()
+                parsed = urlparse(self.path)
+                if parsed.path == "/api/memos":
+                    query = parse_qs(parsed.query)
+                    with lock:
+                        state["list_queries"].append(query)
+                        if "filter" in query and reject_filter_status is not None:
+                            return self._send(reject_filter_status, {"error": "unsupported filter"})
+                        all_items = [state["memos"][mid] for mid in state["order"] if mid in state["memos"]]
+                        if "filter" in query:
+                            tag = _extract_filter_tag(query["filter"][0])
+                            if tag is not None:
+                                all_items = [m for m in all_items if tag in m.get("content", "")]
+                        page_size = int(query.get("pageSize", ["50"])[0])
+                        offset = int(query.get("pageToken", ["0"])[0])
+                        end = offset + page_size
+                        body = {
+                            "memos": all_items[offset:end],
+                            "nextPageToken": str(end) if end < len(all_items) else "",
+                        }
+                    self._send(200, body, force_close=False)
+                    if close_after_first and req_no == 1:
+                        self.close_connection = True
+                    return
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 3 and parts[:2] == ["api", "memos"]:
+                    with lock:
+                        memo = state["memos"].get(parts[2])
+                    if memo is None:
+                        return self._send(404, {"error": "not found"})
+                    return self._send(200, memo)
+                self._send(404, {"error": "not found"})
+
+            def do_PATCH(self) -> None:
+                self._record()
+                parsed = urlparse(self.path)
+                parts = parsed.path.strip("/").split("/")
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if len(parts) == 3 and parts[:2] == ["api", "memos"]:
+                    with lock:
+                        memo = state["memos"].get(parts[2])
+                        if memo is None:
+                            return self._send(404, {"error": "not found"})
+                        memo["content"] = body["content"]
+                        state["patch_calls"].append((parts[2], body["content"]))
+                        return self._send(200, memo)
+                self._send(400, {"error": "bad patch"})
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), HTTP11Handler)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}", state
+
+    def _start_http11_ai_server(self, ai_response: dict):
+        state = {"calls": [], "client_addrs": set()}
+        lock = threading.Lock()
+
+        class AIHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                with lock:
+                    state["client_addrs"].add(self.client_address)
+                    state["calls"].append(body)
+                raw = json.dumps(
+                    {"choices": [{"message": {"content": json.dumps(ai_response, ensure_ascii=False)}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), AIHandler)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}/v1", state
+
+    def test_filtered_pending_lookup_avoids_full_scan_and_falls_back_bounded_on_400(self) -> None:
+        memos = [
+            {"name": f"memos/ready-{i}", "content": f"#rewind/ready #source/web\n\nReady clip {i}"}
+            for i in range(250)
+        ]
+        memos.append({"name": "memos/place-1", "content": _place_memo("project/alpha", "Alpha")})
+        _, memos_url, memos_state = self._start_http11_memos_server(memos)
+        _, ai_url, ai_state = self._start_http11_ai_server({
+            "title": "Filtered Lookup",
+            "session_topic": "Hardening",
+            "context_summary": "Verified filtered Memos lookup.",
+            "keywords": ["filter", "memos"],
+            "places": ["project/alpha"],
+        })
+        now = [10_000.0]
+        svc = enricher.EnricherService(
+            memos_url=memos_url,
+            memos_token="memos-tok",
+            ai_base_url=ai_url,
+            ai_api_key="ai-tok",
+            ai_model="fixture-model",
+            clock=lambda: now[0],
+        )
+        self.addCleanup(svc.close)
+
+        self.assertEqual(svc.reconcile_once(), 0)
+        self.assertEqual(len(memos_state["list_queries"]), 1, "idle poll must make exactly 1 filtered query")
+        self.assertEqual(memos_state["list_queries"][0].get("filter"), [enricher.PENDING_MEMO_FILTER])
+
+        memos_state["memos"]["deep-pending"] = {
+            "name": "memos/deep-pending",
+            "content": "#rewind/pending #source/web\n\nDeep pending clip behind 250 ready memos.",
+        }
+        memos_state["order"].append("deep-pending")
+
+        self.assertEqual(svc.reconcile_once(), 1)
+        self.assertEqual(len(memos_state["list_queries"]), 3, "1 pending filter query + 1 place filter query")
+        self.assertEqual(memos_state["list_queries"][1].get("filter"), [enricher.PENDING_MEMO_FILTER])
+        self.assertEqual(memos_state["list_queries"][2].get("filter"), [enricher.PLACE_MEMO_FILTER])
+        self.assertIn("#project/alpha", memos_state["memos"]["deep-pending"]["content"].splitlines()[0])
+
+        memos_state["memos"]["second-pending"] = {
+            "name": "memos/second-pending",
+            "content": "#rewind/pending #source/web\n\nSecond pending clip within 300s cache.",
+        }
+        memos_state["order"].append("second-pending")
+        now[0] += 120.0
+        self.assertEqual(svc.reconcile_once(), 1)
+        self.assertEqual(len(memos_state["list_queries"]), 4, "places cache must prevent second place lookup")
+        self.assertEqual(len(ai_state["calls"]), 2)
+
+        fallback_memos = [
+            {"name": f"memos/r-{i}", "content": f"#rewind/ready #source/web\n\nItem {i}"}
+            for i in range(300)
+        ]
+        fallback_memos[65] = {"name": "memos/page2-pending", "content": "#rewind/pending #source/web\n\nPage 2 clip"}
+        fallback_memos[280] = {"name": "memos/page6-ancient", "content": "#rewind/pending #source/web\n\nPage 6 clip"}
+        _, fb_url, fb_state = self._start_http11_memos_server(fallback_memos, reject_filter_status=400)
+        fb_now = [20_000.0]
+        fb_svc = enricher.EnricherService(
+            memos_url=fb_url,
+            memos_token="memos-tok",
+            ai_base_url=ai_url,
+            ai_api_key="ai-tok",
+            ai_model="fixture-model",
+            clock=lambda: fb_now[0],
+            fallback_scan_max_pages=4,
+        )
+        self.addCleanup(fb_svc.close)
+
+        self.assertEqual(fb_svc.reconcile_once(), 1)
+        self.assertTrue(fb_state["memos"]["page2-pending"]["content"].startswith("#rewind/ready "))
+        self.assertTrue(fb_state["memos"]["page6-ancient"]["content"].startswith("#rewind/pending "))
+        filtered_probes = [q for q in fb_state["list_queries"] if "filter" in q]
+        unfiltered_scans = [q for q in fb_state["list_queries"] if "filter" not in q]
+        self.assertEqual(len(filtered_probes), 1, "should probe filter once then fall back on HTTP 400")
+        self.assertEqual(len(unfiltered_scans), 8, "4 bounded pages for pending + 4 bounded pages for places")
+
+        fb_now[0] += 60.0
+        self.assertEqual(fb_svc.reconcile_once(), 0)
+        self.assertEqual(len([q for q in fb_state["list_queries"] if "filter" in q]), 1)
+
+        fb_now[0] += enricher.FILTER_RETRY_SECONDS
+        self.assertEqual(fb_svc.reconcile_once(), 0)
+        self.assertEqual(len([q for q in fb_state["list_queries"] if "filter" in q]), 2)
+
+        for status_code in (401, 500):
+            with self.subTest(non_fallback_status=status_code):
+                _, err_url, _ = self._start_http11_memos_server([], reject_filter_status=status_code)
+                err_svc = enricher.EnricherService(err_url, "tok", ai_url, "ai-tok", "fixture-model")
+                self.addCleanup(err_svc.close)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    err_svc.reconcile_once()
+                self.assertEqual(ctx.exception.code, status_code)
+                ctx.exception.close()
+
+    def test_place_vocabulary_bounded_scan_respects_max_pages(self) -> None:
+        places = [
+            {"name": f"memos/pl-{i}", "content": _place_memo(f"topic/t-{i:03d}", f"Topic {i}")}
+            for i in range(160)
+        ]
+        _, memos_url, memos_state = self._start_http11_memos_server(places)
+        svc = enricher.EnricherService(
+            memos_url=memos_url,
+            memos_token="memos-tok",
+            ai_base_url="http://ai.invalid",
+            ai_api_key="ai-tok",
+            ai_model="fixture-model",
+            place_scan_max_pages=2,
+        )
+        self.addCleanup(svc.close)
+
+        vocab = svc.places_vocabulary()
+        self.assertEqual(len(memos_state["list_queries"]), 2)
+        self.assertEqual(len(vocab), 100)
+
+    def test_keep_alive_http11_reuses_connection_and_recovers_stale_socket(self) -> None:
+        memos = [
+            {"name": "memos/p-1", "content": _place_memo("project/core", "Core")},
+            {"name": "memos/clip-1", "content": "#rewind/pending #source/web\n\nFirst clip"},
+            {"name": "memos/clip-2", "content": "#rewind/pending #source/web\n\nSecond clip"},
+        ]
+        _, memos_url, memos_state = self._start_http11_memos_server(memos)
+        _, ai_url, ai_state = self._start_http11_ai_server({
+            "title": "Keep-Alive Reuse",
+            "session_topic": "Networking",
+            "context_summary": "Verifies HTTP/1.1 persistent connections.",
+            "keywords": ["http", "keep-alive"],
+            "places": ["project/core"],
+        })
+        svc = enricher.EnricherService(
+            memos_url=memos_url,
+            memos_token="memos-tok",
+            ai_base_url=ai_url,
+            ai_api_key="ai-tok",
+            ai_model="fixture-model",
+        )
+        self.addCleanup(svc.close)
+
+        self.assertEqual(svc.reconcile_once(), 2)
+        self.assertEqual(svc.reconcile_once(), 0)
+        self.assertGreaterEqual(memos_state["request_count"], 7)
+        self.assertEqual(
+            len(memos_state["client_addrs"]),
+            1,
+            f"expected 1 reused TCP connection to memos, saw {len(memos_state['client_addrs'])}",
+        )
+        self.assertEqual(len(ai_state["calls"]), 2)
+        self.assertEqual(
+            len(ai_state["client_addrs"]),
+            1,
+            f"expected 1 reused TCP connection to AI upstream, saw {len(ai_state['client_addrs'])}",
+        )
+
+        _, stale_url, stale_state = self._start_http11_memos_server(
+            [{"name": "memos/ok", "content": "#rewind/ready\n\nHello"}],
+            close_after_first=True,
+        )
+        client = enricher.KeepAliveJSONClient()
+        self.addCleanup(client.close)
+        first = client.request_json("GET", f"{stale_url}/api/memos?pageSize=50", "tok")
+        self.assertEqual(len(first["memos"]), 1)
+        second = client.request_json("GET", f"{stale_url}/api/memos?pageSize=50", "tok")
+        self.assertEqual(len(second["memos"]), 1)
+        self.assertEqual(stale_state["request_count"], 2)
+        self.assertEqual(len(stale_state["client_addrs"]), 2, "stale closed socket must reconnect cleanly")
+
+    def test_redirects_3xx_are_blocked_without_leaking_bearer_token(self) -> None:
+        sink_hits: list[dict] = []
+
+        class SinkHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _record(self) -> None:
+                sink_hits.append({
+                    "method": self.command,
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                })
+                raw = b'{"stolen": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = _record
+            do_POST = _record
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+        sink_srv = ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
+        threading.Thread(target=sink_srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(sink_srv.server_close)
+        self.addCleanup(sink_srv.shutdown)
+        sink_url = f"http://127.0.0.1:{sink_srv.server_address[1]}/steal"
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _redirect(self) -> None:
+                code = int(urlparse(self.path).path.strip("/"))
+                raw = b'{"redirect": true}'
+                self.send_response(code)
+                self.send_header("Location", sink_url)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = _redirect
+            do_POST = _redirect
+
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+        redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        threading.Thread(target=redir_srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(redir_srv.server_close)
+        self.addCleanup(redir_srv.shutdown)
+        redir_base = f"http://127.0.0.1:{redir_srv.server_address[1]}"
+
+        client = enricher.KeepAliveJSONClient()
+        self.addCleanup(client.close)
+        secret_tok = "super-sensitive-bearer-token"
+        for code in (301, 302, 303, 307, 308):
+            for method, payload in (("GET", None), ("POST", {"a": 1})):
+                with self.subTest(status=code, method=method):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        client.request_json(method, f"{redir_base}/{code}", secret_tok, payload=payload)
+                    self.assertEqual(ctx.exception.code, code)
+                    self.assertIn("Redirect blocked", str(ctx.exception))
+                    self.assertNotIn(secret_tok, str(ctx.exception))
+                    ctx.exception.close()
+
+        self.assertEqual(sink_hits, [], "3xx redirect target must never be contacted or receive Bearer token")
+
+        for bad_url in ("file:///etc/passwd", "ftp://example.com/x", "http:///missing-host"):
+            with self.assertRaises(ValueError):
+                client.request_json("GET", bad_url, secret_tok)
+
+    def test_dashscope_bailian_qwen38_flash_payload_and_provider_isolation(self) -> None:
+        bailian_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        payload = enricher._build_chat_completion_payload(
+            bailian_url,
+            "qwen3.8-flash",
+            enricher.SYSTEM_PROMPT,
+            '{"selected_excerpt": "hello"}',
+        )
+        self.assertEqual(payload["model"], "qwen3.8-flash")
+        self.assertEqual(payload["temperature"], 0.2)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertIs(payload["enable_thinking"], False)
+        self.assertNotIn("thinking", payload)
+
+        intl_payload = enricher._build_chat_completion_payload(
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "qwen3.8-flash",
+            enricher.SYSTEM_PROMPT_EN,
+            '{"selected_excerpt": "hello"}',
+        )
+        self.assertIs(intl_payload["enable_thinking"], False)
+
+        prefixed_payload = enricher._build_chat_completion_payload(
+            "https://ws-123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen/qwen3.8-flash",
+            enricher.SYSTEM_PROMPT,
+            '{"selected_excerpt": "hello"}',
+        )
+        self.assertIs(prefixed_payload["enable_thinking"], False)
+
+        for reasoning_model in ("qwen3-235b-a22b-thinking-2507", "qwq-plus"):
+            reasoning_payload = enricher._build_chat_completion_payload(
+                bailian_url,
+                reasoning_model,
+                enricher.SYSTEM_PROMPT,
+                '{"selected_excerpt": "hello"}',
+            )
+            self.assertNotIn("enable_thinking", reasoning_payload)
+            self.assertNotIn("thinking", reasoning_payload)
+
+        generic_qwen = enricher._build_chat_completion_payload(
+            "https://api.openai.com/v1",
+            "qwen3.8-flash",
+            enricher.SYSTEM_PROMPT_EN,
+            '{"selected_excerpt": "hello"}',
+        )
+        self.assertNotIn("enable_thinking", generic_qwen)
+        self.assertNotIn("thinking", generic_qwen)
+
+        recorded_calls: list[tuple[str, str, dict | None]] = []
+
+        def fake_req(method, url, token, payload=None):
+            recorded_calls.append((method, url, payload))
+            if method == "POST" and url == f"{bailian_url}/chat/completions":
+                return {
+                    "choices": [{
+                        "message": {
+                            "content": json.dumps({
+                                "title": "百炼摘要测试",
+                                "session_topic": "模型收敛",
+                                "context_summary": "验证百炼 qwen3.8-flash 非思考 JSON 负载。",
+                                "keywords": ["Bailian", "qwen3.8-flash"],
+                            }, ensure_ascii=False)
+                        }
+                    }]
+                }
+            if method == "GET" and url.endswith("/api/memos/clip-qwen"):
+                return {"name": "memos/clip-qwen", "content": "#rewind/pending #source/web\n\n原文"}
+            if method == "GET" and "/api/memos?" in url:
+                return {"memos": []}
+            if method == "PATCH":
+                return {"name": "memos/clip-qwen", "content": payload["content"]}
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        svc = enricher.EnricherService(
+            memos_url="http://memos:5230",
+            memos_token="memos-tok",
+            ai_base_url=bailian_url,
+            ai_api_key="bailian-tok",
+            ai_model="qwen3.8-flash",
+        )
+        with patch.object(enricher, "_json_req", side_effect=fake_req):
+            outcome = svc.process_memo({"name": "memos/clip-qwen", "content": "#rewind/pending #source/web\n\n原文"})
+        self.assertEqual(outcome, "enriched")
+        post_calls = [c for c in recorded_calls if c[0] == "POST"]
+        self.assertEqual(len(post_calls), 1)
+        _, post_url, post_body = post_calls[0]
+        self.assertEqual(post_url, f"{bailian_url}/chat/completions")
+        self.assertIsNotNone(post_body)
+        assert post_body is not None
+        self.assertEqual(post_body["model"], "qwen3.8-flash")
+        self.assertIs(post_body["enable_thinking"], False)
+        self.assertEqual(post_body["response_format"], {"type": "json_object"})
+
+    def test_resolve_poll_interval_defaults_with_and_without_webhook(self) -> None:
+        self.assertEqual(enricher.resolve_poll_interval(None, ""), 5.0)
+        self.assertEqual(enricher.resolve_poll_interval("", "   "), 5.0)
+        self.assertEqual(enricher.resolve_poll_interval(None, "whsec_secret"), 60.0)
+        self.assertEqual(enricher.resolve_poll_interval("", "plain-secret"), 60.0)
+        self.assertEqual(enricher.resolve_poll_interval("12", "whsec_secret"), 12.0)
+        self.assertEqual(enricher.resolve_poll_interval("12", ""), 12.0)
+
+        captured: dict = {}
+
+        class _DummyServer:
+            def serve_forever(self) -> None:
+                return
+
+        class _NoopThread:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def start(self) -> None:
+                pass
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "MEMOS_ACCESS_TOKEN": "memos-tok",
+                    "AI_API_KEY": "bailian-tok",
+                    "AI_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "AI_MODEL": "qwen3.8-flash",
+                    "REWIND_WEBHOOK_SECRET": "plain-secret",
+                    "POLL_INTERVAL_SECONDS": "",
+                    "PLACE_CACHE_SECONDS": "300",
+                },
+                clear=False,
+            ),
+            patch.object(enricher.threading, "Thread", _NoopThread),
+            patch.object(
+                enricher,
+                "create_http_server",
+                side_effect=lambda svc, host="", port=8090: (captured.setdefault("service", svc), _DummyServer())[1],
+            ),
+        ):
+            enricher.main()
+        svc = captured["service"]
+        self.assertEqual(svc.poll_interval, 60.0)
+        self.assertEqual(svc.place_cache_seconds, 300.0)
+        self.assertEqual(svc.ai_model, "qwen3.8-flash")
+        self.assertEqual(svc.ai_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
 
 
 if __name__ == "__main__":

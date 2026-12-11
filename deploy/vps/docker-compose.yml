@@ -2,6 +2,13 @@ services:
   memos:
     image: ${MEMOS_IMAGE:-neosmemo/memos:26.11.0}
     restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "${MEMOS_BIND_ADDR:-127.0.0.1}:${MEMOS_PORT:-5230}:5230"
     volumes:
@@ -16,6 +23,13 @@ services:
   rewind-enricher:
     build: ./enricher
     restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.5"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       memos:
         condition: service_healthy
@@ -29,7 +43,8 @@ services:
       AI_MODEL: ${AI_MODEL:-deepseek-flash}
       REWIND_SUMMARY_LANGUAGE: ${REWIND_SUMMARY_LANGUAGE:-auto}
       REWIND_WEBHOOK_SECRET: ${REWIND_WEBHOOK_SECRET:-}
-      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-5}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-}
+      PLACE_CACHE_SECONDS: ${PLACE_CACHE_SECONDS:-300}
       PORT: "8090"
     healthcheck:
       test:
