@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 package enum ConversationContextSlicer {
@@ -42,7 +47,14 @@ package enum ConversationContextSlicer {
     }
 
     package static func normalizeLineEndings(_ text: String) -> String {
-        text
+        // Use memchr for native UTF-8 Strings and Foundation literal search for bridged UTF-16 NSStrings
+        // (calling text.utf8.contains on bridged NSStrings from JSONSerialization forces per-byte UTF-16 transcoding).
+        let hasCarriageReturn = text.utf8.withContiguousStorageIfAvailable { buffer in
+            guard let base = buffer.baseAddress, !buffer.isEmpty else { return false }
+            return memchr(base, 0x0D, buffer.count) != nil
+        } ?? (text.range(of: "\r", options: .literal) != nil)
+        guard hasCarriageReturn else { return text }
+        return text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
     }

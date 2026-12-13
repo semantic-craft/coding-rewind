@@ -201,12 +201,167 @@ public struct AntigravityCaptureContext: Sendable {
             throw CocoaError(.fileReadTooLarge)
         }
         guard !bytes.isEmpty else { return [] }
-        return bytes.split(separator: 0x0a).compactMap { line in
-            guard !line.isEmpty,
-                  let record = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else {
-                return nil
+        var messages: [ConversationContextSlicer.Message] = []
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let total = raw.count
+            var offset = 0
+            while offset < total {
+                let start = base.advanced(by: offset)
+                let remaining = total - offset
+                let length: Int
+                if let newline = memchr(start, 0x0a, remaining) {
+                    length = UnsafeRawPointer(start).distance(to: UnsafeRawPointer(newline))
+                    offset += length + 1
+                } else {
+                    length = remaining
+                    offset = total
+                }
+                guard length > 0, Self.mightYieldMessage(start, count: length) else { continue }
+                autoreleasepool {
+                    let slice = Data(
+                        bytesNoCopy: UnsafeMutableRawPointer(mutating: start),
+                        count: length,
+                        deallocator: .none
+                    )
+                    guard let record = (try? JSONSerialization.jsonObject(with: slice)) as? [String: Any],
+                          let message = try? parseMessage(record: record) else {
+                        return
+                    }
+                    messages.append(message)
+                }
             }
-            return try? parseMessage(record: record)
         }
+        return messages
+    }
+
+    @inline(__always)
+    private static func loadSIMD16(_ base: UnsafePointer<UInt8>, at offset: Int) -> SIMD16<UInt8> {
+        UnsafeRawPointer(base).loadUnaligned(fromByteOffset: offset, as: SIMD16<UInt8>.self)
+    }
+
+    @inline(__always)
+    private static func matchLiteral(
+        _ ptr: UnsafePointer<UInt8>,
+        _ count: Int,
+        at offset: Int,
+        _ literal: StaticString
+    ) -> Bool {
+        let length = literal.utf8CodeUnitCount
+        guard offset >= 0, offset + length <= count else { return false }
+        return memcmp(ptr.advanced(by: offset), literal.utf8Start, length) == 0
+    }
+
+    // Fail-open RFC-8259 byte pre-filter: returns true whenever a JSON line contains `\u`
+    // (which could escape a target key/value), literal `"USER_INPUT"`, or an assistant step
+    // type (`"PLANNER_RESPONSE"`/`"MODEL_OUTPUT"`) alongside `"content"`, `"text"`, or `"userInput"`.
+    package static func mightYieldMessage(_ ptr: UnsafePointer<UInt8>, count: Int) -> Bool {
+        guard count >= 2 else { return false }
+
+        let vBackslash = SIMD16<UInt8>(repeating: 0x5C)
+        let vLowerU = SIMD16<UInt8>(repeating: 0x75)
+        let vUnder = SIMD16<UInt8>(repeating: 0x5F)
+        let vCapI = SIMD16<UInt8>(repeating: 0x49)
+        let vCapR = SIMD16<UInt8>(repeating: 0x52)
+        let vCapO = SIMD16<UInt8>(repeating: 0x4F)
+
+        var sawAssistantType = false
+        var i = 0
+        let limit1 = count - 16
+        while i < limit1 {
+            let v0 = loadSIMD16(ptr, at: i)
+            let v1 = loadSIMD16(ptr, at: i + 1)
+            let hitU = (v0 .== vBackslash) .& (v1 .== vLowerU)
+            let hitType = (v0 .== vUnder) .& ((v1 .== vCapI) .| (v1 .== vCapR) .| (v1 .== vCapO))
+            let hit = hitU .| hitType
+            if any(hit) {
+                for lane in 0..<16 where hit[lane] {
+                    let k = i + lane
+                    if ptr[k] == 0x5C {
+                        return true
+                    }
+                    let b1 = ptr[k + 1]
+                    if b1 == 0x49 {
+                        if matchLiteral(ptr, count, at: k - 5, #""USER_INPUT""#) {
+                            return true
+                        }
+                    } else if b1 == 0x52 {
+                        if matchLiteral(ptr, count, at: k - 8, #""PLANNER_RESPONSE""#) {
+                            sawAssistantType = true
+                        }
+                    } else if b1 == 0x4F {
+                        if matchLiteral(ptr, count, at: k - 6, #""MODEL_OUTPUT""#) {
+                            sawAssistantType = true
+                        }
+                    }
+                }
+            }
+            i += 16
+        }
+        let tailEnd1 = count - 1
+        while i < tailEnd1 {
+            let b0 = ptr[i]
+            if b0 == 0x5C && ptr[i + 1] == 0x75 {
+                return true
+            }
+            if b0 == 0x5F {
+                let b1 = ptr[i + 1]
+                if b1 == 0x49 && matchLiteral(ptr, count, at: i - 5, #""USER_INPUT""#) {
+                    return true
+                } else if b1 == 0x52 && matchLiteral(ptr, count, at: i - 8, #""PLANNER_RESPONSE""#) {
+                    sawAssistantType = true
+                } else if b1 == 0x4F && matchLiteral(ptr, count, at: i - 6, #""MODEL_OUTPUT""#) {
+                    sawAssistantType = true
+                }
+            }
+            i += 1
+        }
+
+        guard sawAssistantType else { return false }
+
+        let vQuote = SIMD16<UInt8>(repeating: 0x22)
+        let vC = SIMD16<UInt8>(repeating: 0x63)
+        let vO = SIMD16<UInt8>(repeating: 0x6F)
+        let vT = SIMD16<UInt8>(repeating: 0x74)
+        let vE = SIMD16<UInt8>(repeating: 0x65)
+        let vS = SIMD16<UInt8>(repeating: 0x73)
+
+        var j = 0
+        let limit2 = count - 17
+        while j < limit2 {
+            let v0 = loadSIMD16(ptr, at: j)
+            let v1 = loadSIMD16(ptr, at: j + 1)
+            let v2 = loadSIMD16(ptr, at: j + 2)
+            let hit = (v0 .== vQuote) .& (
+                ((v1 .== vC) .& (v2 .== vO))
+                .| ((v1 .== vT) .& (v2 .== vE))
+                .| ((v1 .== vLowerU) .& (v2 .== vS))
+            )
+            if any(hit) {
+                for lane in 0..<16 where hit[lane] {
+                    let k = j + lane
+                    let b1 = ptr[k + 1]
+                    if b1 == 0x63 {
+                        if matchLiteral(ptr, count, at: k, #""content""#) { return true }
+                    } else if b1 == 0x74 {
+                        if matchLiteral(ptr, count, at: k, #""text""#) { return true }
+                    } else if b1 == 0x75 {
+                        if matchLiteral(ptr, count, at: k, #""userInput""#) { return true }
+                    }
+                }
+            }
+            j += 16
+        }
+        let tailEnd2 = count - 5
+        while j < tailEnd2 {
+            if ptr[j] == 0x22 {
+                let b1 = ptr[j + 1]
+                if b1 == 0x63 && matchLiteral(ptr, count, at: j, #""content""#) { return true }
+                if b1 == 0x74 && matchLiteral(ptr, count, at: j, #""text""#) { return true }
+                if b1 == 0x75 && matchLiteral(ptr, count, at: j, #""userInput""#) { return true }
+            }
+            j += 1
+        }
+        return false
     }
 }
