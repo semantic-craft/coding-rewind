@@ -40,6 +40,12 @@ DOM_COLLECTION_ARRAY_METHOD_RE = re.compile(
     r"(?:\.childNodes|\.children|\bgetClientRects\s*\(\s*\))\s*\??\.\s*(?:some|map|filter|forEach|reduce|find)\s*\("
 )
 MENU_BAR_EXTRA_RE = re.compile(r"\bMenuBarExtra\b")
+AX_IDENTIFIER_CALL_RE = re.compile(
+    r"(?:\.\s*accessibilityIdentifier|\bsetAccessibilityIdentifier)\s*\("
+)
+AXID_STATIC_LITERAL_DEF_RE = re.compile(
+    r'\b(?:static\s+let|case)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*String)?\s*=\s*"([^"\\\n]*)"'
+)
 UNSAFE_HTML_SINK_RE = re.compile(
     r"(?:\.\s*(?:innerHTML|outerHTML)\s*=(?!=)|\.\s*insertAdjacentHTML\s*\(|\bdocument\s*\.\s*write\s*\()"
 )
@@ -68,6 +74,16 @@ def mask_c_like(text: str) -> str:
         lambda m: "".join("\n" if ch == "\n" else " " for ch in m.group(0)),
         text,
     )
+
+
+def mask_c_like_comments(text: str) -> str:
+    def _replace(m: re.Match[str]) -> str:
+        token = m.group(0)
+        if token.startswith("//") or token.startswith("/*"):
+            return "".join("\n" if ch == "\n" else " " for ch in token)
+        return token
+
+    return C_LIKE_COMMENT_OR_STRING_RE.sub(_replace, text)
 
 
 def walk_tree_files(root: Path, subdirs: tuple[str, ...]) -> list[Path]:
@@ -761,6 +777,73 @@ def check_wire_contract_parity(root: Path) -> list[str]:
     return errors
 
 
+def check_centralized_ax_identifiers(root: Path) -> list[str]:
+    errors: list[str] = []
+    registry_rel = "Sources/CodingRewindApp/AccessibilityID.swift"
+    registry_path = root / registry_rel
+    if not registry_path.is_file():
+        errors.append(
+            fmt_fail(
+                registry_rel,
+                1,
+                "AccessibilityID.swift registry is missing",
+                "create Sources/CodingRewindApp/AccessibilityID.swift defining package enum AXID",
+            )
+        )
+    else:
+        registry_text = read_utf8(registry_path)
+        if registry_text is not None:
+            uncommented = mask_c_like_comments(registry_text)
+            idx = LineIndex(uncommented)
+            seen_literals: dict[str, tuple[int, str]] = {}
+            for m in AXID_STATIC_LITERAL_DEF_RE.finditer(uncommented):
+                ident = m.group(1)
+                value = m.group(2)
+                lineno = idx.line_of(m.start())
+                if value in seen_literals:
+                    first_line, first_ident = seen_literals[value]
+                    errors.append(
+                        fmt_fail(
+                            registry_rel,
+                            lineno,
+                            f"duplicate static AX identifier literal '{value}' on '{ident}' (already defined on '{first_ident}' at line {first_line})",
+                            "reuse the existing AXID constant or assign a unique identifier string",
+                        )
+                    )
+                else:
+                    seen_literals[value] = (lineno, ident)
+
+    for rel in walk_tree_files(root, ("Sources/CodingRewindApp",)):
+        if rel.suffix != ".swift":
+            continue
+        rel_posix = rel.as_posix()
+        if rel_posix == registry_rel:
+            continue
+        text = read_utf8(root / rel)
+        if text is None:
+            continue
+        masked = mask_c_like(text)
+        uncommented = mask_c_like_comments(text)
+        idx = LineIndex(masked)
+        for m in AX_IDENTIFIER_CALL_RE.finditer(masked):
+            extracted = _extract_balanced_parens(masked, m.end() - 1)
+            if extracted is None:
+                continue
+            _, close_pos = extracted
+            arg_expr = uncommented[m.end() : close_pos - 1]
+            if '"' in arg_expr:
+                errors.append(
+                    fmt_fail(
+                        rel_posix,
+                        idx.line_of(m.start()),
+                        "raw string literal inside accessibility identifier call is forbidden outside AccessibilityID.swift",
+                        "define the identifier in Sources/CodingRewindApp/AccessibilityID.swift and reference AXID.*",
+                    )
+                )
+
+    return errors
+
+
 def run_all_checks(root: Path) -> list[str]:
     violations: list[str] = []
     violations.extend(check_no_tooltip_in_app(root))
@@ -769,6 +852,7 @@ def run_all_checks(root: Path) -> list[str]:
     violations.extend(check_no_dom_collection_array_methods(root))
     violations.extend(check_antigravity_pane_boundaries(root))
     violations.extend(check_wire_contract_parity(root))
+    violations.extend(check_centralized_ax_identifiers(root))
     return violations
 
 

@@ -236,7 +236,7 @@ public struct SettingsRootView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("settings.navigation.\(page.rawValue)")
+                        .accessibilityIdentifier(AXID.Settings.navigation(page))
                     }
                 }
                 .padding(12)
@@ -314,7 +314,8 @@ public struct SettingsRootView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                     .frame(minWidth: 136)
-                    .accessibilityIdentifier("settings.language")
+                    .accessibilityLabel(AppStrings.displayLanguageTitle(in: lang))
+                    .accessibilityIdentifier(AXID.Settings.language)
                 }
             }
 
@@ -335,7 +336,7 @@ public struct SettingsRootView: View {
                                     loginItemController.openSystemSettings()
                                 }
                                 .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier("settings.openLoginItems")
+                                .accessibilityIdentifier(AXID.Settings.openLoginItems)
                             }
                             Toggle(
                                 AppStrings.launchAtLoginTitle(in: lang),
@@ -347,7 +348,7 @@ public struct SettingsRootView: View {
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .disabled(isUnavailable)
-                            .accessibilityIdentifier("settings.launchAtLogin")
+                            .accessibilityIdentifier(AXID.Settings.launchAtLogin)
                         }
                     }
                     if let error = loginItemController.errorMessage {
@@ -366,7 +367,7 @@ public struct SettingsRootView: View {
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .accessibilityIdentifier("settings.dock")
+                    .accessibilityIdentifier(AXID.Settings.dock)
                 }
                 if let error = appearance.errorMessage {
                     Text(error).foregroundStyle(.red)
@@ -389,7 +390,7 @@ public struct SettingsRootView: View {
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .accessibilityIdentifier("settings.menuBar.recentClips")
+                    .accessibilityIdentifier(AXID.Settings.menuBarRecentClips)
                 }
             }
             SettingsSection(AppStrings.menuBarSectionTitle(in: lang)) {
@@ -404,6 +405,7 @@ public struct SettingsRootView: View {
                         }
                     }
                     .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.Settings.openMenuBarSettings)
                 }
             }
         }
@@ -424,7 +426,7 @@ public struct SettingsRootView: View {
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .accessibilityIdentifier("settings.selectionPopup")
+                    .accessibilityIdentifier(AXID.Settings.selectionPopup)
                 }
             }
             CaptureSettingsView(coordinator: coordinator, appearance: appearance)
@@ -448,7 +450,7 @@ public struct SettingsRootView: View {
                     coordinator.openURL(AppStrings.deploymentGuideURL)
                 }
                 .buttonStyle(.link)
-                .accessibilityIdentifier("settings.deploymentGuide")
+                .accessibilityIdentifier(AXID.Settings.deploymentGuide)
             }
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -469,7 +471,7 @@ public struct SettingsRootView: View {
                         )
                         .textFieldStyle(.roundedBorder)
                         .disabled(connectionState.isURLManaged)
-                        .accessibilityIdentifier("settings.memosURL")
+                        .accessibilityIdentifier(AXID.Settings.memosURL)
                         Button(AppStrings.getTokenButton(in: lang)) {
                             if let url = connectionDraft.consoleURL {
                                 coordinator.openURL(url)
@@ -477,7 +479,7 @@ public struct SettingsRootView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .disabled(connectionDraft.consoleURL == nil)
-                        .accessibilityIdentifier("settings.openMemosConsole")
+                        .accessibilityIdentifier(AXID.Settings.openMemosConsole)
                     }
                 }
                 Divider()
@@ -496,7 +498,7 @@ public struct SettingsRootView: View {
                     )
                     .textFieldStyle(.roundedBorder)
                     .disabled(connectionState.isTokenManaged)
-                    .accessibilityIdentifier("settings.memosToken")
+                    .accessibilityIdentifier(AXID.Settings.memosToken)
                 }
                 SettingsRow("", layout: .field) {
                     HStack(spacing: 8) {
@@ -510,7 +512,7 @@ public struct SettingsRootView: View {
                             connectionDraft.isVerifying
                                 || (connectionState.isURLManaged && connectionState.isTokenManaged)
                         )
-                        .accessibilityIdentifier("settings.saveConnection")
+                        .accessibilityIdentifier(AXID.Settings.saveConnection)
                         if connectionDraft.isVerifying {
                             ProgressView().controlSize(.small)
                             Text(AppStrings.verifyingConnection(in: lang))
@@ -522,17 +524,20 @@ public struct SettingsRootView: View {
                     Text(saveMessage)
                         .foregroundStyle(connectionDraft.saveFailed ? Color.red : Color.secondary)
                         .textSelection(.enabled)
+                        .accessibilityIdentifier(AXID.Settings.connectionSaveMessage)
                 }
             }
             SettingsSection(AppStrings.syncSectionTitle(in: lang)) {
                 SettingsRow(AppStrings.syncClipsRowTitle(in: lang)) {
                     Button(AppStrings.syncNow(in: lang)) { onCommand(.refreshHotStream) }
                         .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier(AXID.Settings.syncNow)
                 }
                 Text(coordinator.bannerMessage ?? AppStrings.defaultSyncBannerHint(in: lang))
                     .font(.callout)
                     .foregroundStyle(coordinator.isErrorBanner ? Color.orange : Color.secondary)
                     .textSelection(.enabled)
+                    .accessibilityIdentifier(AXID.Settings.banner)
             }
         }
     }
@@ -598,13 +603,13 @@ public struct SettingsRootView: View {
                                 onCommand(.uninstallAntigravityPlugin)
                             }
                             .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier("settings.antigravityUninstall")
+                            .accessibilityIdentifier(AXID.Settings.antigravityUninstall)
                         }
                         Button(AppStrings.installOrRepairShortButton(in: lang)) {
                             onCommand(.installOrRepairPlugin)
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("settings.antigravityInstallOrRepair")
+                        .accessibilityIdentifier(AXID.Settings.antigravityInstallOrRepair)
                     }
                 }
                 Divider()
@@ -618,13 +623,13 @@ public struct SettingsRootView: View {
                             copyCDPLaunchCommand()
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("settings.antigravityCopyLaunchCommand")
+                        .accessibilityIdentifier(AXID.Settings.antigravityCopyLaunchCommand)
 
                         Button(AppStrings.recheckDiagnosticsButton(in: lang)) {
                             onCommand(.refreshAntigravityDiagnostics)
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("settings.antigravityRecheckDiagnostics")
+                        .accessibilityIdentifier(AXID.Settings.antigravityRecheckDiagnostics)
                     }
                 }
                 if let diagnostics = coordinator.antigravityDiagnostics {
@@ -632,11 +637,11 @@ public struct SettingsRootView: View {
                         Text(AppStrings.antigravityNodeRuntimeSummary(diagnostics, in: lang))
                             .font(.callout)
                             .foregroundStyle(diagnostics.nodeRequirementSatisfied ? Color.secondary : Color.orange)
-                            .accessibilityIdentifier("settings.antigravityNodeStatus")
+                            .accessibilityIdentifier(AXID.Settings.antigravityNodeStatus)
                         Text(AppStrings.antigravityCDPPortSummary(diagnostics, in: lang))
                             .font(.callout)
                             .foregroundStyle(Color.secondary)
-                            .accessibilityIdentifier("settings.antigravityCDPStatus")
+                            .accessibilityIdentifier(AXID.Settings.antigravityCDPStatus)
                     }
                 }
             }
@@ -652,7 +657,7 @@ public struct SettingsRootView: View {
                         onCommand(.installOrRepairDSHPlugin)
                     }
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("settings.dshInstallOrRepair")
+                    .accessibilityIdentifier(AXID.Settings.dshInstallOrRepair)
                 }
             }
             SettingsSection(AppStrings.accessibilitySectionTitle(in: lang)) {
@@ -664,6 +669,7 @@ public struct SettingsRootView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .accessibilityLabel(AppStrings.recheckPermissionAccessibilityLabel(in: lang))
+                        .accessibilityIdentifier(AXID.Settings.recheckPermission)
                     } else {
                         HStack(spacing: 8) {
                             Button(AppStrings.openSystemSettingsButton(in: lang)) {
@@ -672,13 +678,14 @@ public struct SettingsRootView: View {
                             }
                             .rewindButtonRole(.secondary)
                             .accessibilityLabel(AppStrings.openSystemSettingsAccessibilityLabel(in: lang))
+                            .accessibilityIdentifier(AXID.Settings.openSystemSettings)
 
                             Button(AppStrings.resetStaleApprovalButton(in: lang)) {
                                 onCommand(.resetAccessibility)
                                 permissionState.refresh()
                             }
                             .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier("settings.resetAccessibility")
+                            .accessibilityIdentifier(AXID.Settings.resetAccessibility)
                         }
                     }
                 }
@@ -706,7 +713,7 @@ public struct SettingsRootView: View {
                             onCommand(.installOrRepairPlugin)
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("settings.mcpInstallOrRepair")
+                        .accessibilityIdentifier(AXID.Settings.mcpInstallOrRepair)
                     }
                     Button(
                         didCopyMCPConfig
@@ -716,7 +723,7 @@ public struct SettingsRootView: View {
                         copyMCPConfiguration()
                     }
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("settings.copyMCPConfig")
+                    .accessibilityIdentifier(AXID.Settings.copyMCPConfig)
                 }
             }
             Text(AppStrings.mcpConfigCompatibilityCaption(in: lang))
@@ -747,7 +754,14 @@ public struct SettingsRootView: View {
                 .pickerStyle(.segmented)
                 .id(lang)
                 .disabled(coordinator.isAIAccessManagedByEnvironment)
-                .accessibilityIdentifier("settings.aiAccessMode")
+                .accessibilityLabel(AppStrings.aiAccessPermissionRowTitle(in: lang))
+                .accessibilityIdentifier(AXID.Settings.aiAccessMode)
+                .accessibilityValue(
+                    AXID.SemanticValue.settingsAIAccessMode(
+                        mode: coordinator.aiAccessMode,
+                        envManaged: coordinator.isAIAccessManagedByEnvironment
+                    )
+                )
             }
         }
     }
@@ -774,7 +788,7 @@ public struct SettingsRootView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
-                        .accessibilityIdentifier("settings.about.version")
+                        .accessibilityIdentifier(AXID.Settings.aboutVersion)
                         Text(AppStrings.aboutSummary(in: lang))
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -786,14 +800,14 @@ public struct SettingsRootView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .accessibilityLabel(AppStrings.aboutGitHubRepoAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier("settings.about.github")
+                        .accessibilityIdentifier(AXID.Settings.aboutGitHub)
 
                         Button(AppStrings.aboutReleaseNotesButton(in: lang)) {
                             AppAboutMetadata.openReleaseNotes(using: coordinator)
                         }
                         .rewindButtonRole(.secondary)
                         .accessibilityLabel(AppStrings.aboutReleaseNotesAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier("settings.about.releases")
+                        .accessibilityIdentifier(AXID.Settings.aboutReleases)
                     }
                 }
             }
@@ -827,13 +841,13 @@ public struct SettingsRootView: View {
                                     }
                                 }
                                 .rewindButtonRole(.primary)
-                                .accessibilityIdentifier("settings.restartToUpdate")
+                                .accessibilityIdentifier(AXID.Settings.restartToUpdate)
                             case .manualDownloadRequired(let candidate, _):
                                 Button(AppStrings.viewReleaseOnGitHubButton(in: lang)) {
                                     updater.openReleasePage(candidate)
                                 }
                                 .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier("settings.viewReleaseOnGitHub")
+                                .accessibilityIdentifier(AXID.Settings.viewReleaseOnGitHub)
 
                                 Button(AppStrings.checkForUpdatesButton(isBusy: false, in: lang)) {
                                     Task { @MainActor in
@@ -841,7 +855,7 @@ public struct SettingsRootView: View {
                                     }
                                 }
                                 .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier("settings.checkForUpdates")
+                                .accessibilityIdentifier(AXID.Settings.checkForUpdates)
                             default:
                                 Button(AppStrings.checkForUpdatesButton(isBusy: isBusy, in: lang)) {
                                     Task { @MainActor in
@@ -850,7 +864,7 @@ public struct SettingsRootView: View {
                                 }
                                 .rewindButtonRole(.secondary)
                                 .disabled(isBusy)
-                                .accessibilityIdentifier("settings.checkForUpdates")
+                                .accessibilityIdentifier(AXID.Settings.checkForUpdates)
                             }
                         }
                     }
@@ -868,7 +882,7 @@ public struct SettingsRootView: View {
                         )
                         .labelsHidden()
                         .toggleStyle(.switch)
-                        .accessibilityIdentifier("settings.autoUpdate")
+                        .accessibilityIdentifier(AXID.Settings.autoUpdate)
                     }
                 }
             }
@@ -976,7 +990,8 @@ private struct CaptureSettingsView: View {
                     }
                 }
                 .labelsHidden()
-                .accessibilityIdentifier("settings.capture.place")
+                .accessibilityLabel(label("默认落位", "Default Place"))
+                .accessibilityIdentifier(AXID.Settings.capturePlace)
             }
             Divider()
             SettingsRow(
@@ -985,7 +1000,7 @@ private struct CaptureSettingsView: View {
             ) {
                 TextField(label("默认标签", "Default Tags"), text: $tags)
                     .labelsHidden()
-                    .accessibilityIdentifier("settings.capture.tags")
+                    .accessibilityIdentifier(AXID.Settings.captureTags)
             }
             Divider()
             let contextTitle = label("随片段保存对话脉络", "Save Conversation Context")
@@ -993,7 +1008,7 @@ private struct CaptureSettingsView: View {
                 Toggle(contextTitle, isOn: $includeContext)
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .accessibilityIdentifier("settings.capture.context")
+                    .accessibilityIdentifier(AXID.Settings.captureContext)
             }
             Divider()
             let aiTitle = label("用 AI 生成摘要并自动落位", "Use AI to Summarize and Place Clips")
@@ -1001,7 +1016,7 @@ private struct CaptureSettingsView: View {
                 Toggle(aiTitle, isOn: $enrichWithAI)
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .accessibilityIdentifier("settings.capture.ai")
+                    .accessibilityIdentifier(AXID.Settings.captureAI)
             }
             if hasInvalidTags {
                 Text(label("请使用普通标签。来源、状态和位置标签有各自的设置。", "Use ordinary tags. Source, status, and place tags are managed separately."))
@@ -1014,7 +1029,7 @@ private struct CaptureSettingsView: View {
             }
             .rewindButtonRole(.primary)
             .disabled(hasInvalidTags || preferences == appearance.captureDefaults)
-            .accessibilityIdentifier("settings.capture.save")
+            .accessibilityIdentifier(AXID.Settings.captureSave)
         }
         .task {
             if places.isEmpty {
@@ -1128,13 +1143,16 @@ private struct SettingsShortcutRow: View {
                     .shortcutValidation { shortcuts.validate($0, for: action) }
                     .keyboardShortcutsConflictPolicy(.init(systemShortcut: .block))
                     .id(language)
+                    .accessibilityIdentifier(AXID.Settings.shortcutRecorder(action))
                 Button(AppStrings.restoreDefaultButton(in: language)) {
                     shortcuts.restoreDefault(for: action)
                 }
                 .rewindButtonRole(.secondary)
+                .accessibilityIdentifier(AXID.Settings.shortcutRestoreDefault(action))
                 if case .failed = shortcuts.state(for: action) {
                     Button(AppStrings.retryButton(in: language)) { shortcuts.retry(action) }
                         .rewindButtonRole(.secondary)
+                        .accessibilityIdentifier(AXID.Settings.shortcutRetry(action))
                 }
             }
         }

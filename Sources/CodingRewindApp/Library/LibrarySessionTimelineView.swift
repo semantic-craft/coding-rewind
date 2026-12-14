@@ -63,7 +63,7 @@ struct LibrarySessionTimelineView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.sessionTimeline")
+        .accessibilityIdentifier(AXID.Library.sessionTimeline)
     }
 }
 
@@ -96,7 +96,7 @@ private struct LibrarySessionRowView: View {
             .contentShape(Rectangle())
         }
         .rewindButtonRole(.toolbar).focusEffectDisabled()
-        .accessibilityIdentifier("library.session.row.\(bundle.key.rawValue)")
+        .accessibilityIdentifier(AXID.Library.sessionRow(bundle.key.rawValue))
     }
 }
 
@@ -193,13 +193,20 @@ private struct LibraryTimelineStepView: View {
                                 .font(.system(size: 13)).foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
                         }
                         .rewindButtonRole(.toolbar).focusEffectDisabled().disabled(isLocked)
+                        .accessibilityIdentifier(AXID.Library.sessionCheck(clip.id))
                         Text(clip.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Spacer(minLength: 4)
                         Text(clip.createdAt, format: .dateTime.month().day().hour().minute())
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                     if !clip.places.isEmpty {
-                        HUDPlaceChipStrip(snippetID: clip.id, refs: clip.places, title: placeTitle, language: language) { ref in
+                        HUDPlaceChipStrip(
+                            snippetID: clip.id,
+                            refs: clip.places,
+                            namespace: .libraryCard,
+                            title: placeTitle,
+                            language: language
+                        ) { ref in
                             onIntent(.removePlace(clipID: clip.id, ref: ref))
                         }
                     }
@@ -225,6 +232,8 @@ private struct LibraryTimelineStepView: View {
                         .strokeBorder(isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: isFocused ? 1.5 : 1)
                 }
                 .contentShape(Rectangle())
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(AXID.Library.sessionCard(clip.id))
                 .onTapGesture { onIntent(.focusClip(clip.id)) }
             }
         }

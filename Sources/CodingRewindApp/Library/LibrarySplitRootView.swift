@@ -57,6 +57,19 @@ struct LibrarySplitRootView: View {
             )
             .inspectorColumnWidth(min: 300, ideal: 344, max: 440)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AXID.Library.root)
+        .accessibilityValue(
+            AXID.SemanticValue.libraryRoot(
+                scope: coordinator.libraryScope,
+                layout: coordinator.libraryLayoutMode,
+                itemCount: projection.visibleItems.count,
+                selectedCount: coordinator.checkedActionableCardIDs.count,
+                compareCount: projection.compareBench.items.count,
+                tensionCount: projection.tensions.count,
+                inspectorOpen: coordinator.isLibraryInspectorPresented
+            )
+        )
         .environment(\.locale, language.locale)
     }
 
@@ -229,7 +242,7 @@ private struct LibraryTopBarView: View {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary)
                 TextField(AppStrings.librarySearchPlaceholder(in: language), text: $searchText)
                     .textFieldStyle(.plain).font(.system(size: 12.5)).focused($isSearchFocused)
-                    .accessibilityIdentifier("library.search.field")
+                    .accessibilityIdentifier(AXID.Library.searchField)
                     .onSubmit { isSearchFocused = false }
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
@@ -237,6 +250,7 @@ private struct LibraryTopBarView: View {
                     }
                     .rewindButtonRole(.toolbar).focusEffectDisabled()
                     .accessibilityLabel(AppStrings.libraryClearSearchLabel(in: language))
+                    .accessibilityIdentifier(AXID.Library.searchClear)
                 }
             }
             .padding(.horizontal, 9).padding(.vertical, 5)
@@ -256,7 +270,7 @@ private struct LibraryTopBarView: View {
                     .accessibilityLabel(AppStrings.libraryLayoutTitle(mode, in: language))
                     .help(AppStrings.libraryLayoutTitle(mode, in: language))
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("library.layout.\(mode.rawValue)")
+                    .accessibilityIdentifier(AXID.Library.layout(mode))
                 }
             }
             .padding(2)
@@ -264,7 +278,7 @@ private struct LibraryTopBarView: View {
             Button(action: onRefresh) { Image(systemName: "arrow.clockwise").frame(width: 24, height: 24) }
                 .rewindButtonRole(.toolbar).focusEffectDisabled()
                 .accessibilityLabel(AppStrings.syncNow(in: language))
-                .accessibilityIdentifier("library.toolbar.refresh")
+                .accessibilityIdentifier(AXID.Library.toolbarRefresh)
                 .help(AppStrings.syncNowHelp(in: language))
             Button(action: onToggleInspector) {
                 Image(systemName: "sidebar.right")
@@ -273,7 +287,7 @@ private struct LibraryTopBarView: View {
             }
             .rewindButtonRole(.toolbar).focusEffectDisabled()
             .accessibilityLabel(AppStrings.libraryInspectorToggleHelp(in: language))
-            .accessibilityIdentifier("library.toolbar.inspectorToggle")
+            .accessibilityIdentifier(AXID.Library.toolbarInspectorToggle)
             .help(AppStrings.libraryInspectorToggleHelp(in: language))
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -310,6 +324,7 @@ private struct LibraryStatusBannerView: View {
             Button(action: onDismiss) { Image(systemName: "xmark") }
                 .rewindButtonRole(.toolbar).focusEffectDisabled()
                 .accessibilityLabel(AppStrings.dismissBannerLabel(in: language))
+                .accessibilityIdentifier(AXID.Library.bannerDismiss)
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background((isError ? Color.orange : Color.green).opacity(0.14))
@@ -332,9 +347,12 @@ private struct LibraryDeleteConfirmBar: View {
             Text(AppStrings.deleteConfirmationMessage(count: count, allOfflinePending: allOfflinePending, in: language))
                 .font(.system(size: 12)).lineLimit(2)
             Spacer(minLength: 4)
-            Button(AppStrings.cancelButton(in: language), action: onCancel).rewindButtonRole(.secondary)
+            Button(AppStrings.cancelButton(in: language), action: onCancel)
+                .rewindButtonRole(.secondary)
+                .accessibilityIdentifier(AXID.Library.deleteConfirmCancel)
             Button(AppStrings.confirmDeleteButton(in: language), action: onConfirm)
                 .buttonStyle(RewindDestructiveButtonStyle()).disabled(isMutating)
+                .accessibilityIdentifier(AXID.Library.deleteConfirmConfirm)
         }
         .padding(9)
         .background(
@@ -342,7 +360,7 @@ private struct LibraryDeleteConfirmBar: View {
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.35), lineWidth: 1) }
         )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.deleteConfirm")
+        .accessibilityIdentifier(AXID.Library.deleteConfirm)
     }
 }
 
@@ -361,18 +379,23 @@ private struct LibraryHandoffDockView: View {
     var body: some View {
         HStack(spacing: 10) {
             Text(AppStrings.libraryHandoffSelectedCount(stagedCount, in: language)).font(.system(size: 12, weight: .semibold))
-            Button(AppStrings.libraryClearSelectionButton(in: language), action: onClear).rewindButtonRole(.secondary)
-            Button(AppStrings.libraryBatchPlaceButton(in: language), action: onBatchPlace).rewindButtonRole(.secondary)
+            Button(AppStrings.libraryClearSelectionButton(in: language), action: onClear)
+                .rewindButtonRole(.secondary)
+                .accessibilityIdentifier(AXID.Library.handoffDockClear)
+            Button(AppStrings.libraryBatchPlaceButton(in: language), action: onBatchPlace)
+                .rewindButtonRole(.secondary)
+                .accessibilityIdentifier(AXID.Library.handoffDockPlace)
             if canCompare {
                 Button(AppStrings.libraryCompareShortcutButton(in: language), action: onCompare)
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("library.handoffDock.compare")
+                    .accessibilityIdentifier(AXID.Library.handoffDockCompare)
             }
             Spacer(minLength: 4)
             Button(action: onLaunch) {
                 HStack(spacing: 6) { Text(actionTitle); Text("⌘↩") }
             }
             .buttonStyle(RewindLaunchButtonStyle()).disabled(isLaunching)
+            .accessibilityIdentifier(AXID.Library.handoffDockLaunch)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(
@@ -380,6 +403,12 @@ private struct LibraryHandoffDockView: View {
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1) }
         )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.handoffDock")
+        .accessibilityIdentifier(AXID.Library.handoffDock)
+        .accessibilityValue(
+            AXID.SemanticValue.libraryHandoffDock(
+                selectedCount: stagedCount,
+                compareEnabled: canCompare
+            )
+        )
     }
 }

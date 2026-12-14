@@ -50,7 +50,7 @@ struct LibraryReadingStripView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.readingStrip")
+        .accessibilityIdentifier(AXID.Library.readingStrip)
     }
 
     private var controlBar: some View {
@@ -71,7 +71,7 @@ struct LibraryReadingStripView: View {
             }
             .rewindButtonRole(.secondary)
             .controlSize(.mini)
-            .accessibilityIdentifier("library.readingStrip.expandAll")
+            .accessibilityIdentifier(AXID.Library.readingStripExpandAll)
 
             Button(AppStrings.libraryReadingStripCollapseAll(in: language)) {
                 expandedClipIDs.removeAll()
@@ -79,7 +79,7 @@ struct LibraryReadingStripView: View {
             .rewindButtonRole(.secondary)
             .controlSize(.mini)
             .disabled(expandedClipIDs.isEmpty)
-            .accessibilityIdentifier("library.readingStrip.collapseAll")
+            .accessibilityIdentifier(AXID.Library.readingStripCollapseAll)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -116,7 +116,7 @@ struct LibraryReadingStripView: View {
                             }
                             .rewindButtonRole(.secondary)
                             .controlSize(.mini)
-                            .accessibilityIdentifier("library.readingStrip.tension.compare.\(tension.id)")
+                            .accessibilityIdentifier(AXID.Library.readingStripTensionCompare(tension.id))
                         }
                         if tension.kind == .supersededActive || tension.kind == .answeredOpenQuestion {
                             Button(AppStrings.libraryArchiveButton(in: language)) {
@@ -125,12 +125,14 @@ struct LibraryReadingStripView: View {
                             .rewindButtonRole(.secondary)
                             .controlSize(.mini)
                             .disabled(lockedIDs.contains(tension.primaryClipID))
+                            .accessibilityIdentifier(AXID.Library.readingStripTensionArchive(tension.id))
                         }
                         Button(AppStrings.libraryTensionSendToChatButton(in: language)) {
                             onIntent(.stageAndOpenHandoff(clipIDs: tension.involvedClipIDs))
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
+                        .accessibilityIdentifier(AXID.Library.readingStripTensionChat(tension.id))
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(involvedItems) { item in
@@ -148,7 +150,7 @@ struct LibraryReadingStripView: View {
                         .strokeBorder(tension.kind.displayColor.opacity(0.22), lineWidth: 1)
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("library.readingStrip.tension.\(tension.id)")
+                .accessibilityIdentifier(AXID.Library.readingStripTension(tension.id))
             }
         }
 
@@ -218,7 +220,7 @@ private struct LibraryReadingStripRowView: View {
                 .rewindButtonRole(.toolbar)
                 .focusEffectDisabled()
                 .disabled(isLocked)
-                .accessibilityIdentifier("library.readingStrip.check.\(item.id)")
+                .accessibilityIdentifier(AXID.Library.readingStripCheck(item.id))
 
                 if let role = item.role {
                     HStack(spacing: 3) {
@@ -233,7 +235,7 @@ private struct LibraryReadingStripRowView: View {
                     .background(Capsule().fill(role.displayColor.opacity(0.13)))
                     .fixedSize()
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("library.readingStrip.role.\(item.id)")
+                    .accessibilityIdentifier(AXID.Library.readingStripRole(item.id))
                 }
 
                 Text(item.title)
@@ -268,7 +270,7 @@ private struct LibraryReadingStripRowView: View {
                         ? AppStrings.libraryReadingStripCollapseExcerpt(in: language)
                         : AppStrings.libraryReadingStripExpandExcerpt(in: language)
                 )
-                .accessibilityIdentifier("library.readingStrip.toggle.\(item.id)")
+                .accessibilityIdentifier(AXID.Library.readingStripToggle(item.id))
             }
 
             if isExpanded {
@@ -286,10 +288,16 @@ private struct LibraryReadingStripRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(9)
                     .librarySurface(cornerRadius: 7, fillOpacity: 0.045, borderOpacity: 0.08)
-                    .accessibilityIdentifier("library.readingStrip.expanded.\(item.id)")
+                    .accessibilityIdentifier(AXID.Library.readingStripExpanded(item.id))
 
                 if !item.places.isEmpty {
-                    HUDPlaceChipStrip(snippetID: item.id, refs: item.places, title: placeTitle, language: language) { ref in
+                    HUDPlaceChipStrip(
+                        snippetID: item.id,
+                        refs: item.places,
+                        namespace: .libraryCard,
+                        title: placeTitle,
+                        language: language
+                    ) { ref in
                         onIntent(.removePlace(clipID: item.id, ref: ref))
                     }
                 }
@@ -305,6 +313,7 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
+                        .accessibilityIdentifier(AXID.Library.readingStripFocus(item.id))
                     }
 
                     if let peer = firstLinkedPeer {
@@ -313,13 +322,14 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
+                        .accessibilityIdentifier(AXID.Library.readingStripCompare(item.id))
                     } else if !isFocused {
                         Button(AppStrings.libraryCompareWithFocusedButton(in: language)) {
                             onIntent(.addToCompareBench(item.id))
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier("library.readingStrip.compareWithFocused.\(item.id)")
+                        .accessibilityIdentifier(AXID.Library.readingStripCompareWithFocused(item.id))
                     }
 
                     if item.sourceLocator != nil {
@@ -328,6 +338,7 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
+                        .accessibilityIdentifier(AXID.Library.readingStripSource(item.id))
                     }
                     Spacer(minLength: 4)
                 }
@@ -375,7 +386,7 @@ private struct LibraryReadingStripRowView: View {
         .contentShape(Rectangle())
         .onTapGesture { onIntent(.focusClip(item.id)) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.readingStrip.row.\(item.id)")
+        .accessibilityIdentifier(AXID.Library.readingStripRow(item.id))
     }
 
     private var linkBadgeStrip: some View {
@@ -405,6 +416,7 @@ private struct LibraryReadingStripRowView: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .disabled(link.isDangling)
+                    .accessibilityIdentifier(AXID.Library.readingStripLink(item.id, targetID: link.peerID))
                 }
             }
         }

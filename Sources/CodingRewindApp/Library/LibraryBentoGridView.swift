@@ -133,7 +133,7 @@ private struct LibraryTriageBannerView: View {
                                 .font(.system(size: 11, weight: .medium)).lineLimit(1)
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("library.triage.suggest.\(index)")
+                        .accessibilityIdentifier(AXID.Library.triageSuggest(index))
                     }
                     Spacer(minLength: 4)
                     if let first = item.suggestedPlaces.first {
@@ -141,13 +141,13 @@ private struct LibraryTriageBannerView: View {
                             onIntent(.acceptSuggestedPlaces(clipID: item.id, refs: [first.place.ref], advanceFocus: true))
                         }
                         .rewindButtonRole(.primary).controlSize(.small)
-                        .accessibilityIdentifier("library.triage.acceptNext")
+                        .accessibilityIdentifier(AXID.Library.triageAcceptNext)
                     }
                     Button(AppStrings.libraryChoosePlaceButton(in: language)) {
                         onIntent(.openPlacePicker(clipIDs: [item.id]))
                     }
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("library.triage.openPicker")
+                    .accessibilityIdentifier(AXID.Library.triageOpenPicker)
                 }
             }
         }
@@ -155,7 +155,7 @@ private struct LibraryTriageBannerView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.08)))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.triageBanner")
+        .accessibilityIdentifier(AXID.Library.triageBanner)
     }
 }
 
@@ -203,6 +203,7 @@ private struct LibraryTensionsBannerView: View {
                         }
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
+                        .accessibilityIdentifier(AXID.Library.tensionFocus(tension.id))
 
                         if tension.involvedClipIDs.count >= 2 {
                             Button(AppStrings.libraryCompareButton(in: language)) {
@@ -210,7 +211,7 @@ private struct LibraryTensionsBannerView: View {
                             }
                             .rewindButtonRole(.secondary)
                             .controlSize(.mini)
-                            .accessibilityIdentifier("library.tension.compare.\(tension.id)")
+                            .accessibilityIdentifier(AXID.Library.tensionCompare(tension.id))
                         }
                         if tension.kind == .supersededActive || tension.kind == .answeredOpenQuestion {
                             Button(AppStrings.libraryArchiveButton(in: language)) {
@@ -218,13 +219,14 @@ private struct LibraryTensionsBannerView: View {
                             }
                             .rewindButtonRole(.secondary)
                             .controlSize(.mini)
+                            .accessibilityIdentifier(AXID.Library.tensionArchive(tension.id))
                         }
                         Button(AppStrings.libraryTensionSendToChatButton(in: language)) {
                             onIntent(.stageAndOpenHandoff(clipIDs: tension.involvedClipIDs))
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier("library.tension.chat.\(tension.id)")
+                        .accessibilityIdentifier(AXID.Library.tensionChat(tension.id))
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
@@ -242,7 +244,7 @@ private struct LibraryTensionsBannerView: View {
                 .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.24), lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.tensionsBanner")
+        .accessibilityIdentifier(AXID.Library.tensionsBanner)
     }
 
     private func tensionTitle(_ tension: KnowledgeTension) -> String {
@@ -273,7 +275,7 @@ private struct LibraryBentoCardView: View {
                         .font(.system(size: 13)).foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
                 }
                 .rewindButtonRole(.toolbar).focusEffectDisabled().disabled(isLocked)
-                .accessibilityIdentifier("library.card.check.\(item.id)")
+                .accessibilityIdentifier(AXID.Library.cardCheck(item.id))
 
                 Text(item.title)
                     .font(.system(size: 16, weight: .semibold))
@@ -303,7 +305,7 @@ private struct LibraryBentoCardView: View {
                     .foregroundStyle(role.displayColor)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(role.displayColor.opacity(0.13)))
-                    .accessibilityIdentifier("library.card.role.\(item.id)")
+                    .accessibilityIdentifier(AXID.Library.cardRole(item.id))
                 }
                 if !item.resolvedLinks.isEmpty {
                     HStack(spacing: 3) {
@@ -330,7 +332,13 @@ private struct LibraryBentoCardView: View {
 
             HStack(spacing: 6) {
                 if !item.places.isEmpty {
-                    HUDPlaceChipStrip(snippetID: item.id, refs: item.places, title: placeTitle, language: language) { ref in
+                    HUDPlaceChipStrip(
+                        snippetID: item.id,
+                        refs: item.places,
+                        namespace: .libraryCard,
+                        title: placeTitle,
+                        language: language
+                    ) { ref in
                         onIntent(.removePlace(clipID: item.id, ref: ref))
                     }
                 } else if isInbox && !item.suggestedPlaces.isEmpty {
@@ -342,6 +350,7 @@ private struct LibraryBentoCardView: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Capsule().fill(Color.accentColor.opacity(0.10)))
+                        .accessibilityIdentifier(AXID.Library.cardSuggest(item.id, tag: candidate.place.ref.tag))
                     }
                 }
                 Spacer(minLength: 4)
@@ -349,11 +358,13 @@ private struct LibraryBentoCardView: View {
                     onIntent(.openPlacePicker(clipIDs: [item.id]))
                 }
                 .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11)).foregroundStyle(.secondary)
+                .accessibilityIdentifier(AXID.Library.cardChoosePlace(item.id))
 
                 Button(item.status == .synthesized ? AppStrings.libraryUnarchiveButton(in: language) : AppStrings.libraryArchiveButton(in: language)) {
                     onIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
                 }
                 .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11)).foregroundStyle(.secondary).disabled(isLocked)
+                .accessibilityIdentifier(AXID.Library.cardArchive(item.id))
             }
         }
         .padding(15)
@@ -374,6 +385,6 @@ private struct LibraryBentoCardView: View {
         .contentShape(Rectangle())
         .onTapGesture { onIntent(.focusClip(item.id)) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.card.\(item.id)")
+        .accessibilityIdentifier(AXID.Library.card(item.id))
     }
 }

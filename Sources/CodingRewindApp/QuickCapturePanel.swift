@@ -73,9 +73,20 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let fileActions = NSStackView(views: [chooseFileButton, pasteImageButton, fileLabel, removeFileButton])
 
-        placeMenu.setAccessibilityIdentifier("quickCapture.place")
-        tagsField.setAccessibilityIdentifier("quickCapture.tags")
-        aiToggle.setAccessibilityIdentifier("quickCapture.ai")
+        window.setAccessibilityIdentifier(AXID.QuickCapture.panel)
+        editor.setAccessibilityIdentifier(AXID.QuickCapture.editor)
+        applyControlAXIdentifier(saveButton, AXID.QuickCapture.save)
+        applyControlAXIdentifier(closeButton, AXID.QuickCapture.close)
+        applyControlAXIdentifier(chooseFileButton, AXID.QuickCapture.chooseFile)
+        applyControlAXIdentifier(pasteImageButton, AXID.QuickCapture.pasteImage)
+        applyControlAXIdentifier(removeFileButton, AXID.QuickCapture.removeFile)
+        applyControlAXIdentifier(status, AXID.QuickCapture.status)
+        applyControlAXIdentifier(fileLabel, AXID.QuickCapture.fileLabel)
+        applyControlAXIdentifier(placeMenu, AXID.QuickCapture.place)
+        applyControlAXIdentifier(tagsField, AXID.QuickCapture.tags)
+        applyControlAXIdentifier(aiToggle, AXID.QuickCapture.ai)
+        aiToggle.target = self
+        aiToggle.action = #selector(aiToggleChanged)
         placeMenu.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tagsField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let placement = NSStackView(views: [placeLabel, placeMenu, tagsField])
@@ -96,6 +107,13 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         updateControls()
     }
 
+    private func applyControlAXIdentifier(_ control: NSControl, _ identifier: String) {
+        control.setAccessibilityIdentifier(identifier)
+        control.cell?.setAccessibilityIdentifier(identifier)
+    }
+
+    var panelWindow: NSPanel { window }
+
     static func menuTitle(in language: AppLanguage) -> String {
         language == .zhHans ? "快速暂存…" : "Quick Capture…"
     }
@@ -112,9 +130,11 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         removeFileButton.title = language == .zhHans ? "移除" : "Remove"
         placeLabel.stringValue = language == .zhHans ? "落位" : "Place"
         placeMenu.setAccessibilityLabel(placeLabel.stringValue)
+        placeMenu.cell?.setAccessibilityLabel(placeLabel.stringValue)
         placeMenu.itemArray.first?.title = noPlaceTitle
         tagsField.placeholderString = language == .zhHans ? "标签" : "Tags"
         tagsField.setAccessibilityLabel(tagsField.placeholderString)
+        tagsField.cell?.setAccessibilityLabel(tagsField.placeholderString)
         aiToggle.title = language == .zhHans ? "用 AI 整理这条片段" : "Use AI to Organize This Clip"
     }
 
@@ -143,6 +163,7 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
             tagsField.stringValue = preferences.defaultTags.joined(separator: ", ")
             aiToggle.state = preferences.enrichWithAI ? .on : .off
         }
+        updateControls()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         if !isSaving {
@@ -216,6 +237,10 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         updateControls()
     }
 
+    @objc private func aiToggleChanged() {
+        updateControls()
+    }
+
     private func updateControls() {
         let idle = !isSaving && !isPreparing
         editor.isEditable = !isSaving
@@ -230,6 +255,13 @@ final class QuickCapturePanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         closeButton.isEnabled = idle
         window.standardWindowButton(.closeButton)?.isEnabled = idle
         saveButton.isEnabled = idle && (preparedOriginal != nil || !editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let panelValue = AXID.SemanticValue.quickCapturePanel(
+            hasOriginal: preparedOriginal != nil,
+            aiEnabled: aiToggle.state == .on
+        )
+        if window.accessibilityValue() as? String != panelValue {
+            window.setAccessibilityValue(panelValue)
+        }
     }
 
     @objc private func close() {

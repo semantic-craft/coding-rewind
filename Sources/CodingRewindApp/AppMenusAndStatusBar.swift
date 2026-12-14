@@ -609,6 +609,20 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private func applyIcon(for snapshot: MenuStatusSnapshot) {
+        let isOnline: Bool = {
+            if case .configured = snapshot.connection { return true }
+            return false
+        }()
+        let semanticValue = AXID.SemanticValue.statusBar(
+            pendingCount: snapshot.pendingOutboxCount,
+            online: isOnline
+        )
+        if statusItem.button?.accessibilityValue() as? String != semanticValue {
+            statusItem.button?.setAccessibilityValue(semanticValue)
+        }
+        if statusItem.button?.cell?.accessibilityValue() as? String != semanticValue {
+            statusItem.button?.cell?.setAccessibilityValue(semanticValue)
+        }
         let effective = statusItem.button?.effectiveAppearance ?? NSApplication.shared.effectiveAppearance
         let isDark = effective.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let key = IconRenderKey(hasPendingOutbox: snapshot.pendingOutboxCount > 0, isDark: isDark)

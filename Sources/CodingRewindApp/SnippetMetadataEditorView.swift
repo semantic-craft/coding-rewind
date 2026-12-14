@@ -8,7 +8,7 @@ struct SnippetMetadataEditorView: View {
     let initialDraft: SnippetMetadataDraft
     let isDisabled: Bool
     let language: AppLanguage
-    let accessibilityPrefix: String
+    let namespace: AXID.MetadataEditor
     let onSave: @MainActor (SnippetMetadataPatch) -> Void
     let onCancel: @MainActor () -> Void
 
@@ -33,14 +33,14 @@ struct SnippetMetadataEditorView: View {
         initialDraft: SnippetMetadataDraft,
         isDisabled: Bool,
         language: AppLanguage,
-        accessibilityPrefix: String,
+        namespace: AXID.MetadataEditor,
         onSave: @escaping @MainActor (SnippetMetadataPatch) -> Void,
         onCancel: @escaping @MainActor () -> Void
     ) {
         self.initialDraft = initialDraft
         self.isDisabled = isDisabled
         self.language = language
-        self.accessibilityPrefix = accessibilityPrefix
+        self.namespace = namespace
         self.onSave = onSave
         self.onCancel = onCancel
         self._draft = State(initialValue: initialDraft)
@@ -74,35 +74,35 @@ struct SnippetMetadataEditorView: View {
                 placeholder: AppStrings.metadataTitlePlaceholder(in: language),
                 text: $draft.title,
                 field: .title,
-                identifier: "\(accessibilityPrefix).title"
+                identifier: namespace.title
             )
             fieldRow(
                 label: AppStrings.metadataSessionLabel(in: language),
                 placeholder: AppStrings.metadataSessionPlaceholder(in: language),
                 text: $draft.sessionTopic,
                 field: .session,
-                identifier: "\(accessibilityPrefix).session"
+                identifier: namespace.session
             )
             fieldRow(
                 label: AppStrings.metadataContextLabel(in: language),
                 placeholder: AppStrings.metadataContextPlaceholder(in: language),
                 text: $draft.contextSummary,
                 field: .context,
-                identifier: "\(accessibilityPrefix).context"
+                identifier: namespace.context
             )
             fieldRow(
                 label: AppStrings.metadataKeywordsLabel(in: language),
                 placeholder: AppStrings.metadataKeywordsPlaceholder(in: language),
                 text: $draft.keywordsText,
                 field: .keywords,
-                identifier: "\(accessibilityPrefix).keywords"
+                identifier: namespace.keywords
             )
             fieldRow(
                 label: AppStrings.metadataCustomTagsLabel(in: language),
                 placeholder: AppStrings.metadataCustomTagsPlaceholder(in: language),
                 text: $draft.customTagsText,
                 field: .tags,
-                identifier: "\(accessibilityPrefix).tags"
+                identifier: namespace.tags
             )
             colorSelectorRow
             roleSelectorRow
@@ -117,18 +117,18 @@ struct SnippetMetadataEditorView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(Color.red)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("\(accessibilityPrefix).error")
+                    .accessibilityIdentifier(namespace.error)
             }
 
             HStack(spacing: 8) {
                 Spacer(minLength: 4)
                 Button(AppStrings.cancelButton(in: language), action: onCancel)
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("\(accessibilityPrefix).cancel")
+                    .accessibilityIdentifier(namespace.cancel)
                 Button(AppStrings.metadataSaveButton(in: language), action: submit)
                     .buttonStyle(RewindLaunchButtonStyle())
                     .disabled(isDisabled || !hasChanges)
-                    .accessibilityIdentifier("\(accessibilityPrefix).save")
+                    .accessibilityIdentifier(namespace.save)
             }
             .padding(.top, 2)
         }
@@ -143,7 +143,7 @@ struct SnippetMetadataEditorView: View {
                 }
         )
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(accessibilityPrefix)
+        .accessibilityIdentifier(namespace.container)
         .onAppear {
             focusedField = .title
         }
@@ -203,7 +203,7 @@ struct SnippetMetadataEditorView: View {
                     .disabled(isDisabled)
                     .accessibilityLabel(AppStrings.snippetColorName(color, in: language))
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier("\(accessibilityPrefix).color.\(color.rawValue)")
+                    .accessibilityIdentifier(namespace.color(color))
                     .help(AppStrings.snippetColorName(color, in: language))
                 }
                 if draft.color != nil {
@@ -215,7 +215,7 @@ struct SnippetMetadataEditorView: View {
                     .foregroundStyle(.secondary)
                     .disabled(isDisabled)
                     .accessibilityLabel(AppStrings.metadataClearColorLabel(in: language))
-                    .accessibilityIdentifier("\(accessibilityPrefix).color.clear")
+                    .accessibilityIdentifier(namespace.clearColor)
                 }
             }
             Spacer(minLength: 4)
@@ -257,7 +257,7 @@ struct SnippetMetadataEditorView: View {
                     .disabled(isDisabled)
                     .accessibilityLabel(AppStrings.snippetRoleName(role, in: language))
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier("\(accessibilityPrefix).role.\(role.rawValue)")
+                    .accessibilityIdentifier(namespace.role(role))
                 }
                 if draft.role != nil {
                     Button(AppStrings.metadataClearColorButton(in: language)) {
@@ -268,7 +268,7 @@ struct SnippetMetadataEditorView: View {
                     .foregroundStyle(.secondary)
                     .disabled(isDisabled)
                     .accessibilityLabel(AppStrings.metadataClearRoleLabel(in: language))
-                    .accessibilityIdentifier("\(accessibilityPrefix).role.clear")
+                    .accessibilityIdentifier(namespace.clearRole)
                 }
             }
             Spacer(minLength: 4)

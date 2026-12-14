@@ -66,7 +66,7 @@ struct LibraryInspectorColumnView: View {
                                 Spacer()
                                 Button(AppStrings.libraryCopyExcerptButton(in: language)) { onCopyExcerpt(item.verbatimMarkdown) }
                                     .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11))
-                                    .accessibilityIdentifier("library.inspector.copyExcerpt")
+                                    .accessibilityIdentifier(AXID.Library.Inspector.copyExcerpt)
                             }
                             Text(item.verbatimMarkdown)
                                 .font(item.isCodeDominant ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
@@ -90,10 +90,13 @@ struct LibraryInspectorColumnView: View {
                         HStack(spacing: 8) {
                             Button(item.status == .synthesized ? AppStrings.libraryUnarchiveButton(in: language) : AppStrings.libraryArchiveButton(in: language)) {
                                 onIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
-                            }.rewindButtonRole(.secondary).disabled(isLocked)
+                            }
+                            .rewindButtonRole(.secondary).disabled(isLocked)
+                            .accessibilityIdentifier(AXID.Library.Inspector.archive)
                             Spacer()
                             Button(AppStrings.libraryDeleteButton(in: language), role: .destructive) { onIntent(.requestDelete([item.id], immediate: false)) }
                                 .rewindButtonRole(.secondary).disabled(isLocked)
+                                .accessibilityIdentifier(AXID.Library.Inspector.delete)
                         }
                     }.padding(18)
                 }
@@ -114,7 +117,7 @@ struct LibraryInspectorColumnView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.inspector")
+        .accessibilityIdentifier(AXID.Library.Inspector.container)
     }
 }
 
@@ -150,7 +153,7 @@ private struct LibraryInspectorHeaderSection: View {
                 .font(.system(size: 11, weight: isEditingMetadata ? .semibold : .medium))
                 .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.secondary)
                 .disabled(isLocked)
-                .accessibilityIdentifier("library.inspector.editMetadata")
+                .accessibilityIdentifier(AXID.Library.Inspector.editMetadata)
                 .help(AppStrings.libraryEditMetadataHelp(in: language))
             }
             if isEditingMetadata {
@@ -158,7 +161,7 @@ private struct LibraryInspectorHeaderSection: View {
                     initialDraft: SnippetMetadataDraft(item: item),
                     isDisabled: isLocked,
                     language: language,
-                    accessibilityPrefix: "library.inspector.metadata",
+                    namespace: .libraryInspector,
                     onSave: { patch in
                         onIntent(.updateMetadata(clipID: item.id, patch: patch))
                         isEditingMetadata = false
@@ -209,7 +212,7 @@ private struct LibraryInspectorHeaderSection: View {
                     .background(Capsule().fill(role.displayColor.opacity(0.14)))
                     .fixedSize()
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("library.inspector.rolePill")
+                    .accessibilityIdentifier(AXID.Library.Inspector.rolePill)
                 }
                 if let color = item.color {
                     HStack(spacing: 4) {
@@ -224,31 +227,45 @@ private struct LibraryInspectorHeaderSection: View {
                     .background(Capsule().fill(color.displayColor.opacity(0.14)))
                     .fixedSize()
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("library.inspector.colorPill")
+                    .accessibilityIdentifier(AXID.Library.Inspector.colorPill)
                 }
                 Text(AppStrings.snippetStatusBadge(item.status, in: language)).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                HUDPlaceChipStrip(snippetID: item.id, refs: item.places, title: placeTitle, language: language) { ref in
+                HUDPlaceChipStrip(
+                    snippetID: item.id,
+                    refs: item.places,
+                    namespace: .libraryInspector,
+                    title: placeTitle,
+                    language: language
+                ) { ref in
                     onIntent(.removePlace(clipID: item.id, ref: ref))
                 }
                 Spacer(minLength: 4)
-                Button(AppStrings.libraryChoosePlaceButton(in: language)) { onIntent(.openPlacePicker(clipIDs: [item.id])) }.rewindButtonRole(.secondary)
+                Button(AppStrings.libraryChoosePlaceButton(in: language)) { onIntent(.openPlacePicker(clipIDs: [item.id])) }
+                    .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.Library.Inspector.choosePlace)
             }
             if item.hasOriginal {
                 Button(AppStrings.exportOriginal(in: language)) { onIntent(.exportOriginal(clipID: item.id)) }
                     .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier("library.inspector.exportOriginal")
+                    .accessibilityIdentifier(AXID.Library.Inspector.exportOriginal)
             }
             if let locator = item.sourceLocator {
                 HStack(spacing: 6) {
                     Button(AppStrings.sourceActionButton(for: locator, in: language)) { onIntent(.triggerSourceAction(item)) }
-                        .rewindButtonRole(.secondary).accessibilityIdentifier("library.inspector.sourceAction")
+                        .rewindButtonRole(.secondary).accessibilityIdentifier(AXID.Library.Inspector.sourceAction)
                     if case .antigravitySession = locator {
-                        Button(AppStrings.wakeAntigravityButton(in: language), action: onWakeAntigravity).rewindButtonRole(.secondary)
+                        Button(AppStrings.wakeAntigravityButton(in: language), action: onWakeAntigravity)
+                            .rewindButtonRole(.secondary)
+                            .accessibilityIdentifier(AXID.Library.Inspector.wakeAntigravity)
                     } else if case .dshSession(let sid) = locator {
-                        Button(AppStrings.wakeDSHButton(in: language), action: onWakeDSH).rewindButtonRole(.secondary)
-                        Button(AppStrings.copySessionIDButton(in: language)) { onCopySessionID(sid) }.rewindButtonRole(.toolbar).focusEffectDisabled()
+                        Button(AppStrings.wakeDSHButton(in: language), action: onWakeDSH)
+                            .rewindButtonRole(.secondary)
+                            .accessibilityIdentifier(AXID.Library.Inspector.wakeDSH)
+                        Button(AppStrings.copySessionIDButton(in: language)) { onCopySessionID(sid) }
+                            .rewindButtonRole(.toolbar).focusEffectDisabled()
+                            .accessibilityIdentifier(AXID.Library.Inspector.copySessionID)
                     }
                 }
             }
@@ -294,7 +311,9 @@ private struct LibraryInspectorProvenanceSection: View {
                     Text(AppStrings.inspectorSessionIDLabel(in: language)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
                     Text(sessionID).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     Spacer(minLength: 4)
-                    Button(AppStrings.inspectorCopySessionIDButton(in: language)) { onCopySessionID(sessionID) }.rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 10.5))
+                    Button(AppStrings.inspectorCopySessionIDButton(in: language)) { onCopySessionID(sessionID) }
+                        .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 10.5))
+                        .accessibilityIdentifier(AXID.Library.Inspector.provenanceCopySessionID)
                 }
             }
             if let lead = context?.lead {
@@ -313,7 +332,9 @@ private struct LibraryInspectorProvenanceSection: View {
                         Image(systemName: isTurnsExpanded ? "chevron.down" : "chevron.right").font(.system(size: 9.5, weight: .semibold))
                         Text(AppStrings.libraryRecentTurnsLabel(turns.count, in: language)).font(.system(size: 11, weight: .semibold))
                     }.foregroundStyle(.secondary)
-                }.rewindButtonRole(.toolbar).focusEffectDisabled()
+                }
+                .rewindButtonRole(.toolbar).focusEffectDisabled()
+                .accessibilityIdentifier(AXID.Library.Inspector.toggleTurns)
                 if isTurnsExpanded {
                     ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
                         VStack(alignment: .leading, spacing: 2) {
@@ -357,8 +378,8 @@ private struct LibraryInspectorNotesSection: View {
                 }.padding(7).frame(maxWidth: .infinity, alignment: .leading).librarySurface(cornerRadius: 6, fillOpacity: 0.04)
             }
             HStack(spacing: 6) {
-                TextField(AppStrings.libraryNotePlaceholder(in: language), text: $draftNoteText).textFieldStyle(.roundedBorder).font(.system(size: 11.5)).onSubmit(submitNote).accessibilityIdentifier("library.inspector.noteField")
-                Button(AppStrings.libraryAddNoteButton(in: language), action: submitNote).rewindButtonRole(.secondary).disabled(isLocked || draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("library.inspector.addNote")
+                TextField(AppStrings.libraryNotePlaceholder(in: language), text: $draftNoteText).textFieldStyle(.roundedBorder).font(.system(size: 11.5)).onSubmit(submitNote).accessibilityIdentifier(AXID.Library.Inspector.noteField)
+                Button(AppStrings.libraryAddNoteButton(in: language), action: submitNote).rewindButtonRole(.secondary).disabled(isLocked || draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier(AXID.Library.Inspector.addNote)
             }
         }
     }
@@ -403,6 +424,7 @@ private struct LibraryInspectorSupersededBanner: View {
                 }
                 .rewindButtonRole(.secondary)
                 .controlSize(.mini)
+                .accessibilityIdentifier(AXID.Library.Inspector.supersededView)
                 if !isArchived {
                     Button(AppStrings.libraryArchiveButton(in: language)) {
                         onIntent(.archiveClips([itemID]))
@@ -410,6 +432,7 @@ private struct LibraryInspectorSupersededBanner: View {
                     .rewindButtonRole(.secondary)
                     .controlSize(.mini)
                     .disabled(isLocked)
+                    .accessibilityIdentifier(AXID.Library.Inspector.supersededArchive)
                 }
             }
         }
@@ -421,7 +444,7 @@ private struct LibraryInspectorSupersededBanner: View {
                 .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.28), lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.inspector.supersededBanner")
+        .accessibilityIdentifier(AXID.Library.Inspector.supersededBanner)
     }
 }
 
@@ -447,7 +470,7 @@ private struct LibraryInspectorKnowledgeLinksSection: View {
                     }
                     .rewindButtonRole(.secondary)
                     .controlSize(.mini)
-                    .accessibilityIdentifier("library.inspector.linksStartChat")
+                    .accessibilityIdentifier(AXID.Library.Inspector.linksStartChat)
                 }
             }
             ForEach(links) { link in
@@ -483,6 +506,7 @@ private struct LibraryInspectorKnowledgeLinksSection: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .disabled(link.isDangling)
+                    .accessibilityIdentifier(AXID.Library.Inspector.linkFocus(link.id))
 
                     if !link.isDangling {
                         Button {
@@ -497,7 +521,7 @@ private struct LibraryInspectorKnowledgeLinksSection: View {
                         .focusEffectDisabled()
                         .help(AppStrings.libraryCompareWithPeerHelp(in: language))
                         .accessibilityLabel(AppStrings.libraryCompareWithPeerHelp(in: language))
-                        .accessibilityIdentifier("library.inspector.link.compare.\(link.id)")
+                        .accessibilityIdentifier(AXID.Library.Inspector.linkCompare(link.id))
                     }
 
                     Button {
@@ -515,14 +539,14 @@ private struct LibraryInspectorKnowledgeLinksSection: View {
                     .disabled(isLocked)
                     .help(AppStrings.libraryRemoveLinkHelp(in: language))
                     .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
-                    .accessibilityIdentifier("library.inspector.link.remove.\(link.id)")
+                    .accessibilityIdentifier(AXID.Library.Inspector.linkRemove(link.id))
                 }
                 .padding(7)
                 .librarySurface(cornerRadius: 6, fillOpacity: 0.04)
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.inspector.knowledgeLinks")
+        .accessibilityIdentifier(AXID.Library.Inspector.knowledgeLinks)
     }
 }
 
@@ -539,7 +563,7 @@ private struct LibraryInspectorRelatedSection: View {
             HStack(spacing: 6) {
                 Text(AppStrings.libraryRelatedClipsLabel(relatedItems.count, in: language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Button(AppStrings.libraryMergeStartChatButton(in: language)) { onIntent(.stageAndOpenHandoff(clipIDs: [itemID] + relatedItems.map(\.id))) }.rewindButtonRole(.secondary).accessibilityIdentifier("library.inspector.mergeStartChat")
+                Button(AppStrings.libraryMergeStartChatButton(in: language)) { onIntent(.stageAndOpenHandoff(clipIDs: [itemID] + relatedItems.map(\.id))) }.rewindButtonRole(.secondary).accessibilityIdentifier(AXID.Library.Inspector.mergeStartChat)
             }
             ForEach(relatedItems) { rel in
                 Button { onIntent(.focusClip(rel.id)) } label: {
@@ -549,7 +573,9 @@ private struct LibraryInspectorRelatedSection: View {
                         Spacer()
                         Text(rel.createdAt, format: .dateTime.month().day()).font(.system(size: 10)).foregroundStyle(.secondary)
                     }.padding(7).librarySurface(cornerRadius: 6, fillOpacity: 0.035).contentShape(Rectangle())
-                }.rewindButtonRole(.toolbar).focusEffectDisabled()
+                }
+                .rewindButtonRole(.toolbar).focusEffectDisabled()
+                .accessibilityIdentifier(AXID.Library.Inspector.related(rel.id))
             }
         }
     }

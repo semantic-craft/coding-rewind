@@ -87,7 +87,7 @@ struct LibraryCompareBenchView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.compareBench")
+        .accessibilityIdentifier(AXID.Library.CompareBench.container)
     }
 
     private var headerBar: some View {
@@ -114,14 +114,14 @@ struct LibraryCompareBenchView: View {
             }
             .rewindButtonRole(.secondary)
             .controlSize(.small)
-            .accessibilityIdentifier("library.compareBench.handoff")
+            .accessibilityIdentifier(AXID.Library.CompareBench.handoff)
 
             Button(AppStrings.libraryCompareCloseButton(in: language)) {
                 onIntent(.closeCompareBench)
             }
             .rewindButtonRole(.secondary)
             .controlSize(.small)
-            .accessibilityIdentifier("library.compareBench.close")
+            .accessibilityIdentifier(AXID.Library.CompareBench.close)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -181,6 +181,7 @@ struct LibraryCompareBenchView: View {
                 }
                 .rewindButtonRole(.toolbar)
                 .focusEffectDisabled()
+                .accessibilityIdentifier(AXID.Library.CompareBench.focus(item.id))
 
                 if item.sourceLocator != nil {
                     Button {
@@ -193,6 +194,7 @@ struct LibraryCompareBenchView: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .accessibilityLabel(AppStrings.libraryReadingStripOpenSource(in: language))
+                    .accessibilityIdentifier(AXID.Library.CompareBench.source(item.id))
                     .help(AppStrings.libraryReadingStripOpenSource(in: language))
                 }
 
@@ -208,7 +210,7 @@ struct LibraryCompareBenchView: View {
                 .focusEffectDisabled()
                 .accessibilityLabel(AppStrings.libraryCompareRemoveClipHelp(in: language))
                 .help(AppStrings.libraryCompareRemoveClipHelp(in: language))
-                .accessibilityIdentifier("library.compareBench.remove.\(item.id)")
+                .accessibilityIdentifier(AXID.Library.CompareBench.remove(item.id))
             }
 
             HStack(spacing: 6) {
@@ -281,9 +283,7 @@ struct LibraryCompareBenchView: View {
                                     .disabled(lockedIDs.contains(link.sourceID))
                                     .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
                                     .accessibilityIdentifier(
-                                        isOutgoing
-                                            ? "library.compareBench.link.remove.\(link.id)"
-                                            : "library.compareBench.link.in.remove.\(link.id)"
+                                        AXID.Library.CompareBench.linkRemove(id: link.id, isOutgoing: isOutgoing)
                                     )
                                 }
                                 .padding(6)
@@ -312,7 +312,7 @@ struct LibraryCompareBenchView: View {
                 )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.compareBench.column.\(item.id)")
+        .accessibilityIdentifier(AXID.Library.CompareBench.column(item.id))
     }
 
     private var bottomWorkbenchDrawer: some View {
@@ -321,12 +321,12 @@ struct LibraryCompareBenchView: View {
                 drawerTabButton(
                     tab: .synthesis,
                     title: AppStrings.libraryCompareTabSynthesis(in: language),
-                    identifier: "library.compareBench.tab.synthesis"
+                    identifier: AXID.Library.CompareBench.tabSynthesis
                 )
                 drawerTabButton(
                     tab: .links,
                     title: AppStrings.libraryCompareTabLinks(in: language),
-                    identifier: "library.compareBench.tab.links"
+                    identifier: AXID.Library.CompareBench.tabLinks
                 )
                 Spacer(minLength: 4)
             }
@@ -391,7 +391,7 @@ struct LibraryCompareBenchView: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("library.compareBench.synth.role.\(role.rawValue)")
+                    .accessibilityIdentifier(AXID.Library.CompareBench.synthRole(role))
                 }
                 Spacer(minLength: 4)
                 Button(AppStrings.libraryCompareSynthCreateButton(in: language)) {
@@ -400,7 +400,7 @@ struct LibraryCompareBenchView: View {
                 .rewindButtonRole(.primary)
                 .controlSize(.small)
                 .disabled(isSynthesisDisabled)
-                .accessibilityIdentifier("library.compareBench.synth.create")
+                .accessibilityIdentifier(AXID.Library.CompareBench.synthCreate)
             }
 
             TextField(AppStrings.libraryCompareSynthTitlePlaceholder(in: language), text: $synthesisTitle)
@@ -409,7 +409,7 @@ struct LibraryCompareBenchView: View {
                 .focused($focusedField, equals: .synthesisTitle)
                 .onSubmit { focusedField = .synthesisBody }
                 .accessibilityLabel(AppStrings.libraryCompareSynthTitlePlaceholder(in: language))
-                .accessibilityIdentifier("library.compareBench.synth.title")
+                .accessibilityIdentifier(AXID.Library.CompareBench.synthTitle)
 
             TextField(
                 AppStrings.libraryCompareSynthBodyPlaceholder(in: language),
@@ -421,7 +421,7 @@ struct LibraryCompareBenchView: View {
             .lineLimit(2...4)
             .focused($focusedField, equals: .synthesisBody)
             .accessibilityLabel(AppStrings.libraryCompareSynthBodyPlaceholder(in: language))
-            .accessibilityIdentifier("library.compareBench.synth.body")
+            .accessibilityIdentifier(AXID.Library.CompareBench.synthBody)
         }
     }
 
@@ -441,7 +441,8 @@ struct LibraryCompareBenchView: View {
                 }
                 .labelsHidden()
                 .frame(minWidth: 120, maxWidth: 180)
-                .accessibilityIdentifier("library.compareBench.link.source")
+                .accessibilityLabel(AppStrings.libraryCompareLinkSourceLabel(in: language))
+                .accessibilityIdentifier(AXID.Library.CompareBench.linkSource)
 
                 Picker(
                     AppStrings.libraryCompareLinkKindLabel(in: language),
@@ -454,7 +455,8 @@ struct LibraryCompareBenchView: View {
                 }
                 .labelsHidden()
                 .frame(width: 110)
-                .accessibilityIdentifier("library.compareBench.link.kind")
+                .accessibilityLabel(AppStrings.libraryCompareLinkKindLabel(in: language))
+                .accessibilityIdentifier(AXID.Library.CompareBench.linkKind)
 
                 Picker(
                     AppStrings.libraryCompareLinkTargetLabel(in: language),
@@ -469,7 +471,8 @@ struct LibraryCompareBenchView: View {
                 }
                 .labelsHidden()
                 .frame(minWidth: 120, maxWidth: 180)
-                .accessibilityIdentifier("library.compareBench.link.target")
+                .accessibilityLabel(AppStrings.libraryCompareLinkTargetLabel(in: language))
+                .accessibilityIdentifier(AXID.Library.CompareBench.linkTarget)
 
                 TextField(
                     AppStrings.libraryCompareLinkRationalePlaceholder(in: language),
@@ -480,7 +483,7 @@ struct LibraryCompareBenchView: View {
                 .focused($focusedField, equals: .linkRationale)
                 .onSubmit { submitLink() }
                 .accessibilityLabel(AppStrings.libraryCompareLinkRationalePlaceholder(in: language))
-                .accessibilityIdentifier("library.compareBench.link.rationale")
+                .accessibilityIdentifier(AXID.Library.CompareBench.linkRationale)
 
                 Button(AppStrings.libraryCompareLinkAddButton(in: language)) {
                     submitLink()
@@ -488,7 +491,7 @@ struct LibraryCompareBenchView: View {
                 .rewindButtonRole(.primary)
                 .controlSize(.small)
                 .disabled(isAddLinkDisabled)
-                .accessibilityIdentifier("library.compareBench.link.add")
+                .accessibilityIdentifier(AXID.Library.CompareBench.linkAdd)
             }
 
             if !bench.internalLinks.isEmpty {
@@ -522,7 +525,7 @@ struct LibraryCompareBenchView: View {
                                     .focusEffectDisabled()
                                     .disabled(lockedIDs.contains(link.sourceID))
                                     .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
-                                    .accessibilityIdentifier("library.compareBench.drawer.link.remove.\(link.id)")
+                                    .accessibilityIdentifier(AXID.Library.CompareBench.drawerLinkRemove(link.id))
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)

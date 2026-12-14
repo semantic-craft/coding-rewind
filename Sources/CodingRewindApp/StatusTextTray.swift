@@ -139,7 +139,8 @@ final class StatusTextTray {
         panel.appearance = NSAppearance(named: .aqua)
         panel.dismiss = { [weak self] in self?.requestDismiss(reason: .escapeKey) }
         panel.setAccessibilityTitle("Coding Rewind")
-        panel.setAccessibilityIdentifier("tray.panel")
+        panel.setAccessibilityIdentifier(AXID.StatusTray.panel)
+        refreshPanelAccessibilityValue()
 
         let surface = StatusTextDropView(frame: panel.contentLayoutRect)
         let hostingView = NSHostingView(rootView: StatusTextTrayBody(tray: self).preferredColorScheme(.light))
@@ -158,9 +159,24 @@ final class StatusTextTray {
     }
 
     var isVisible: Bool { panel.isVisible }
+    var panelWindow: NSPanel { panel }
     var panelFrame: NSRect { panel.frame }
     var showsRecentClips: Bool { appearance.showsRecentTrayClips }
     var currentPlacement: StatusTrayResolvedPlacement { resolvedPlacement }
+    private var visibleCardCount: Int {
+        guard showsRecentClips, let cards = snapshot?.recentCards else { return 0 }
+        return cards.prefix(3).filter { original(for: $0.id) != nil }.count
+    }
+
+    fileprivate func refreshPanelAccessibilityValue() {
+        let value = AXID.SemanticValue.statusTray(
+            pendingCount: snapshot?.pendingOutboxCount ?? 0,
+            cardCount: visibleCardCount
+        )
+        if panel.accessibilityValue() as? String != value {
+            panel.setAccessibilityValue(value)
+        }
+    }
     fileprivate var isCaptureBusy: Bool {
         if case .saving = captureState { return true }
         return coordinator.isCapturingSelection
@@ -179,6 +195,7 @@ final class StatusTextTray {
 
     func show(anchorContext: StatusTrayAnchorContext, snapshot: MenuStatusSnapshot) {
         self.snapshot = snapshot
+        refreshPanelAccessibilityValue()
         let alreadyVisible = panel.isVisible
         activeAnchorContext = anchorContext
 
@@ -234,12 +251,14 @@ final class StatusTextTray {
         guard isVisible else { return }
         if self.snapshot != snapshot {
             self.snapshot = snapshot
+            refreshPanelAccessibilityValue()
             relayoutIfNeeded()
         }
     }
 
     func relayoutIfNeeded() {
         guard isVisible else { return }
+        refreshPanelAccessibilityValue()
         let fitted = measureBodyHeight()
         if fitted > 1, abs(fitted - measuredBodyHeight) >= 0.5 {
             measuredBodyHeight = fitted
@@ -767,6 +786,9 @@ private struct StatusTextTrayBody: View {
             .onPreferenceChange(TrayBodyHeightPreferenceKey.self) { height in
                 tray.updateMeasuredBodyHeight(height)
             }
+            .onChange(of: visibleCards.count) { _, _ in
+                tray.refreshPanelAccessibilityValue()
+            }
     }
 
     private var contentBody: some View {
@@ -807,7 +829,7 @@ private struct StatusTextTrayBody: View {
                     tray.run(.openLibraryWindow)
                 }
                 .buttonStyle(StatusTraySecondaryButtonStyle(height: 26, horizontalPadding: 10, fontSize: 12))
-                .accessibilityIdentifier("tray.openLibrary")
+                .accessibilityIdentifier(AXID.StatusTray.openLibrary)
 
                 Button { tray.more() } label: {
                     Image(systemName: "ellipsis")
@@ -816,7 +838,7 @@ private struct StatusTextTrayBody: View {
                 }
                 .buttonStyle(StatusTraySecondaryButtonStyle(height: 26, horizontalPadding: 0, fontSize: 12))
                 .accessibilityLabel(label("更多操作", "More actions"))
-                .accessibilityIdentifier("tray.more")
+                .accessibilityIdentifier(AXID.StatusTray.more)
             }
         }
     }
@@ -829,14 +851,14 @@ private struct StatusTextTrayBody: View {
             }
             .buttonStyle(StatusTrayPrimaryButtonStyle(height: 34))
             .disabled(tray.isCaptureBusy)
-            .accessibilityIdentifier("tray.captureSelection")
+            .accessibilityIdentifier(AXID.StatusTray.captureSelection)
 
             Button { tray.run(.quickCapture) } label: {
                 Label(label("写一条", "Write a Clip"), systemImage: "square.and.pencil")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(StatusTraySecondaryButtonStyle(height: 34, horizontalPadding: 12, fontSize: 13, cornerRadius: 8))
-            .accessibilityIdentifier("tray.quickCapture")
+            .accessibilityIdentifier(AXID.StatusTray.quickCapture)
         }
     }
 
@@ -888,7 +910,7 @@ private struct StatusTextTrayBody: View {
                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                 )
         }
-        .accessibilityIdentifier("tray.dropWell")
+        .accessibilityIdentifier(AXID.StatusTray.dropWell)
     }
 
     private var footerSection: some View {
@@ -913,7 +935,7 @@ private struct StatusTextTrayBody: View {
                 }
                 .buttonStyle(StatusTrayFooterButtonStyle())
                 .padding(.leading, -6)
-                .accessibilityIdentifier("tray.toggleHUD")
+                .accessibilityIdentifier(AXID.StatusTray.toggleHUD)
 
                 Spacer(minLength: StatusTrayMetrics.itemSpacing)
 
@@ -923,7 +945,7 @@ private struct StatusTextTrayBody: View {
                             .lineLimit(1)
                     }
                     .buttonStyle(StatusTrayAttentionButtonStyle())
-                    .accessibilityIdentifier("tray.attention")
+                    .accessibilityIdentifier(AXID.StatusTray.attention)
                 } else if let pending = tray.snapshot?.pendingOutboxCount, pending > 0 {
                     Label(
                         label("待同步 \(pending) 条", "\(pending) pending sync"),
@@ -932,7 +954,7 @@ private struct StatusTextTrayBody: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color(red: 0.60, green: 0.31, blue: 0))
                     .lineLimit(1)
-                    .accessibilityIdentifier("tray.pendingSync")
+                    .accessibilityIdentifier(AXID.StatusTray.pendingSync)
                 } else {
                     Text(label("Esc 关闭", "Esc to close"))
                         .font(.system(size: 11))
@@ -967,7 +989,7 @@ private struct StatusTextTrayBody: View {
                     )
             }
             .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
-            .accessibilityIdentifier("tray.savingStatus")
+            .accessibilityIdentifier(AXID.StatusTray.savingStatus)
         case .retry(let text, let message):
             HStack(spacing: StatusTrayMetrics.itemSpacing) {
                 Image(systemName: "exclamationmark.circle.fill")
@@ -981,10 +1003,10 @@ private struct StatusTextTrayBody: View {
                 Spacer(minLength: 4)
                 Button(label("重试", "Retry")) { tray.save(text) }
                     .buttonStyle(StatusTraySecondaryButtonStyle(height: 24, horizontalPadding: 8, fontSize: 11.5, cornerRadius: 6))
-                    .accessibilityIdentifier("tray.retrySave")
+                    .accessibilityIdentifier(AXID.StatusTray.retrySave)
                 Button(label("放弃", "Discard")) { tray.discardFailedDrop() }
                     .buttonStyle(StatusTraySecondaryButtonStyle(height: 24, horizontalPadding: 8, fontSize: 11.5, cornerRadius: 6))
-                    .accessibilityIdentifier("tray.discardDrop")
+                    .accessibilityIdentifier(AXID.StatusTray.discardDrop)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -1000,7 +1022,7 @@ private struct StatusTextTrayBody: View {
                     )
             }
             .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
-            .accessibilityIdentifier("tray.retryStatus")
+            .accessibilityIdentifier(AXID.StatusTray.retryStatus)
         }
     }
 
@@ -1085,7 +1107,7 @@ private struct StatusTrayCardView: View {
         .accessibilityHidden(true)
         .overlay {
             StatusTrayCardControl(
-                identifier: "tray.card.\(card.id)",
+                identifier: AXID.StatusTray.card(card.id),
                 label: "\(card.titlePreview) · \(card.sourcePlatform)",
                 hint: hint,
                 original: original,
@@ -1116,6 +1138,11 @@ private struct StatusTrayCardControl: NSViewRepresentable {
         button.setAccessibilityIdentifier(identifier)
         button.setAccessibilityLabel(label)
         button.setAccessibilityHelp(hint)
+        if let cell = button.cell {
+            cell.setAccessibilityIdentifier(identifier)
+            cell.setAccessibilityLabel(label)
+            cell.setAccessibilityHelp(hint)
+        }
         button.original = original
         button.open = open
         button.onInteractionChange = onInteractionChange
