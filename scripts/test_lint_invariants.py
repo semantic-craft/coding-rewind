@@ -278,6 +278,83 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("contracts/wire-contract.json", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
+    def test_o_rejects_raw_ax_identifier_literals_outside_registry(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            swiftui_target = root / "Sources/CodingRewindApp/SettingsViews.swift"
+            swiftui_target.write_text(
+                swiftui_target.read_text(encoding="utf-8")
+                + '\nprivate func badSwiftUIAX(_ v: some View) -> some View {\n'
+                + '    v.accessibilityIdentifier("settings.rawLiteral")\n'
+                + '}\n',
+                encoding="utf-8",
+            )
+            appkit_target = root / "Sources/CodingRewindApp/QuickCapturePanel.swift"
+            appkit_target.write_text(
+                appkit_target.read_text(encoding="utf-8")
+                + '\nprivate func badAppKitAX(_ v: NSView) {\n'
+                + '    v.setAccessibilityIdentifier("quickCapture.rawLiteral")\n'
+                + '}\n',
+                encoding="utf-8",
+            )
+            ternary_target = root / "Sources/CodingRewindApp/Library/LibraryCompareBenchView.swift"
+            ternary_target.write_text(
+                ternary_target.read_text(encoding="utf-8")
+                + '\nprivate func badTernaryAX(_ v: some View, flag: Bool) -> some View {\n'
+                + '    v.accessibilityIdentifier(flag ? "library.raw.a(" : "library.raw.b")\n'
+                + '}\n',
+                encoding="utf-8",
+            )
+            legacy_target = root / "Sources/CodingRewindApp/HUDPlaceViews.swift"
+            legacy_target.write_text(
+                legacy_target.read_text(encoding="utf-8")
+                + '\nprivate func badLegacyAX(_ v: some View) -> some View {\n'
+                + '    v.accessibility(identifier: "hud.legacy.rawLiteral")\n'
+                + '}\n',
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: Sources/CodingRewindApp/SettingsViews.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindApp/QuickCapturePanel.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindApp/Library/LibraryCompareBenchView.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindApp/HUDPlaceViews.swift:", proc.stderr)
+            self.assertIn("AccessibilityID.swift", proc.stderr)
+            self.assertIn("Fix:", proc.stderr)
+
+    def test_p_rejects_duplicate_static_ax_identifiers_in_registry_and_ignores_comments(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            comment_target = root / "Sources/CodingRewindApp/SystemURLOpener.swift"
+            comment_target.write_text(
+                comment_target.read_text(encoding="utf-8")
+                + '\n// .accessibilityIdentifier("comment.only.ignored")\n'
+                + '/* setAccessibilityIdentifier("block.comment.ignored") */\n'
+                + 'private let axHintString = ".accessibilityIdentifier(\\"string.only.ignored\\")"\n'
+                + 'private func allowedLegacyLabel(_ v: some View) -> some View { v.accessibility(label: Text("ok")) }\n',
+                encoding="utf-8",
+            )
+            clean_proc = run_linter(root)
+            self.assertEqual(clean_proc.returncode, 0, msg=f"unexpected stderr:\n{clean_proc.stderr}")
+
+            registry = root / "Sources/CodingRewindApp/AccessibilityID.swift"
+            registry.write_text(
+                registry.read_text(encoding="utf-8")
+                + '\nextension AXID {\n'
+                + '    enum DuplicateProbe {\n'
+                + '        static let duplicateLaunch = "hud.launch"\n'
+                + '    }\n'
+                + '}\n',
+                encoding="utf-8",
+            )
+
+            dup_proc = run_linter(root)
+            self.assertNotEqual(dup_proc.returncode, 0)
+            self.assertIn("FAIL: Sources/CodingRewindApp/AccessibilityID.swift:", dup_proc.stderr)
+            self.assertIn("duplicate static AX identifier literal 'hud.launch'", dup_proc.stderr)
+            self.assertIn("Fix:", dup_proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

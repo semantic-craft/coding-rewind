@@ -139,7 +139,7 @@ private struct DraftPromptEditorView: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.setAccessibilityIdentifier("hud.draft.editor")
+        textView.setAccessibilityIdentifier(AXID.Draft.editor)
         textView.setAccessibilityLabel(accessibilityLabel)
         textView.string = text
 
@@ -232,7 +232,7 @@ struct HUDConversationDraftView: View {
                         .focusEffectDisabled()
                         .disabled(coordinator.isLaunchingConversation)
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("hud.draft.mode.\(mode.rawValue)")
+                        .accessibilityIdentifier(AXID.Draft.mode(mode))
                     }
                 }
                 .padding(2)
@@ -243,7 +243,7 @@ struct HUDConversationDraftView: View {
                     }
                     .rewindButtonRole(.secondary)
                     .controlSize(.mini)
-                    .accessibilityIdentifier("hud.draft.reset")
+                    .accessibilityIdentifier(AXID.Draft.reset)
                     .help(AppStrings.draftResetHelp(in: language))
                     .disabled(coordinator.isLaunchingConversation)
                 }
@@ -256,7 +256,7 @@ struct HUDConversationDraftView: View {
                 }
                 .rewindButtonRole(.toolbar)
                 .accessibilityLabel(AppStrings.draftCloseLabel(in: language))
-                .accessibilityIdentifier("hud.draft.close")
+                .accessibilityIdentifier(AXID.Draft.close)
                 .help(AppStrings.draftCloseLabel(in: language))
                 .disabled(coordinator.isLaunchingConversation)
             }
@@ -285,7 +285,7 @@ struct HUDConversationDraftView: View {
 
             HStack(spacing: 10) {
                 let hostLabel = AppStrings.conversationHostLabel(in: language)
-                Picker(hostLabel, selection: Binding(
+                Picker("", selection: Binding(
                     get: { coordinator.effectiveConversationHost },
                     set: { coordinator.selectConversationDraftHost($0) }
                 )) {
@@ -298,7 +298,7 @@ struct HUDConversationDraftView: View {
                 .fixedSize()
                 .labelsHidden()
                 .accessibilityLabel(hostLabel)
-                .accessibilityIdentifier("hud.draft.host")
+                .accessibilityIdentifier(AXID.Draft.host)
                 .disabled(coordinator.isLaunchingConversation || coordinator.activeConversationHost != nil)
 
                 Toggle(
@@ -307,7 +307,7 @@ struct HUDConversationDraftView: View {
                 )
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11))
-                    .accessibilityIdentifier("hud.draft.archiveOnLaunch")
+                    .accessibilityIdentifier(AXID.Draft.archiveOnLaunch)
                     .help(AppStrings.archiveOnLaunchHelp(for: host, in: language))
                     .disabled(coordinator.isLaunchingConversation)
 
@@ -319,7 +319,7 @@ struct HUDConversationDraftView: View {
                     coordinator.dismissConversationDraft()
                 }
                 .rewindButtonRole(.secondary)
-                .accessibilityIdentifier("hud.draft.cancel")
+                .accessibilityIdentifier(AXID.Draft.cancel)
                 .disabled(coordinator.isLaunchingConversation)
 
                 Spacer(minLength: 4)
@@ -330,7 +330,7 @@ struct HUDConversationDraftView: View {
                     }
                     .rewindButtonRole(.secondary)
                     .accessibilityLabel(copyWakeTitle)
-                    .accessibilityIdentifier("hud.draft.copyAndWake")
+                    .accessibilityIdentifier(AXID.Draft.copyAndWake)
                     .help(AppStrings.draftCopyAndWakeHelp(for: host, in: language))
                     .disabled(isDraftEmpty || coordinator.isLaunchingConversation)
 
@@ -344,7 +344,7 @@ struct HUDConversationDraftView: View {
                     }
                     .buttonStyle(RewindLaunchButtonStyle())
                     .accessibilityLabel(sendDirectTitle)
-                    .accessibilityIdentifier("hud.draft.sendDirect")
+                    .accessibilityIdentifier(AXID.Draft.sendDirect)
                     .help(AppStrings.draftSendDirectHelp(for: host, in: language))
                     .disabled(isDraftEmpty || coordinator.isLaunchingConversation)
                 } else {
@@ -353,7 +353,7 @@ struct HUDConversationDraftView: View {
                     }
                     .rewindButtonRole(.secondary)
                     .accessibilityLabel(sendDirectTitle)
-                    .accessibilityIdentifier("hud.draft.sendDirect")
+                    .accessibilityIdentifier(AXID.Draft.sendDirect)
                     .help(AppStrings.draftSendDirectHelp(for: host, in: language))
                     .disabled(isDraftEmpty || coordinator.isLaunchingConversation)
 
@@ -367,13 +367,13 @@ struct HUDConversationDraftView: View {
                     }
                     .buttonStyle(RewindLaunchButtonStyle())
                     .accessibilityLabel(copyWakeTitle)
-                    .accessibilityIdentifier("hud.draft.copyAndWake")
+                    .accessibilityIdentifier(AXID.Draft.copyAndWake)
                     .help(AppStrings.draftCopyAndWakeHelp(for: host, in: language))
                     .disabled(isDraftEmpty || coordinator.isLaunchingConversation)
                 }
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("hud.draft.container")
+        .accessibilityIdentifier(AXID.Draft.container)
     }
 }

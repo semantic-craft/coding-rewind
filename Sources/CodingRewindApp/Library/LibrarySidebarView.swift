@@ -27,7 +27,7 @@ struct LibrarySidebarView: View {
                             isSelected: selectedScope == scope,
                             accentBadge: scope == .unplacedInbox,
                             warningBadge: scope == .tensions && highSeverityTensionCount > 0,
-                            identifier: identifier(for: scope),
+                            identifier: AXID.Library.scope(scope),
                             action: { onSelectScope(scope) }
                         )
                     }
@@ -42,7 +42,7 @@ struct LibrarySidebarView: View {
                             count: scopeCounts[scope] ?? 0,
                             isSelected: selectedScope == scope,
                             accentBadge: false,
-                            identifier: "library.scope.source.\(kind.rawValue)",
+                            identifier: AXID.Library.scopeSource(kind),
                             action: { onSelectScope(scope) }
                         )
                     }
@@ -69,7 +69,7 @@ struct LibrarySidebarView: View {
                                         count: scopeCounts[scope] ?? 0,
                                         isSelected: selectedScope == scope,
                                         accentBadge: false,
-                                        identifier: "library.scope.place.\(place.ref.tag)",
+                                        identifier: AXID.Library.scopePlace(place.ref.tag),
                                         action: { onSelectScope(scope) }
                                     )
                                 }
@@ -84,7 +84,7 @@ struct LibrarySidebarView: View {
         .frame(minWidth: 200, idealWidth: 220, maxWidth: 260, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("library.sidebar")
+        .accessibilityIdentifier(AXID.Library.sidebar)
     }
 
     private func sidebarSection<Content: View>(
@@ -126,18 +126,6 @@ struct LibrarySidebarView: View {
         case .project: return "folder"
         case .topic: return "tag"
         case .person: return "person"
-        }
-    }
-
-    private func identifier(for scope: LibraryScope) -> String {
-        switch scope {
-        case .all: return "library.scope.all"
-        case .unplacedInbox: return "library.scope.unplaced"
-        case .tensions: return "library.scope.tensions"
-        case .hot72Hours: return "library.scope.hot"
-        case .archived: return "library.scope.archived"
-        case .source(let kind): return "library.scope.source.\(kind.rawValue)"
-        case .place(let ref): return "library.scope.place.\(ref.tag)"
         }
     }
 }

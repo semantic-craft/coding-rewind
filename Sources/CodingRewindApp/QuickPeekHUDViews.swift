@@ -490,6 +490,11 @@ public struct QuickPeekHUDRootView: View {
 
     public var body: some View {
         let captureTitle = ShortcutAction.captureSelection.title(in: lang)
+        let visibleCardCount: Int = switch coordinator.hudSection {
+        case .hot: coordinator.filteredCards.count
+        case .unplaced, .place: coordinator.browseRecords.count
+        case .map: coordinator.activePlaces.count
+        }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.blue)
@@ -507,7 +512,7 @@ public struct QuickPeekHUDRootView: View {
                 }
                 .rewindButtonRole(.secondary)
                 .accessibilityLabel(captureTitle)
-                .accessibilityIdentifier("hud.capture")
+                .accessibilityIdentifier(AXID.HUD.capture)
                 .help(shortcuts.instruction(for: .captureSelection))
                 Button {
                     onCommand(.refreshHotStream)
@@ -516,7 +521,7 @@ public struct QuickPeekHUDRootView: View {
                 }
                 .rewindButtonRole(.toolbar)
                 .accessibilityLabel(AppStrings.syncNow(in: lang))
-                .accessibilityIdentifier("hud.refresh")
+                .accessibilityIdentifier(AXID.HUD.refresh)
                 .help(AppStrings.syncNowHelp(in: lang))
                 Button {
                     onCommand(.openSettings)
@@ -525,7 +530,7 @@ public struct QuickPeekHUDRootView: View {
                 }
                 .rewindButtonRole(.toolbar)
                 .accessibilityLabel(AppStrings.settingsLabel(in: lang))
-                .accessibilityIdentifier("hud.settings")
+                .accessibilityIdentifier(AXID.HUD.settings)
                 .help(AppStrings.settingsShortcutHelp(in: lang))
                 Button { onClose() } label: {
                     Image(systemName: "xmark").frame(width: 22, height: 22)
@@ -533,7 +538,7 @@ public struct QuickPeekHUDRootView: View {
                 .keyboardShortcut(.cancelAction)
                 .rewindButtonRole(.toolbar)
                 .accessibilityLabel(AppStrings.closeHUDLabel(in: lang))
-                .accessibilityIdentifier("hud.close")
+                .accessibilityIdentifier(AXID.HUD.close)
                 .help(AppStrings.closeHUDHelp(in: lang))
             }
             if let updater, case .readyToInstall(let staged) = updater.state {
@@ -551,7 +556,7 @@ public struct QuickPeekHUDRootView: View {
                     }
                     .rewindButtonRole(.secondary)
                     .controlSize(.small)
-                    .accessibilityIdentifier("hud.restartToUpdate")
+                    .accessibilityIdentifier(AXID.HUD.restartToUpdate)
                 }
                 .padding(7)
                 .background(Color.accentColor.opacity(0.14))
@@ -568,6 +573,7 @@ public struct QuickPeekHUDRootView: View {
                     }
                     .rewindButtonRole(.toolbar)
                     .accessibilityLabel(AppStrings.dismissBannerLabel(in: lang))
+                    .accessibilityIdentifier(AXID.HUD.bannerDismiss)
                 }
                 .padding(7)
                 .background((coordinator.isErrorBanner ? Color.orange : Color.green).opacity(0.15))
@@ -588,7 +594,7 @@ public struct QuickPeekHUDRootView: View {
                         .font(.system(size: 12))
                         .focused($isSearchFocused)
                         .accessibilityLabel(AppStrings.searchAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier("hud.search")
+                        .accessibilityIdentifier(AXID.HUD.search)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -610,7 +616,7 @@ public struct QuickPeekHUDRootView: View {
                                 .font(.system(size: 11, weight: coordinator.statusFilter == filter ? .semibold : .regular))
                                 .foregroundStyle(coordinator.statusFilter == filter ? Color.accentColor : Color.secondary)
                                 .accessibilityAddTraits(coordinator.statusFilter == filter ? .isSelected : [])
-                                .accessibilityIdentifier("hud.filter.\(filter.rawValue)")
+                                .accessibilityIdentifier(AXID.HUD.filter(filter))
                         }
                     }
 
@@ -669,6 +675,7 @@ public struct QuickPeekHUDRootView: View {
                         coordinator.endUnarchivedConversation()
                     }
                     .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.HUD.handoffSkipArchive)
                 }
                 if coordinator.canEndUnconfirmedConversation {
                     Button(
@@ -680,6 +687,7 @@ public struct QuickPeekHUDRootView: View {
                         coordinator.endUnconfirmedConversation()
                     }
                     .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.HUD.handoffClearUnconfirmed)
                 }
                 if let pending = coordinator.pendingDeleteConfirmation {
                     HStack(spacing: 8) {
@@ -700,14 +708,14 @@ public struct QuickPeekHUDRootView: View {
                             coordinator.cancelDeleteConfirmation()
                         }
                         .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier("hud.confirmDelete.cancel")
+                        .accessibilityIdentifier(AXID.HUD.confirmDeleteCancel)
                         Button(AppStrings.confirmDeleteButton(in: lang)) {
                             Task { @MainActor in
                                 await coordinator.confirmPendingDelete()
                             }
                         }
                         .buttonStyle(RewindDestructiveButtonStyle())
-                        .accessibilityIdentifier("hud.confirmDelete.confirm")
+                        .accessibilityIdentifier(AXID.HUD.confirmDeleteConfirm)
                         .disabled(coordinator.isMutatingCards)
                     }
                     .padding(8)
@@ -720,7 +728,7 @@ public struct QuickPeekHUDRootView: View {
                             }
                     )
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("hud.confirmDelete.bar")
+                    .accessibilityIdentifier(AXID.HUD.confirmDeleteBar)
                 }
                 Divider()
                 HStack(spacing: 10) {
@@ -733,7 +741,7 @@ public struct QuickPeekHUDRootView: View {
                     )
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
-                        .accessibilityIdentifier("hud.archiveOnLaunch")
+                        .accessibilityIdentifier(AXID.HUD.archiveOnLaunch)
                         .help(AppStrings.archiveOnLaunchHelp(for: effectiveHost, in: lang))
                     Spacer(minLength: 4)
                     let checkedIDs = coordinator.checkedActionableCardIDs
@@ -747,7 +755,7 @@ public struct QuickPeekHUDRootView: View {
                                 }
                             }
                             .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier("hud.archiveSelected")
+                            .accessibilityIdentifier(AXID.HUD.archiveSelected)
                             .help(AppStrings.archiveSelectedHelp(in: lang))
                             .disabled(batchDisabled)
 
@@ -759,7 +767,7 @@ public struct QuickPeekHUDRootView: View {
                             }
                             .rewindButtonRole(.secondary)
                             .foregroundStyle(Color.red)
-                            .accessibilityIdentifier("hud.deleteSelected")
+                            .accessibilityIdentifier(AXID.HUD.deleteSelected)
                             .help(AppStrings.deleteSelectedHelp(in: lang))
                             .disabled(batchDisabled)
                         }
@@ -768,7 +776,8 @@ public struct QuickPeekHUDRootView: View {
                 HStack(spacing: 8) {
                     Spacer()
                     let hostLabel = AppStrings.conversationHostLabel(in: lang)
-                    Picker(hostLabel, selection: Binding(
+                    let launchEnabled = !(coordinator.checkedCardIDs.isEmpty || coordinator.isLaunchingConversation)
+                    Picker("", selection: Binding(
                         get: { coordinator.effectiveConversationHost },
                         set: { coordinator.conversationHost = $0 }
                     )) {
@@ -781,7 +790,7 @@ public struct QuickPeekHUDRootView: View {
                     .fixedSize()
                     .labelsHidden()
                     .accessibilityLabel(hostLabel)
-                    .accessibilityIdentifier("hud.conversationHost")
+                    .accessibilityIdentifier(AXID.HUD.conversationHost)
                     .disabled(coordinator.isLaunchingConversation || coordinator.activeConversationHost != nil)
                     Button {
                         onCommand(.launchConversation)
@@ -794,11 +803,29 @@ public struct QuickPeekHUDRootView: View {
                     .buttonStyle(RewindLaunchButtonStyle())
                     .keyboardShortcut(.return, modifiers: [.command])
                     .accessibilityLabel(coordinator.conversationActionTitle)
-                    .accessibilityIdentifier("hud.launch")
-                    .disabled(coordinator.checkedCardIDs.isEmpty || coordinator.isLaunchingConversation)
+                    .accessibilityIdentifier(AXID.HUD.launch)
+                    .accessibilityValue(
+                        AXID.SemanticValue.hudLaunch(
+                            enabled: launchEnabled,
+                            selectedCount: coordinator.checkedCardIDs.count,
+                            host: coordinator.effectiveConversationHost
+                        )
+                    )
+                    .disabled(!launchEnabled)
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AXID.HUD.root)
+        .accessibilityValue(
+            AXID.SemanticValue.hudRoot(
+                section: coordinator.hudSection,
+                filter: coordinator.statusFilter,
+                selectedCount: coordinator.checkedCardIDs.count,
+                host: coordinator.effectiveConversationHost,
+                cardCount: visibleCardCount
+            )
+        )
         .environment(\.locale, lang.locale)
         .padding(.top, 24)
         .padding(.horizontal, 12)
@@ -824,7 +851,7 @@ public struct QuickPeekHUDRootView: View {
                 Button(AppStrings.backToMapButton(in: lang)) { coordinator.hudSection = .map }
                     .rewindButtonRole(.toolbar)
                     .font(.system(size: 11))
-                    .accessibilityIdentifier("hud.place.back")
+                    .accessibilityIdentifier(AXID.HUD.placeBack)
                 Text(coordinator.placeTitle(for: ref)).font(.system(size: 12, weight: .semibold))
                 Text("#\(ref.tag)").font(.system(size: 10)).foregroundStyle(.secondary)
             }
@@ -882,6 +909,7 @@ public struct QuickPeekHUDRootView: View {
             HStack(spacing: 8) {
                 Button(AppStrings.settingsShortcutHelp(in: lang)) { onCommand(.openSettings) }
                     .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.HUD.emptySettings)
                 if !coordinator.cards.isEmpty {
                     Button(AppStrings.clearFiltersButton(in: lang)) {
                         coordinator.searchText = ""
@@ -889,6 +917,7 @@ public struct QuickPeekHUDRootView: View {
                     }
                     .rewindButtonRole(.toolbar)
                     .font(.system(size: 11))
+                    .accessibilityIdentifier(AXID.HUD.emptyClearFilters)
                 }
             }
             .padding(.top, 2)
@@ -1012,7 +1041,7 @@ private struct HUDCardRowView: View {
                     .foregroundStyle(isInspected ? Color.accentColor : Color.secondary)
                     .opacity(isInspected ? 1.0 : actionOpacity)
                     .accessibilityAddTraits(isInspected ? [.isSelected] : [])
-                    .accessibilityIdentifier("hud.card.preview.\(card.id)")
+                    .accessibilityIdentifier(AXID.HUD.cardPreview(card.id))
                     .help(AppStrings.contextPreviewHelp(isInspected: isInspected, in: language))
 
                     if let locator = card.sourceLocator {
@@ -1022,7 +1051,7 @@ private struct HUDCardRowView: View {
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
                         .font(.system(size: 10))
-                        .accessibilityIdentifier("hud.card.source.\(card.id)")
+                        .accessibilityIdentifier(AXID.HUD.cardSource(card.id))
                     }
 
                     Button {
@@ -1037,7 +1066,7 @@ private struct HUDCardRowView: View {
                     .focusEffectDisabled()
                     .foregroundStyle(Color.secondary)
                     .opacity(actionOpacity)
-                    .accessibilityIdentifier("hud.card.archive.\(card.id)")
+                    .accessibilityIdentifier(AXID.HUD.cardArchive(card.id))
                     .accessibilityLabel(AppStrings.archiveClipLabel(in: language))
                     .help(AppStrings.archiveClipHelp(in: language))
                     .disabled(isLocked || isMutating)
@@ -1054,7 +1083,7 @@ private struct HUDCardRowView: View {
                     .focusEffectDisabled()
                     .foregroundStyle((isHovered || isPendingDelete) ? Color.red : Color.secondary)
                     .opacity(actionOpacity)
-                    .accessibilityIdentifier("hud.card.delete.\(card.id)")
+                    .accessibilityIdentifier(AXID.HUD.cardDelete(card.id))
                     .accessibilityLabel(AppStrings.deleteClipLabel(in: language))
                     .help(AppStrings.deleteClipHelp(in: language))
                     .disabled(isLocked || isMutating)
@@ -1066,6 +1095,7 @@ private struct HUDCardRowView: View {
             HUDPlaceChipStrip(
                 snippetID: card.id,
                 refs: card.places,
+                namespace: .hud,
                 title: placeTitle,
                 language: language,
                 onRemove: onRemovePlace
@@ -1098,6 +1128,7 @@ private struct HUDCardRowView: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AXID.HUD.card(card.id))
         .accessibilityAddTraits(isChecked ? [.isSelected] : [])
         .onTapGesture {
             onToggleSelect()

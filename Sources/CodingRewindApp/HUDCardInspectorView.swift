@@ -89,7 +89,7 @@ struct HUDCardInspectorView: View {
                     .font(.system(size: 10.5, weight: isEditingMetadata ? .semibold : .regular))
                     .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.primary)
                     .disabled(isLocked)
-                    .accessibilityIdentifier("hud.inspector.editMetadata")
+                    .accessibilityIdentifier(AXID.HUD.Inspector.editMetadata)
                     .help(AppStrings.inspectorEditMetadataHelp(in: language))
                 }
                 Button(AppStrings.copyClipTextMenu(in: language)) {
@@ -98,13 +98,13 @@ struct HUDCardInspectorView: View {
                 .rewindButtonRole(.toolbar)
                 .focusEffectDisabled()
                 .font(.system(size: 10.5))
-                .accessibilityIdentifier("hud.inspector.copyText")
+                .accessibilityIdentifier(AXID.HUD.Inspector.copyText)
                 .help(AppStrings.inspectorCopyTextHelp(in: language))
 
                 if MemosWireFormat.hasOriginal(in: card.rawContent) {
                     Button(AppStrings.exportOriginal(in: language), action: onExportOriginal)
                         .rewindButtonRole(.toolbar)
-                        .accessibilityIdentifier("hud.inspector.exportOriginal")
+                        .accessibilityIdentifier(AXID.HUD.Inspector.exportOriginal)
                 }
 
                 if let locator = card.sourceLocator {
@@ -114,7 +114,7 @@ struct HUDCardInspectorView: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .font(.system(size: 10.5))
-                    .accessibilityIdentifier("hud.inspector.sourceAction")
+                    .accessibilityIdentifier(AXID.HUD.Inspector.sourceAction)
 
                     if case .antigravitySession = locator {
                         Button(AppStrings.wakeAntigravityButton(in: language)) {
@@ -123,7 +123,7 @@ struct HUDCardInspectorView: View {
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
                         .font(.system(size: 10.5))
-                        .accessibilityIdentifier("hud.inspector.wakeAntigravity")
+                        .accessibilityIdentifier(AXID.HUD.Inspector.wakeAntigravity)
                     } else if case .dshSession = locator {
                         Button(AppStrings.wakeDSHButton(in: language)) {
                             onWakeDSH()
@@ -131,7 +131,7 @@ struct HUDCardInspectorView: View {
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
                         .font(.system(size: 10.5))
-                        .accessibilityIdentifier("hud.inspector.wakeDSH")
+                        .accessibilityIdentifier(AXID.HUD.Inspector.wakeDSH)
                     }
                 }
 
@@ -145,7 +145,7 @@ struct HUDCardInspectorView: View {
                 .rewindButtonRole(.toolbar)
                 .focusEffectDisabled()
                 .accessibilityLabel(AppStrings.inspectorCloseLabel(in: language))
-                .accessibilityIdentifier("hud.inspector.close")
+                .accessibilityIdentifier(AXID.HUD.Inspector.close)
             }
 
             Divider()
@@ -157,7 +157,7 @@ struct HUDCardInspectorView: View {
                             initialDraft: SnippetMetadataDraft(card: card),
                             isDisabled: isLocked,
                             language: language,
-                            accessibilityPrefix: "hud.inspector.metadata",
+                            namespace: .hudInspector,
                             onSave: { patch in
                                 onUpdateMetadata(patch)
                                 isEditingMetadata = false
@@ -176,7 +176,7 @@ struct HUDCardInspectorView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("hud.inspector.loading")
+                        .accessibilityIdentifier(AXID.HUD.Inspector.loading)
                     } else if case .failed(_, let message) = detailState {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -193,7 +193,7 @@ struct HUDCardInspectorView: View {
                             .rewindButtonRole(.secondary)
                             .controlSize(.mini)
                             .focusEffectDisabled()
-                            .accessibilityIdentifier("hud.inspector.retry")
+                            .accessibilityIdentifier(AXID.HUD.Inspector.retry)
                         }
                     }
 
@@ -214,7 +214,7 @@ struct HUDCardInspectorView: View {
                             .rewindButtonRole(.toolbar)
                             .focusEffectDisabled()
                             .font(.system(size: 10))
-                            .accessibilityIdentifier("hud.inspector.copySessionID")
+                            .accessibilityIdentifier(AXID.HUD.Inspector.copySessionID)
                             .help(AppStrings.inspectorCopySessionIDHelp(in: language))
                         }
                     }
@@ -263,7 +263,7 @@ struct HUDCardInspectorView: View {
                             }
                             .rewindButtonRole(.toolbar)
                             .focusEffectDisabled()
-                            .accessibilityIdentifier("hud.inspector.toggleTurns")
+                            .accessibilityIdentifier(AXID.HUD.Inspector.toggleTurns)
 
                             if isTurnsExpanded {
                                 ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
@@ -298,7 +298,7 @@ struct HUDCardInspectorView: View {
                             }
                             .rewindButtonRole(.toolbar)
                             .focusEffectDisabled()
-                            .accessibilityIdentifier("hud.inspector.toggleNotes")
+                            .accessibilityIdentifier(AXID.HUD.Inspector.toggleNotes)
 
                             if isNotesExpanded {
                                 ForEach(notes) { note in
@@ -350,7 +350,7 @@ struct HUDCardInspectorView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("hud.inspector")
+        .accessibilityIdentifier(AXID.HUD.Inspector.container)
     }
 
     private func inspectorSection(heading: String, text: String) -> some View {

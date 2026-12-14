@@ -19,7 +19,7 @@ struct HUDSectionBar: View {
                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityIdentifier("hud.section.\(identifier(section))")
+                .accessibilityIdentifier(AXID.HUD.section(section))
             }
             Spacer()
         }
@@ -31,20 +31,14 @@ struct HUDSectionBar: View {
         }
         return coordinator.hudSection == section
     }
-
-    private func identifier(_ section: HUDSection) -> String {
-        switch section {
-        case .hot: return "hot"
-        case .unplaced: return "unplaced"
-        case .map, .place: return "map"
-        }
-    }
 }
 
 @MainActor
 struct HUDPlaceChipStrip: View {
     let snippetID: String
     let refs: [PlaceRef]
+    let namespace: AXID.PlaceChipNamespace
+    var scopeID: String? = nil
     let title: (PlaceRef) -> String
     let language: AppLanguage
     let onRemove: (PlaceRef) -> Void
@@ -68,13 +62,13 @@ struct HUDPlaceChipStrip: View {
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
                         .accessibilityLabel(AppStrings.removePlaceLabel(title: chipTitle, in: language))
-                        .accessibilityIdentifier("hud.card.place.remove.\(snippetID).\(ref.tag)")
+                        .accessibilityIdentifier(namespace.remove(snippetID: snippetID, tag: ref.tag, scopeID: scopeID))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("hud.card.place.\(snippetID).\(ref.tag)")
+                    .accessibilityIdentifier(namespace.chip(snippetID: snippetID, tag: ref.tag, scopeID: scopeID))
                 }
             }
         }
@@ -108,6 +102,7 @@ struct HUDRecordRowView: View {
             HUDPlaceChipStrip(
                 snippetID: record.id,
                 refs: record.places,
+                namespace: .hud,
                 title: placeTitle,
                 language: language,
                 onRemove: onRemovePlace
@@ -131,7 +126,7 @@ struct HUDRecordRowView: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("hud.record.\(record.id)")
+        .accessibilityIdentifier(AXID.HUD.record(record.id))
         .onTapGesture(perform: onFocus)
     }
 }
@@ -170,12 +165,12 @@ struct HUDPlaceMapView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .rewindButtonRole(.toolbar)
-                                .accessibilityIdentifier("hud.map.place.\(place.ref.tag)")
+                                .accessibilityIdentifier(AXID.HUD.mapPlace(place.ref.tag))
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("hud.map.column.\(kind.rawValue)")
+                        .accessibilityIdentifier(AXID.HUD.mapColumn(kind))
                     }
                 }
             }
@@ -208,7 +203,7 @@ struct HUDPlacePickerView: View {
                 .onSubmit {
                     Task { @MainActor in await coordinator.commitPlacePicker() }
                 }
-                .accessibilityIdentifier("hud.placePicker.field")
+                .accessibilityIdentifier(AXID.PlacePicker.field)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -232,14 +227,14 @@ struct HUDPlacePickerView: View {
                         .contentShape(Rectangle())
                     }
                     .rewindButtonRole(.toolbar)
-                    .accessibilityIdentifier("hud.placePicker.option.\(place.ref.tag)")
+                    .accessibilityIdentifier(AXID.PlacePicker.option(place.ref.tag))
                 }
             }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("hud.placePicker")
+        .accessibilityIdentifier(AXID.PlacePicker.container)
         .onAppear { isFocused = true }
     }
 }

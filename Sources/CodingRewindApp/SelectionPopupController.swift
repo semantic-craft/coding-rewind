@@ -1245,7 +1245,7 @@ struct SelectionPopupView: View {
         .onHover { isHovered = $0 }
         .disabled(!isInteractive)
         .environment(\.controlActiveState, .key)
-        .accessibilityIdentifier("selectionPopup.stash")
+        .accessibilityIdentifier(AXID.SelectionPopup.stash)
         .accessibilityLabel(label)
         .padding(SelectionPopupStyleMetrics.shadowOutset)
     }
