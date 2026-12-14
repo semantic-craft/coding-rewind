@@ -60,7 +60,11 @@ struct AIWriteSurfaceCLIMCPTests {
         ].enumerated() {
             let outcome = try await callTool(10 + idx, name: mutatingCall.0, argsJSON: mutatingCall.1)
             #expect(outcome.isError)
-            #expect(outcome.text == expectedWriteBlockedText)
+            let envelope = try JSONDecoder().decode(CLIErrorEnvelope.self, from: Data(outcome.text.utf8))
+            #expect(envelope.ok == false)
+            #expect(envelope.error.code == .readOnlyDenied)
+            #expect(envelope.error.message == expectedWriteBlockedText)
+            #expect(envelope.error.retryable == false)
         }
 
         #expect(await backend.recordedCreateInputs.isEmpty)
@@ -361,7 +365,8 @@ struct AIWriteSurfaceCLIMCPTests {
             ["coding-rewind", "note", "rw-recent-ready", "--text", "blocked", "--data-dir", dataDir.path],
             ["coding-rewind", "note", "rw-recent-ready", "--stdin", "--data-dir", dataDir.path],
             ["coding-rewind", "archive", "rw-recent-ready", "--data-dir", dataDir.path],
-            ["coding-rewind", "delete", "rw-recent-ready", "--data-dir", dataDir.path],
+            ["coding-rewind", "delete", "rw-recent-ready", "--prepare", "--data-dir", dataDir.path],
+            ["coding-rewind", "delete", "rw-recent-ready", "--yes", "--data-dir", dataDir.path],
             ["coding-rewind", "place", "add", "--kind", "project", "--slug", "blocked", "--title", "Blocked", "--data-dir", dataDir.path]
         ]
 
@@ -383,7 +388,7 @@ struct AIWriteSurfaceCLIMCPTests {
                 writeStderr: err.append,
                 repositoryFactory: { _, _, _ in backend }
             )
-            #expect(code == 1, "Expected \(args) to fail closed in read_only mode before reading open stdin pipe")
+            #expect(code == 3, "Expected \(args) to fail closed with exit 3 in read_only mode before reading open stdin pipe")
             #expect(out.value().isEmpty)
             #expect(err.value().contains(expectedMsg))
         }
@@ -392,14 +397,14 @@ struct AIWriteSurfaceCLIMCPTests {
         for envVal in ["read_only", "corrupted_unexpected_mode"] {
             let err = OutputCollector()
             let code = await CLIRunner.run(
-                arguments: ["coding-rewind", "delete", "rw-recent-ready", "--data-dir", dataDir.path],
+                arguments: ["coding-rewind", "delete", "rw-recent-ready", "--yes", "--data-dir", dataDir.path],
                 environment: [StoragePaths.aiAccessEnvironmentKey: envVal],
                 now: { SnippetCLIFixtures.fixedNow },
                 writeStdout: { _ in },
                 writeStderr: err.append,
                 repositoryFactory: { _, _, _ in backend }
             )
-            #expect(code == 1, "Expected \(envVal) environment override to fail closed even when config.json is read_write")
+            #expect(code == 3, "Expected \(envVal) environment override to fail closed with exit 3 even when config.json is read_write")
             #expect(err.value().contains(expectedMsg))
         }
 

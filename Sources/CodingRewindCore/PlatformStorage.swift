@@ -66,6 +66,9 @@ public struct StoragePaths: Equatable, Sendable {
     public var hotCacheFileURL: URL { dataDirectoryURL.appendingPathComponent("hot_cache.json", isDirectory: false) }
     public var localNotesFileURL: URL { dataDirectoryURL.appendingPathComponent("local_notes.json", isDirectory: false) }
     public var placesCacheFileURL: URL { dataDirectoryURL.appendingPathComponent("places_cache.json", isDirectory: false) }
+    public var deleteConfirmTokensFileURL: URL {
+        dataDirectoryURL.appendingPathComponent("delete-confirm-tokens.json", isDirectory: false)
+    }
     public var binDirectoryURL: URL { dataDirectoryURL.appendingPathComponent("bin", isDirectory: true) }
     public var developerCredentialsFileURL: URL { dataDirectoryURL.appendingPathComponent("DeveloperCredentials.plist", isDirectory: false) }
     public var updatesDirectoryURL: URL { dataDirectoryURL.appendingPathComponent("updates", isDirectory: true) }
@@ -154,15 +157,19 @@ public struct StoragePaths: Equatable, Sendable {
     }
 
     private func readDiskConfig() -> (config: DiskConfig, forceReadOnlyOnInvalidConfig: Bool) {
-        var st = stat()
-        if lstat(configFileURL.path, &st) != 0 {
+        let fd = open(configFileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        if fd < 0 {
             if errno == ENOENT {
                 return (DiskConfig(memos_url: nil, ai_access_mode: nil), false)
             }
             return (DiskConfig(memos_url: nil, ai_access_mode: AIAccessMode.readOnly.rawValue), true)
         }
-        guard (st.st_mode & S_IFMT) == S_IFREG,
-              let data = try? Data(contentsOf: configFileURL),
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid(),
+              let data = Self.readRegularFileDescriptor(fd, maxBytes: 1024 * 1024),
               let rawObject = try? JSONSerialization.jsonObject(with: data),
               let dict = rawObject as? [String: Any] else {
             return (DiskConfig(memos_url: nil, ai_access_mode: AIAccessMode.readOnly.rawValue), true)
@@ -178,26 +185,34 @@ public struct StoragePaths: Equatable, Sendable {
         return (DiskConfig(memos_url: memosURL, ai_access_mode: nil), false)
     }
 
-    private func updateDiskConfig(_ mutate: (inout DiskConfig) -> Void) throws {
-        try FileManager.default.createDirectory(at: configFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let lockURL = configFileURL.appendingPathExtension("lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
+    fileprivate static func readRegularFileDescriptor(_ fd: Int32, maxBytes: Int) -> Data? {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = Darwin.read(fd, &chunk, chunk.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 {
+                return buffer
+            }
+            if buffer.count + count > maxBytes {
+                return nil
+            }
+            buffer.append(contentsOf: chunk[0..<count])
         }
-        defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0 {
-            if errno == EINTR { continue }
-            throw RewindError.ioError("flock errno=\(errno)")
-        }
-        defer { _ = flock(fd, LOCK_UN) }
+    }
 
-        var disk = readDiskConfig().config
-        mutate(&disk)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(disk)
-        try AtomicFile.writeData(data, to: configFileURL, permissions: 0o600)
+    private func updateDiskConfig(_ mutate: (inout DiskConfig) -> Void) throws {
+        try OfflineOutbox.withFileLock(at: configFileURL) {
+            var disk = readDiskConfig().config
+            mutate(&disk)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(disk)
+            try AtomicFile.writeData(data, to: configFileURL, permissions: 0o600)
+        }
     }
 
     public func readConfiguredMemosURLString(
@@ -675,6 +690,12 @@ public struct OfflineOutbox: Sendable {
             throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
         }
         defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid() else {
+            throw RewindError.ioError("unsafe lock file(\(lockURL.lastPathComponent))")
+        }
         while flock(fd, LOCK_EX) != 0 {
             if errno == EINTR { continue }
             throw RewindError.ioError("flock errno=\(errno)")
@@ -701,6 +722,16 @@ public struct OfflineOutbox: Sendable {
 }
 
 public struct HotCache: Sendable {
+    public struct Snapshot: Equatable, Sendable {
+        public let rawData: Data?
+        public let cards: [RewindCard]
+
+        public init(rawData: Data?, cards: [RewindCard]) {
+            self.rawData = rawData
+            self.cards = cards
+        }
+    }
+
     public let fileURL: URL
 
     public init(fileURL: URL) {
@@ -709,6 +740,11 @@ public struct HotCache: Sendable {
 
     public func loadCards(now: Date = Date()) -> [RewindCard] {
         hotCards(readCards(), now: now)
+    }
+
+    public func loadSnapshot(now: Date = Date()) -> Snapshot {
+        let data = try? Data(contentsOf: fileURL)
+        return Snapshot(rawData: data, cards: hotCards(decodeCards(from: data), now: now))
     }
 
     public func saveCards(_ cards: [RewindCard], now: Date = Date()) throws {
@@ -721,6 +757,57 @@ public struct HotCache: Sendable {
         try OfflineOutbox.withFileLock(at: fileURL) {
             guard (try? Data(contentsOf: fileURL)) == previous else { return }
             try writeCards(cards)
+        }
+    }
+
+    @discardableResult
+    public func mergeSnapshot(
+        _ incomingCards: [RewindCard],
+        replacing previous: Snapshot,
+        removing removedIDs: Set<String> = [],
+        preferIncomingOnConflict: Bool = false,
+        now: Date = Date()
+    ) throws -> [RewindCard] {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            let currentData = try? Data(contentsOf: fileURL)
+            if currentData == previous.rawData {
+                let filtered = hotCards(incomingCards.filter { !removedIDs.contains($0.id) }, now: now)
+                try writeCards(filtered)
+                return filtered
+            }
+            let merged = Self.threeWayMerge(
+                incoming: incomingCards,
+                disk: decodeCards(from: currentData),
+                baseline: previous.cards,
+                removedIDs: removedIDs,
+                preferIncomingOnConflict: preferIncomingOnConflict
+            )
+            let result = hotCards(merged, now: now)
+            try writeCards(result)
+            return result
+        }
+    }
+
+    @discardableResult
+    public func mergeSnapshot(
+        _ incomingCards: [RewindCard],
+        replacingCards previousCards: [RewindCard],
+        removing removedIDs: Set<String> = [],
+        preferIncomingOnConflict: Bool = true,
+        now: Date = Date()
+    ) throws -> [RewindCard] {
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            let currentData = try? Data(contentsOf: fileURL)
+            let merged = Self.threeWayMerge(
+                incoming: incomingCards,
+                disk: decodeCards(from: currentData),
+                baseline: previousCards,
+                removedIDs: removedIDs,
+                preferIncomingOnConflict: preferIncomingOnConflict
+            )
+            let result = hotCards(merged, now: now)
+            try writeCards(result)
+            return result
         }
     }
 
@@ -742,11 +829,85 @@ public struct HotCache: Sendable {
         }
     }
 
-    private func readCards() -> [RewindCard] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+    private static func cardsEquivalentIgnoringSubsecondDate(_ lhs: RewindCard, _ rhs: RewindCard) -> Bool {
+        lhs.id == rhs.id
+            && lhs.isOfflinePending == rhs.isOfflinePending
+            && lhs.status == rhs.status
+            && lhs.title == rhs.title
+            && lhs.rawContent.utf8.elementsEqual(rhs.rawContent.utf8)
+            && lhs.verbatimText.utf8.elementsEqual(rhs.verbatimText.utf8)
+            && abs(lhs.createdAt.timeIntervalSince(rhs.createdAt)) < 1.0
+    }
+
+    private static func threeWayMerge(
+        incoming: [RewindCard],
+        disk: [RewindCard],
+        baseline: [RewindCard],
+        removedIDs: Set<String>,
+        preferIncomingOnConflict: Bool
+    ) -> [RewindCard] {
+        let baseByID = Dictionary(baseline.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let diskByID = Dictionary(disk.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let incomingByID = Dictionary(
+            incoming.filter { !removedIDs.contains($0.id) }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        var merged: [RewindCard] = []
+        let allIDs = Set(diskByID.keys).union(incomingByID.keys)
+        merged.reserveCapacity(allIDs.count)
+
+        for id in allIDs {
+            if removedIDs.contains(id) { continue }
+            let base = baseByID[id]
+            let onDisk = diskByID[id]
+            let next = incomingByID[id]
+
+            switch (base, onDisk, next) {
+            case (nil, let d?, nil):
+                merged.append(d)
+            case (nil, nil, let i?):
+                merged.append(i)
+            case (nil, let d?, let i?):
+                if d.isOfflinePending && !i.isOfflinePending {
+                    merged.append(i)
+                } else {
+                    merged.append(preferIncomingOnConflict ? i : d)
+                }
+            case (let b?, let d?, nil):
+                if !cardsEquivalentIgnoringSubsecondDate(d, b) && !preferIncomingOnConflict {
+                    merged.append(d)
+                }
+            case (let b?, nil, let i?):
+                if preferIncomingOnConflict && !cardsEquivalentIgnoringSubsecondDate(i, b) {
+                    merged.append(i)
+                }
+            case (let b?, let d?, let i?):
+                if cardsEquivalentIgnoringSubsecondDate(d, b) {
+                    merged.append(i)
+                } else if cardsEquivalentIgnoringSubsecondDate(i, b) {
+                    merged.append(d)
+                } else if d.isOfflinePending && !i.isOfflinePending {
+                    merged.append(i)
+                } else {
+                    merged.append(preferIncomingOnConflict ? i : d)
+                }
+            case (_, nil, nil):
+                break
+            }
+        }
+        return merged
+    }
+
+    private func decodeCards(from data: Data?) -> [RewindCard] {
+        guard let data, !data.isEmpty else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([RewindCard].self, from: data)) ?? []
+    }
+
+    private func readCards() -> [RewindCard] {
+        decodeCards(from: try? Data(contentsOf: fileURL))
     }
 
     private func writeCards(_ cards: [RewindCard]) throws {
@@ -902,5 +1063,591 @@ public struct LocalNotesStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(map)
         try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
+    }
+}
+
+public struct DeleteConfirmPreparation: Codable, Equatable, Sendable {
+    public let id: String
+    public let confirmToken: String
+    public let expiresAt: Date
+    public let ttlSeconds: Int
+
+    public init(id: String, confirmToken: String, expiresAt: Date, ttlSeconds: Int = DeleteConfirmTokenStore.defaultTTLSeconds) {
+        self.id = id
+        self.confirmToken = confirmToken
+        self.expiresAt = expiresAt
+        self.ttlSeconds = ttlSeconds
+    }
+}
+
+public struct DeleteConfirmTokenStore: Sendable {
+    public static let defaultTTLSeconds = 60
+    private static let maxStoredTokens = 128
+
+    private struct StoredToken: Codable, Equatable {
+        let id: String
+        let token: String
+        let expiresAtUnix: Double
+    }
+
+    public let fileURL: URL
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL.standardizedFileURL
+    }
+
+    public func issue(
+        for snippetID: String,
+        now: Date = Date(),
+        ttlSeconds: Int = DeleteConfirmTokenStore.defaultTTLSeconds
+    ) throws -> DeleteConfirmPreparation {
+        let normalizedID = try MemosWireFormat.normalizeSnippetID(snippetID)
+        let effectiveTTL = max(1, ttlSeconds)
+        let token = try Self.generateRandomHexToken()
+        let expiresAt = now.addingTimeInterval(TimeInterval(effectiveTTL))
+        let nowUnix = now.timeIntervalSince1970
+
+        try OfflineOutbox.withFileLock(at: fileURL) {
+            var entries = try loadTokensLocked().filter { nowUnix < $0.expiresAtUnix }
+            entries.append(StoredToken(id: normalizedID, token: token, expiresAtUnix: expiresAt.timeIntervalSince1970))
+            if entries.count > Self.maxStoredTokens {
+                entries.removeFirst(entries.count - Self.maxStoredTokens)
+            }
+            try writeTokensLocked(entries)
+        }
+        return DeleteConfirmPreparation(
+            id: normalizedID,
+            confirmToken: token,
+            expiresAt: expiresAt,
+            ttlSeconds: effectiveTTL
+        )
+    }
+
+    public func consume(token rawToken: String, for snippetID: String, now: Date = Date()) throws -> Bool {
+        let normalizedID = try MemosWireFormat.normalizeSnippetID(snippetID)
+        let candidate = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return false }
+        let nowUnix = now.timeIntervalSince1970
+
+        return try OfflineOutbox.withFileLock(at: fileURL) {
+            let loaded = try loadTokensLocked()
+            var live = loaded.filter { nowUnix < $0.expiresAtUnix }
+            let hadExpired = live.count != loaded.count
+
+            var matchedIndex: Int?
+            for (idx, entry) in live.enumerated() {
+                if entry.id == normalizedID && Self.constantTimeEquals(entry.token, candidate) {
+                    matchedIndex = idx
+                    break
+                }
+            }
+            if let matchedIndex {
+                live.remove(at: matchedIndex)
+                try writeTokensLocked(live)
+                return true
+            }
+            if hadExpired {
+                try writeTokensLocked(live)
+            }
+            return false
+        }
+    }
+
+    private func loadTokensLocked() throws -> [StoredToken] {
+        let fd = open(fileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        if fd < 0 {
+            if errno == ENOENT { return [] }
+            throw RewindError.ioError("open(\(fileURL.lastPathComponent)) errno=\(errno)")
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid(),
+              let data = StoragePaths.readRegularFileDescriptor(fd, maxBytes: 512 * 1024) else {
+            throw RewindError.ioError("unsafe delete confirm token file(\(fileURL.lastPathComponent))")
+        }
+        guard !data.isEmpty else { return [] }
+        return (try? JSONDecoder().decode([StoredToken].self, from: data)) ?? []
+    }
+
+    private func writeTokensLocked(_ entries: [StoredToken]) throws {
+        if entries.isEmpty {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(entries)
+        try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
+    }
+
+    private static func generateRandomHexToken() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw RewindError.ioError("SecRandomCopyBytes status=\(status)")
+        }
+        let hexDigits: [Character] = Array("0123456789abcdef")
+        var chars: [Character] = []
+        chars.reserveCapacity(32)
+        for byte in bytes {
+            chars.append(hexDigits[Int(byte >> 4)])
+            chars.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(chars)
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for idx in 0..<a.count {
+            diff |= a[idx] ^ b[idx]
+        }
+        return diff == 0
+    }
+}
+
+public enum CLIPathInstallAction: String, Codable, Equatable, Sendable {
+    case created
+    case updated
+    case unchanged
+}
+
+public struct CLIPathInstallStatus: Codable, Equatable, Sendable {
+    public let installed: Bool
+    public let symlinkPath: String
+    public let targetPath: String?
+    public let onPath: Bool
+    public let conflict: Bool
+    public let conflictReason: String?
+
+    public init(
+        installed: Bool,
+        symlinkPath: String,
+        targetPath: String?,
+        onPath: Bool,
+        conflict: Bool,
+        conflictReason: String?
+    ) {
+        self.installed = installed
+        self.symlinkPath = symlinkPath
+        self.targetPath = targetPath
+        self.onPath = onPath
+        self.conflict = conflict
+        self.conflictReason = conflictReason
+    }
+}
+
+public struct CLIPathInstallResult: Codable, Equatable, Sendable {
+    public let installed: Bool
+    public let symlinkPath: String
+    public let targetPath: String
+    public let onPath: Bool
+    public let action: CLIPathInstallAction
+
+    public init(
+        installed: Bool,
+        symlinkPath: String,
+        targetPath: String,
+        onPath: Bool,
+        action: CLIPathInstallAction
+    ) {
+        self.installed = installed
+        self.symlinkPath = symlinkPath
+        self.targetPath = targetPath
+        self.onPath = onPath
+        self.action = action
+    }
+}
+
+public enum CLIPathInstallError: Error, LocalizedError, Equatable, Sendable {
+    case conflict(path: String, reason: String)
+    case missingSourceBinary(path: String)
+    case invalidTargetDirectory(String)
+    case ioError(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .conflict(let path, let reason):
+            return "Refusing to overwrite \(path): \(reason)"
+        case .missingSourceBinary(let path):
+            return "Source coding-rewind binary is missing or not executable at \(path)."
+        case .invalidTargetDirectory(let raw):
+            return "Invalid target directory '\(raw)'."
+        case .ioError(let detail):
+            return "Failed to install coding-rewind symlink: \(detail)"
+        }
+    }
+}
+
+public enum CLIPathInstaller {
+    public static let commandName = "coding-rewind"
+
+    public static func defaultTargetDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        homeDirectory(environment: environment)
+            .appendingPathComponent(".local", isDirectory: true)
+            .appendingPathComponent("bin", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    public static func resolveTargetDirectory(
+        _ raw: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> URL {
+        guard let raw else {
+            return defaultTargetDirectory(environment: environment)
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.utf8.contains(0) else {
+            throw CLIPathInstallError.invalidTargetDirectory(raw)
+        }
+        let expanded = expandHome(trimmed, environment: environment)
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    public static func isDirectoryOnPath(
+        _ directoryURL: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        let rawPath = environment["PATH"] ?? ""
+        guard !rawPath.isEmpty else { return false }
+        let stdTarget = directoryURL.standardizedFileURL.path
+        let realTarget = directoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        for rawEntry in rawPath.split(separator: ":") {
+            let entry = String(rawEntry).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !entry.isEmpty else { continue }
+            let expanded = expandHome(entry, environment: environment)
+            let entryURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            let stdEntry = entryURL.standardizedFileURL.path
+            let realEntry = entryURL.resolvingSymlinksInPath().standardizedFileURL.path
+            if stdEntry == stdTarget || realEntry == realTarget || stdEntry == realTarget || realEntry == stdTarget {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func status(
+        targetDir: URL? = nil,
+        allowedDataDirURL: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> CLIPathInstallStatus {
+        let dirURL = (targetDir ?? defaultTargetDirectory(environment: environment)).standardizedFileURL
+        let symlinkURL = dirURL.appendingPathComponent(commandName, isDirectory: false)
+        let onPath = isDirectoryOnPath(dirURL, environment: environment)
+
+        var st = stat()
+        if lstat(symlinkURL.path, &st) != 0 {
+            return CLIPathInstallStatus(
+                installed: false,
+                symlinkPath: symlinkURL.path,
+                targetPath: nil,
+                onPath: onPath,
+                conflict: false,
+                conflictReason: nil
+            )
+        }
+
+        if (st.st_mode & S_IFMT) != S_IFLNK {
+            return CLIPathInstallStatus(
+                installed: false,
+                symlinkPath: symlinkURL.path,
+                targetPath: nil,
+                onPath: onPath,
+                conflict: true,
+                conflictReason: "Existing non-symlink entry occupies \(symlinkURL.path)."
+            )
+        }
+
+        guard let rawDest = try? FileManager.default.destinationOfSymbolicLink(atPath: symlinkURL.path) else {
+            return CLIPathInstallStatus(
+                installed: false,
+                symlinkPath: symlinkURL.path,
+                targetPath: nil,
+                onPath: onPath,
+                conflict: true,
+                conflictReason: "Unable to read symlink destination at \(symlinkURL.path)."
+            )
+        }
+        let resolvedDest = resolveSymlinkDestination(rawDest, relativeTo: dirURL)
+        let isRewindTarget = isCodingRewindBinaryPath(
+            resolvedDest.path,
+            expectedTargetPath: nil,
+            allowedDataDirURL: allowedDataDirURL
+        )
+        if !isRewindTarget {
+            return CLIPathInstallStatus(
+                installed: false,
+                symlinkPath: symlinkURL.path,
+                targetPath: resolvedDest.path,
+                onPath: onPath,
+                conflict: true,
+                conflictReason: "Existing symlink points to non-CodingRewind target '\(resolvedDest.path)'."
+            )
+        }
+        let executable = FileManager.default.isExecutableFile(atPath: resolvedDest.path)
+        return CLIPathInstallStatus(
+            installed: executable,
+            symlinkPath: symlinkURL.path,
+            targetPath: resolvedDest.path,
+            onPath: onPath,
+            conflict: false,
+            conflictReason: nil
+        )
+    }
+
+    public static func install(
+        targetDir: URL? = nil,
+        sourceBinary: URL? = nil,
+        allowedDataDirURL: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> CLIPathInstallResult {
+        let dirURL = (targetDir ?? defaultTargetDirectory(environment: environment)).standardizedFileURL
+        let symlinkURL = dirURL.appendingPathComponent(commandName, isDirectory: false)
+        let targetURL = try resolveSourceBinary(
+            explicit: sourceBinary,
+            allowedDataDirURL: allowedDataDirURL,
+            environment: environment
+        )
+
+        guard targetURL.standardizedFileURL.path != symlinkURL.standardizedFileURL.path,
+              targetURL.resolvingSymlinksInPath().standardizedFileURL.path != symlinkURL.standardizedFileURL.path else {
+            throw CLIPathInstallError.conflict(
+                path: symlinkURL.path,
+                reason: "Source binary path is the same as the symlink path."
+            )
+        }
+
+        var dirStat = stat()
+        if lstat(dirURL.path, &dirStat) == 0 {
+            let modeType = dirStat.st_mode & S_IFMT
+            if modeType != S_IFDIR && modeType != S_IFLNK {
+                throw CLIPathInstallError.conflict(
+                    path: dirURL.path,
+                    reason: "Target directory path exists as a non-directory file."
+                )
+            }
+            if modeType == S_IFLNK {
+                var resolvedDirStat = stat()
+                if stat(dirURL.path, &resolvedDirStat) == 0 && (resolvedDirStat.st_mode & S_IFMT) != S_IFDIR {
+                    throw CLIPathInstallError.conflict(
+                        path: dirURL.path,
+                        reason: "Target directory symlink points to a non-directory file."
+                    )
+                }
+            }
+        }
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+        let onPath = isDirectoryOnPath(dirURL, environment: environment)
+        let action: CLIPathInstallAction
+
+        var st = stat()
+        if lstat(symlinkURL.path, &st) != 0 {
+            guard errno == ENOENT else {
+                throw CLIPathInstallError.ioError("lstat(\(symlinkURL.path)) errno=\(errno)")
+            }
+            if symlink(targetURL.path, symlinkURL.path) == 0 {
+                action = .created
+            } else if errno == EEXIST {
+                action = try replaceExistingSymlink(
+                    symlinkURL: symlinkURL,
+                    dirURL: dirURL,
+                    targetURL: targetURL,
+                    allowedDataDirURL: allowedDataDirURL
+                )
+            } else {
+                throw CLIPathInstallError.ioError("symlink errno=\(errno)")
+            }
+        } else {
+            action = try replaceExistingSymlink(
+                symlinkURL: symlinkURL,
+                dirURL: dirURL,
+                targetURL: targetURL,
+                allowedDataDirURL: allowedDataDirURL
+            )
+        }
+
+        return CLIPathInstallResult(
+            installed: true,
+            symlinkPath: symlinkURL.path,
+            targetPath: targetURL.path,
+            onPath: onPath,
+            action: action
+        )
+    }
+
+    private static func replaceExistingSymlink(
+        symlinkURL: URL,
+        dirURL: URL,
+        targetURL: URL,
+        allowedDataDirURL: URL?
+    ) throws -> CLIPathInstallAction {
+        var st = stat()
+        guard lstat(symlinkURL.path, &st) == 0 else {
+            throw CLIPathInstallError.ioError("lstat(\(symlinkURL.path)) errno=\(errno)")
+        }
+        guard (st.st_mode & S_IFMT) == S_IFLNK else {
+            throw CLIPathInstallError.conflict(
+                path: symlinkURL.path,
+                reason: "An existing regular file or directory is present at \(symlinkURL.path)."
+            )
+        }
+        let rawDest: String
+        do {
+            rawDest = try FileManager.default.destinationOfSymbolicLink(atPath: symlinkURL.path)
+        } catch {
+            throw CLIPathInstallError.conflict(
+                path: symlinkURL.path,
+                reason: "Unable to read existing symlink target."
+            )
+        }
+        let resolvedExisting = resolveSymlinkDestination(rawDest, relativeTo: dirURL)
+        if resolvedExisting.path == targetURL.path {
+            return .unchanged
+        }
+        guard isCodingRewindBinaryPath(
+            resolvedExisting.path,
+            expectedTargetPath: targetURL.path,
+            allowedDataDirURL: allowedDataDirURL
+        ) else {
+            throw CLIPathInstallError.conflict(
+                path: symlinkURL.path,
+                reason: "Existing symlink points to non-CodingRewind binary '\(resolvedExisting.path)'."
+            )
+        }
+        let tempURL = dirURL.appendingPathComponent(".\(commandName).link-\(UUID().uuidString)", isDirectory: false)
+        guard symlink(targetURL.path, tempURL.path) == 0 else {
+            throw CLIPathInstallError.ioError("symlink temp errno=\(errno)")
+        }
+        if rename(tempURL.path, symlinkURL.path) != 0 {
+            let code = errno
+            unlink(tempURL.path)
+            throw CLIPathInstallError.ioError("rename symlink errno=\(code)")
+        }
+        return .updated
+    }
+
+    private static func resolveSourceBinary(
+        explicit: URL?,
+        allowedDataDirURL: URL?,
+        environment: [String: String]
+    ) throws -> URL {
+        if let explicit {
+            let candidate = explicit.standardizedFileURL
+            guard isExecutableRegularFile(candidate) else {
+                throw CLIPathInstallError.missingSourceBinary(path: candidate.path)
+            }
+            return candidate
+        }
+        let stableBin: URL?
+        if let allowedDataDirURL {
+            stableBin = allowedDataDirURL
+                .appendingPathComponent("bin", isDirectory: true)
+                .appendingPathComponent(commandName, isDirectory: false)
+                .standardizedFileURL
+        } else if let paths = try? StoragePaths.resolve(environment: environment) {
+            stableBin = paths.binDirectoryURL
+                .appendingPathComponent(commandName, isDirectory: false)
+                .standardizedFileURL
+        } else {
+            stableBin = nil
+        }
+        if let stableBin, isExecutableRegularFile(stableBin) {
+            return stableBin
+        }
+        if let running = Bundle.main.executableURL?.resolvingSymlinksInPath().standardizedFileURL {
+            if running.lastPathComponent == commandName, isExecutableRegularFile(running) {
+                return running
+            }
+            let parentDir = running.deletingLastPathComponent()
+            let contentsDir = parentDir.deletingLastPathComponent()
+            if parentDir.lastPathComponent == "MacOS", contentsDir.lastPathComponent == "Contents" {
+                let bundledHelper = contentsDir
+                    .appendingPathComponent("Helpers", isDirectory: true)
+                    .appendingPathComponent(commandName, isDirectory: false)
+                    .standardizedFileURL
+                if isExecutableRegularFile(bundledHelper) {
+                    return bundledHelper
+                }
+            }
+        }
+        throw CLIPathInstallError.missingSourceBinary(path: stableBin?.path ?? commandName)
+    }
+
+    private static func isExecutableRegularFile(_ url: URL) -> Bool {
+        var st = stat()
+        guard stat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return FileManager.default.isExecutableFile(atPath: url.path)
+    }
+
+    private static func resolveSymlinkDestination(_ rawDest: String, relativeTo dirURL: URL) -> URL {
+        if rawDest.hasPrefix("/") {
+            return URL(fileURLWithPath: rawDest).standardizedFileURL
+        }
+        return dirURL.appendingPathComponent(rawDest).standardizedFileURL
+    }
+
+    private static func isCodingRewindBinaryPath(
+        _ rawPath: String,
+        expectedTargetPath: String?,
+        allowedDataDirURL: URL?
+    ) -> Bool {
+        let normalized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        if let expectedTargetPath {
+            let normalizedExpected = URL(fileURLWithPath: expectedTargetPath).standardizedFileURL.path
+            if normalized == normalizedExpected {
+                return true
+            }
+        }
+        if let allowedDataDirURL {
+            let dataBin = allowedDataDirURL
+                .appendingPathComponent("bin", isDirectory: true)
+                .appendingPathComponent(commandName, isDirectory: false)
+                .standardizedFileURL.path
+            if normalized == dataBin {
+                return true
+            }
+        }
+        if normalized.hasSuffix("/CodingRewind/bin/\(commandName)")
+            || normalized.hasSuffix("/CodingRewind.app/Contents/Helpers/\(commandName)") {
+            return true
+        }
+        let components = URL(fileURLWithPath: normalized).pathComponents
+        if components.last == commandName,
+           components.contains(where: { $0 == "CodingRewind" || $0 == "CodingRewind.app" }) {
+            return true
+        }
+        return false
+    }
+
+    private static func homeDirectory(environment: [String: String]) -> URL {
+        if let rawHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawHome.isEmpty,
+           rawHome.hasPrefix("/") {
+            return URL(fileURLWithPath: rawHome, isDirectory: true).standardizedFileURL
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+    }
+
+    private static func expandHome(_ raw: String, environment: [String: String]) -> String {
+        if raw == "~" {
+            return homeDirectory(environment: environment).path
+        }
+        if raw.hasPrefix("~/") {
+            let rest = String(raw.dropFirst(2))
+            return homeDirectory(environment: environment).appendingPathComponent(rest).path
+        }
+        return (raw as NSString).expandingTildeInPath
     }
 }
