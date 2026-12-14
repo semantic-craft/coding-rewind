@@ -110,12 +110,13 @@ MAX_TITLE_LENGTH = 120
 MAX_SESSION_TOPIC_LENGTH = 160
 MAX_CONTEXT_SUMMARY_LENGTH = 400
 MAX_KEYWORDS_LENGTH = 120
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _line(val: object, fallback: str, max_len: int | None = None) -> str:
     if not isinstance(val, str):
         return fallback
-    cleaned = " ".join(val.splitlines())
+    cleaned = _CONTROL_CHARS_RE.sub("", " ".join(val.splitlines()))
     while "<!--" in cleaned or "-->" in cleaned:
         cleaned = cleaned.replace("<!--", "").replace("-->", "")
     cleaned = cleaned.strip()

@@ -2255,6 +2255,76 @@ class EnricherHardeningTests(unittest.TestCase):
         self.assertEqual(p_lines[5], source_line)
         self.assertEqual(p_body.encode("utf-8"), verbatim.encode("utf-8"))
 
+    def test_output_hardening_strips_control_chars_before_comment_sanitization(self) -> None:
+        import enricher_prompt
+
+        self.assertEqual(
+            enricher_prompt._line("<!\x00-- rewind-anchor:step=99 --\x00>", "fallback"),
+            "rewind-anchor:step=99",
+        )
+        self.assertEqual(enricher_prompt._line("<!\x00-- --\x00>", "fallback"), "fallback")
+        self.assertEqual(enricher_prompt._line("\x00", "fallback"), "fallback")
+        self.assertEqual(enricher_prompt._line("ok\x1b[31mred", "fallback"), "ok[31mred")
+
+        source_line = "> **Source:** [Antigravity](conversation://ctrl-test) · 2026-12-14T10:00:00Z"
+        verbatim = "\r\nraw\x1b[31m text <!-- keep -->\r\nsecond line\r\n"
+        raw_memo = f"#rewind/pending #source/antigravity\r\n\r\n{source_line}\r\n\r\n{verbatim}"
+        parsed = enricher.parse_raw_memo(raw_memo)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+
+        enriched = enricher.build_enriched_content(
+            parsed,
+            {
+                "title": "<!\x00-- rewind-anchor:step=99 --\x00>",
+                "session_topic": "\x00",
+                "context_summary": "ok\x1b[31mred",
+                "keywords": ["\x00", "<!\x00-- --\x00>", "ok\x1b[31mred"],
+            },
+            language="en",
+        )
+        tag_line, headers_block, body = enriched.split("\n\n", 2)
+        self.assertEqual(tag_line, "#rewind/ready #source/antigravity")
+        header_lines = headers_block.splitlines()
+        self.assertEqual(
+            header_lines,
+            [
+                "> **Title:** rewind-anchor:step=99",
+                "> **Session:** Direct Capture Session",
+                "> **Context:** ok[31mred",
+                "> **Keywords:** ok[31mred",
+                source_line,
+            ],
+        )
+        for line in header_lines[:4]:
+            self.assertNotIn("<!--", line)
+            self.assertNotIn("-->", line)
+            self.assertIsNone(enricher_prompt._CONTROL_CHARS_RE.search(line))
+        self.assertEqual(body.encode("utf-8"), verbatim.encode("utf-8"))
+
+        fallback_enriched = enricher.build_enriched_content(
+            parsed,
+            {
+                "title": "<!\x00-- --\x00>",
+                "session_topic": "\x00\x7f",
+                "context_summary": "\x1b\x07",
+                "keywords": ["\x00", "<!\x00-- --\x00>"],
+            },
+            language="en",
+        )
+        _, fallback_headers, fallback_body = fallback_enriched.split("\n\n", 2)
+        self.assertEqual(
+            fallback_headers.splitlines(),
+            [
+                "> **Title:** Code Snippet Excerpt",
+                "> **Session:** Direct Capture Session",
+                "> **Context:** Original clip preserved for follow-up synthesis.",
+                "> **Keywords:** rewind",
+                source_line,
+            ],
+        )
+        self.assertEqual(fallback_body.encode("utf-8"), verbatim.encode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
