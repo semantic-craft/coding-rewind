@@ -87,6 +87,12 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 2.0) 
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         return
+    except PermissionError:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
     deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -94,6 +100,8 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 2.0) 
                 os.killpg(pgid, 0)
             except ProcessLookupError:
                 return
+            except PermissionError:
+                break
             time.sleep(0.05)
         else:
             remaining = min(0.05, max(0.0, deadline - time.monotonic()))
@@ -103,8 +111,12 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 2.0) 
                 pass
     try:
         os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     try:
         proc.wait(timeout=2.0)
     except subprocess.TimeoutExpired:
@@ -113,7 +125,7 @@ def _terminate_process_group(proc: subprocess.Popen[str], grace_s: float = 2.0) 
     while time.monotonic() < kill_deadline:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             break
         time.sleep(0.02)
 
