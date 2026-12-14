@@ -305,6 +305,7 @@ private struct LibraryBentoCardView: View {
                     .foregroundStyle(role.displayColor)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(role.displayColor.opacity(0.13)))
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier(AXID.Library.cardRole(item.id))
                 }
                 if !item.resolvedLinks.isEmpty {

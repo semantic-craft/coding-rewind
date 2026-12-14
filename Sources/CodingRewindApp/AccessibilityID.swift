@@ -8,12 +8,18 @@ package enum AXID {
         case libraryCard = "library.card.place"
         case libraryInspector = "library.inspector.place"
 
-        package func chip(snippetID: String, tag: String) -> String {
-            "\(rawValue).\(snippetID).\(tag)"
+        package func chip(snippetID: String, tag: String, scopeID: String? = nil) -> String {
+            if let scopeID {
+                return "\(rawValue).\(scopeID).\(snippetID).\(tag)"
+            }
+            return "\(rawValue).\(snippetID).\(tag)"
         }
 
-        package func remove(snippetID: String, tag: String) -> String {
-            "\(rawValue).remove.\(snippetID).\(tag)"
+        package func remove(snippetID: String, tag: String, scopeID: String? = nil) -> String {
+            if let scopeID {
+                return "\(rawValue).\(scopeID).remove.\(snippetID).\(tag)"
+            }
+            return "\(rawValue).remove.\(snippetID).\(tag)"
         }
     }
 
@@ -281,44 +287,51 @@ package enum AXID {
             "library.readingStrip.tension.chat.\(id)"
         }
 
-        package static func readingStripRow(_ id: String) -> String {
-            "library.readingStrip.row.\(id)"
+        private static func readingStripPrefix(scopeID: String?) -> String {
+            if let scopeID {
+                return "library.readingStrip.\(scopeID)"
+            }
+            return "library.readingStrip"
         }
 
-        package static func readingStripCheck(_ id: String) -> String {
-            "library.readingStrip.check.\(id)"
+        package static func readingStripRow(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).row.\(id)"
         }
 
-        package static func readingStripRole(_ id: String) -> String {
-            "library.readingStrip.role.\(id)"
+        package static func readingStripCheck(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).check.\(id)"
         }
 
-        package static func readingStripToggle(_ id: String) -> String {
-            "library.readingStrip.toggle.\(id)"
+        package static func readingStripRole(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).role.\(id)"
         }
 
-        package static func readingStripExpanded(_ id: String) -> String {
-            "library.readingStrip.expanded.\(id)"
+        package static func readingStripToggle(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).toggle.\(id)"
         }
 
-        package static func readingStripFocus(_ id: String) -> String {
-            "library.readingStrip.focus.\(id)"
+        package static func readingStripExpanded(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).expanded.\(id)"
         }
 
-        package static func readingStripCompare(_ id: String) -> String {
-            "library.readingStrip.compare.\(id)"
+        package static func readingStripFocus(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).focus.\(id)"
         }
 
-        package static func readingStripCompareWithFocused(_ id: String) -> String {
-            "library.readingStrip.compareWithFocused.\(id)"
+        package static func readingStripCompare(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).compare.\(id)"
         }
 
-        package static func readingStripSource(_ id: String) -> String {
-            "library.readingStrip.source.\(id)"
+        package static func readingStripCompareWithFocused(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).compareWithFocused.\(id)"
         }
 
-        package static func readingStripLink(_ id: String, targetID: String) -> String {
-            "library.readingStrip.link.\(id).\(targetID)"
+        package static func readingStripSource(_ id: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).source.\(id)"
+        }
+
+        package static func readingStripLink(_ id: String, linkID: String, scopeID: String? = nil) -> String {
+            "\(readingStripPrefix(scopeID: scopeID)).link.\(id).\(linkID)"
         }
 
         package enum CompareBench {
@@ -454,6 +467,7 @@ package enum AXID {
         package static let mcpInstallOrRepair = "settings.mcpInstallOrRepair"
         package static let copyMCPConfig = "settings.copyMCPConfig"
         package static let aiAccessMode = "settings.aiAccessMode"
+        package static let aiAccessStatus = "settings.aiAccessStatus"
         package static let aboutVersion = "settings.about.version"
         package static let aboutGitHub = "settings.about.github"
         package static let aboutReleases = "settings.about.releases"
@@ -735,6 +749,7 @@ package enum AXID {
         Settings.mcpInstallOrRepair,
         Settings.copyMCPConfig,
         Settings.aiAccessMode,
+        Settings.aiAccessStatus,
         Settings.aboutVersion,
         Settings.aboutGitHub,
         Settings.aboutReleases,

@@ -305,12 +305,21 @@ class LintInvariantsTest(unittest.TestCase):
                 + '}\n',
                 encoding="utf-8",
             )
+            legacy_target = root / "Sources/CodingRewindApp/HUDPlaceViews.swift"
+            legacy_target.write_text(
+                legacy_target.read_text(encoding="utf-8")
+                + '\nprivate func badLegacyAX(_ v: some View) -> some View {\n'
+                + '    v.accessibility(identifier: "hud.legacy.rawLiteral")\n'
+                + '}\n',
+                encoding="utf-8",
+            )
 
             proc = run_linter(root)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("FAIL: Sources/CodingRewindApp/SettingsViews.swift:", proc.stderr)
             self.assertIn("FAIL: Sources/CodingRewindApp/QuickCapturePanel.swift:", proc.stderr)
             self.assertIn("FAIL: Sources/CodingRewindApp/Library/LibraryCompareBenchView.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindApp/HUDPlaceViews.swift:", proc.stderr)
             self.assertIn("AccessibilityID.swift", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
@@ -322,7 +331,8 @@ class LintInvariantsTest(unittest.TestCase):
                 comment_target.read_text(encoding="utf-8")
                 + '\n// .accessibilityIdentifier("comment.only.ignored")\n'
                 + '/* setAccessibilityIdentifier("block.comment.ignored") */\n'
-                + 'private let axHintString = ".accessibilityIdentifier(\\"string.only.ignored\\")"\n',
+                + 'private let axHintString = ".accessibilityIdentifier(\\"string.only.ignored\\")"\n'
+                + 'private func allowedLegacyLabel(_ v: some View) -> some View { v.accessibility(label: Text("ok")) }\n',
                 encoding="utf-8",
             )
             clean_proc = run_linter(root)

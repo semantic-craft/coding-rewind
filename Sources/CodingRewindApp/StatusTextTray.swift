@@ -101,7 +101,7 @@ final class StatusTextTray {
 
     fileprivate var snapshot: MenuStatusSnapshot?
     fileprivate var highlighted = false
-    fileprivate var captureState = CaptureState.idle
+    var captureState = CaptureState.idle
     fileprivate var isDismissAttemptHighlighted = false
     fileprivate var resolvedPlacement = StatusTrayResolvedPlacement(
         panelFrame: NSRect(x: 0, y: 0, width: StatusTrayMetrics.panelWidth, height: 228),
@@ -910,6 +910,7 @@ private struct StatusTextTrayBody: View {
                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                 )
         }
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier(AXID.StatusTray.dropWell)
     }
 
@@ -989,6 +990,7 @@ private struct StatusTextTrayBody: View {
                     )
             }
             .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier(AXID.StatusTray.savingStatus)
         case .retry(let text, let message):
             HStack(spacing: StatusTrayMetrics.itemSpacing) {
@@ -1022,6 +1024,7 @@ private struct StatusTextTrayBody: View {
                     )
             }
             .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(AXID.StatusTray.retryStatus)
         }
     }

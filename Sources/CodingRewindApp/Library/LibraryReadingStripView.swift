@@ -136,7 +136,7 @@ struct LibraryReadingStripView: View {
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(involvedItems) { item in
-                            stripRow(for: item)
+                            stripRow(for: item, scopeID: tension.id)
                         }
                     }
                 }
@@ -165,10 +165,11 @@ struct LibraryReadingStripView: View {
         }
     }
 
-    private func stripRow(for item: LibraryClipItem) -> some View {
+    private func stripRow(for item: LibraryClipItem, scopeID: String? = nil) -> some View {
         let isExpanded = expandedClipIDs.contains(item.id)
         return LibraryReadingStripRowView(
             item: item,
+            scopeID: scopeID,
             isExpanded: isExpanded,
             isChecked: checkedIDs.contains(item.id),
             isFocused: focusedID == item.id || (focusedID == nil && projection.inspectedItem?.id == item.id),
@@ -197,6 +198,7 @@ struct LibraryReadingStripView: View {
 @MainActor
 private struct LibraryReadingStripRowView: View {
     let item: LibraryClipItem
+    let scopeID: String?
     let isExpanded: Bool
     let isChecked: Bool
     let isFocused: Bool
@@ -220,7 +222,7 @@ private struct LibraryReadingStripRowView: View {
                 .rewindButtonRole(.toolbar)
                 .focusEffectDisabled()
                 .disabled(isLocked)
-                .accessibilityIdentifier(AXID.Library.readingStripCheck(item.id))
+                .accessibilityIdentifier(AXID.Library.readingStripCheck(item.id, scopeID: scopeID))
 
                 if let role = item.role {
                     HStack(spacing: 3) {
@@ -235,7 +237,7 @@ private struct LibraryReadingStripRowView: View {
                     .background(Capsule().fill(role.displayColor.opacity(0.13)))
                     .fixedSize()
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(AXID.Library.readingStripRole(item.id))
+                    .accessibilityIdentifier(AXID.Library.readingStripRole(item.id, scopeID: scopeID))
                 }
 
                 Text(item.title)
@@ -270,7 +272,7 @@ private struct LibraryReadingStripRowView: View {
                         ? AppStrings.libraryReadingStripCollapseExcerpt(in: language)
                         : AppStrings.libraryReadingStripExpandExcerpt(in: language)
                 )
-                .accessibilityIdentifier(AXID.Library.readingStripToggle(item.id))
+                .accessibilityIdentifier(AXID.Library.readingStripToggle(item.id, scopeID: scopeID))
             }
 
             if isExpanded {
@@ -288,13 +290,14 @@ private struct LibraryReadingStripRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(9)
                     .librarySurface(cornerRadius: 7, fillOpacity: 0.045, borderOpacity: 0.08)
-                    .accessibilityIdentifier(AXID.Library.readingStripExpanded(item.id))
+                    .accessibilityIdentifier(AXID.Library.readingStripExpanded(item.id, scopeID: scopeID))
 
                 if !item.places.isEmpty {
                     HUDPlaceChipStrip(
                         snippetID: item.id,
                         refs: item.places,
                         namespace: .libraryCard,
+                        scopeID: scopeID,
                         title: placeTitle,
                         language: language
                     ) { ref in
@@ -313,7 +316,7 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier(AXID.Library.readingStripFocus(item.id))
+                        .accessibilityIdentifier(AXID.Library.readingStripFocus(item.id, scopeID: scopeID))
                     }
 
                     if let peer = firstLinkedPeer {
@@ -322,14 +325,14 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier(AXID.Library.readingStripCompare(item.id))
+                        .accessibilityIdentifier(AXID.Library.readingStripCompare(item.id, scopeID: scopeID))
                     } else if !isFocused {
                         Button(AppStrings.libraryCompareWithFocusedButton(in: language)) {
                             onIntent(.addToCompareBench(item.id))
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier(AXID.Library.readingStripCompareWithFocused(item.id))
+                        .accessibilityIdentifier(AXID.Library.readingStripCompareWithFocused(item.id, scopeID: scopeID))
                     }
 
                     if item.sourceLocator != nil {
@@ -338,7 +341,7 @@ private struct LibraryReadingStripRowView: View {
                         }
                         .rewindButtonRole(.secondary)
                         .controlSize(.mini)
-                        .accessibilityIdentifier(AXID.Library.readingStripSource(item.id))
+                        .accessibilityIdentifier(AXID.Library.readingStripSource(item.id, scopeID: scopeID))
                     }
                     Spacer(minLength: 4)
                 }
@@ -386,7 +389,7 @@ private struct LibraryReadingStripRowView: View {
         .contentShape(Rectangle())
         .onTapGesture { onIntent(.focusClip(item.id)) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.readingStripRow(item.id))
+        .accessibilityIdentifier(AXID.Library.readingStripRow(item.id, scopeID: scopeID))
     }
 
     private var linkBadgeStrip: some View {
@@ -416,7 +419,7 @@ private struct LibraryReadingStripRowView: View {
                     .rewindButtonRole(.toolbar)
                     .focusEffectDisabled()
                     .disabled(link.isDangling)
-                    .accessibilityIdentifier(AXID.Library.readingStripLink(item.id, targetID: link.peerID))
+                    .accessibilityIdentifier(AXID.Library.readingStripLink(item.id, linkID: link.id, scopeID: scopeID))
                 }
             }
         }

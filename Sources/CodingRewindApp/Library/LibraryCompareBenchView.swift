@@ -429,7 +429,7 @@ struct LibraryCompareBenchView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Picker(
-                    AppStrings.libraryCompareLinkSourceLabel(in: language),
+                    "",
                     selection: Binding(
                         get: { effectiveSourceID },
                         set: { linkSourceID = $0 }
@@ -445,7 +445,7 @@ struct LibraryCompareBenchView: View {
                 .accessibilityIdentifier(AXID.Library.CompareBench.linkSource)
 
                 Picker(
-                    AppStrings.libraryCompareLinkKindLabel(in: language),
+                    "",
                     selection: $linkKind
                 ) {
                     ForEach(SnippetLinkKind.allCases, id: \.self) { kind in
@@ -459,7 +459,7 @@ struct LibraryCompareBenchView: View {
                 .accessibilityIdentifier(AXID.Library.CompareBench.linkKind)
 
                 Picker(
-                    AppStrings.libraryCompareLinkTargetLabel(in: language),
+                    "",
                     selection: Binding(
                         get: { effectiveTargetID },
                         set: { linkTargetID = $0 }

@@ -41,7 +41,7 @@ DOM_COLLECTION_ARRAY_METHOD_RE = re.compile(
 )
 MENU_BAR_EXTRA_RE = re.compile(r"\bMenuBarExtra\b")
 AX_IDENTIFIER_CALL_RE = re.compile(
-    r"(?:\.\s*accessibilityIdentifier|\bsetAccessibilityIdentifier)\s*\("
+    r"(?:\.\s*accessibilityIdentifier\s*\(|\bsetAccessibilityIdentifier\s*\(|\.\s*accessibility\s*\((?=\s*identifier\s*:))"
 )
 AXID_STATIC_LITERAL_DEF_RE = re.compile(
     r'\b(?:static\s+let|case)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*String)?\s*=\s*"([^"\\\n]*)"'

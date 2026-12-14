@@ -300,7 +300,7 @@ public struct SettingsRootView: View {
                     help: AppStrings.displayLanguageHelp(in: lang)
                 ) {
                     Picker(
-                        AppStrings.displayLanguageTitle(in: lang),
+                        "",
                         selection: Binding(
                             get: { appearance.languagePreference },
                             set: { appearance.setLanguagePreference($0) }
@@ -738,24 +738,28 @@ public struct SettingsRootView: View {
                     in: lang
                 )
             ) {
-                Picker(
-                    AppStrings.aiAccessPermissionRowTitle(in: lang),
-                    selection: Binding(
-                        get: { coordinator.aiAccessMode },
-                        set: { coordinator.setAIAccessMode($0) }
-                    )
-                ) {
-                    ForEach(AIAccessMode.allCases, id: \.self) { mode in
-                        Text(AppStrings.aiAccessModeOptionTitle(mode, in: lang))
-                            .tag(mode)
+                HStack(spacing: 0) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { coordinator.aiAccessMode },
+                            set: { coordinator.setAIAccessMode($0) }
+                        )
+                    ) {
+                        ForEach(AIAccessMode.allCases, id: \.self) { mode in
+                            Text(AppStrings.aiAccessModeOptionTitle(mode, in: lang))
+                                .tag(mode)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .id(lang)
+                    .disabled(coordinator.isAIAccessManagedByEnvironment)
+                    .accessibilityLabel(AppStrings.aiAccessPermissionRowTitle(in: lang))
+                    .accessibilityIdentifier(AXID.Settings.aiAccessMode)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .id(lang)
-                .disabled(coordinator.isAIAccessManagedByEnvironment)
-                .accessibilityLabel(AppStrings.aiAccessPermissionRowTitle(in: lang))
-                .accessibilityIdentifier(AXID.Settings.aiAccessMode)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(AXID.Settings.aiAccessStatus)
                 .accessibilityValue(
                     AXID.SemanticValue.settingsAIAccessMode(
                         mode: coordinator.aiAccessMode,
@@ -978,7 +982,7 @@ private struct CaptureSettingsView: View {
     var body: some View {
         SettingsSection(label("保存时", "When Saving")) {
             SettingsRow(label("默认落位", "Default Place"), layout: .field) {
-                Picker(label("默认落位", "Default Place"), selection: $place) {
+                Picker("", selection: $place) {
                     Text(label("无默认落位", "No Default Place")).tag(nil as PlaceRef?)
                     if let place, !places.contains(where: { $0.ref == place }) {
                         let archived = coordinator.places.contains { $0.ref == place && $0.archived }

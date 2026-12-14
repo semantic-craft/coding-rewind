@@ -38,6 +38,7 @@ struct HUDPlaceChipStrip: View {
     let snippetID: String
     let refs: [PlaceRef]
     let namespace: AXID.PlaceChipNamespace
+    var scopeID: String? = nil
     let title: (PlaceRef) -> String
     let language: AppLanguage
     let onRemove: (PlaceRef) -> Void
@@ -61,13 +62,13 @@ struct HUDPlaceChipStrip: View {
                         .rewindButtonRole(.toolbar)
                         .focusEffectDisabled()
                         .accessibilityLabel(AppStrings.removePlaceLabel(title: chipTitle, in: language))
-                        .accessibilityIdentifier(namespace.remove(snippetID: snippetID, tag: ref.tag))
+                        .accessibilityIdentifier(namespace.remove(snippetID: snippetID, tag: ref.tag, scopeID: scopeID))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(namespace.chip(snippetID: snippetID, tag: ref.tag))
+                    .accessibilityIdentifier(namespace.chip(snippetID: snippetID, tag: ref.tag, scopeID: scopeID))
                 }
             }
         }

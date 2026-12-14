@@ -137,6 +137,31 @@ private func findAXNode(identifier: String, in root: Any) -> Any? {
 }
 
 @MainActor
+private func ownedAXIDCounts(in root: Any) -> [String: Int] {
+    let ownedPrefixes = ["hud.", "library.", "settings.", "tray.", "quickCapture.", "selectionPopup."]
+    var counts: [String: Int] = [:]
+    for entry in collectAXElements(in: root) {
+        if ownedPrefixes.contains(where: { entry.identifier.hasPrefix($0) }) {
+            counts[entry.identifier, default: 0] += 1
+        }
+    }
+    return counts
+}
+
+@MainActor
+private func pressAXElement(identifier: String, in root: Any) -> Bool {
+    guard let node = findAXNode(identifier: identifier, in: root) else { return false }
+    if let button = node as? any NSAccessibilityButton {
+        return button.accessibilityPerformPress()
+    }
+    let obj = node as AnyObject
+    let sel = NSSelectorFromString("accessibilityPerformPress")
+    guard obj.responds(to: sel) else { return false }
+    _ = obj.perform(sel)
+    return true
+}
+
+@MainActor
 private func collectViewIdentifiers(in view: NSView) -> [String] {
     var result: [String] = []
     if let id = axIdentifier(of: view) {
@@ -213,12 +238,12 @@ struct AccessibilityRegistryTests {
             let placeRef = try #require(PlaceRef(tag: "project/alpha"))
             let cardA = try #require(MemosWireFormat.parseMemo(
                 id: "rw-lib-1",
-                rawContent: "#rewind/ready #source/antigravity #project/alpha\n\n> **Title:** Alpha Clip\n\nAlpha body text",
+                rawContent: "#rewind/ready #source/antigravity #project/alpha #role/claim\n\n> **Title:** Alpha Clip\n\nAlpha body text",
                 createdAt: Date()
             ))
             let cardB = try #require(MemosWireFormat.parseMemo(
                 id: "rw-lib-2",
-                rawContent: "#rewind/ready #source/antigravity #project/alpha\n\n> **Title:** Beta Clip\n\nBeta body text",
+                rawContent: "#rewind/ready #source/antigravity #project/alpha #role/evidence\n\n> **Title:** Beta Clip\n\nBeta body text",
                 createdAt: Date().addingTimeInterval(-30)
             ))
             try HotCache(fileURL: paths.hotCacheFileURL).saveCards([cardA, cardB])
@@ -252,19 +277,13 @@ struct AccessibilityRegistryTests {
             drainAXRunLoop(0.08)
 
             let window = try #require(controller.window)
-            let collected = collectAXElements(in: window)
-            let ownedPrefixes = ["hud.", "library.", "settings.", "tray.", "quickCapture.", "selectionPopup."]
-            let appIDs = collected.map(\.identifier).filter { id in
-                ownedPrefixes.contains { id.hasPrefix($0) }
-            }
-            var counts: [String: Int] = [:]
-            for id in appIDs {
-                counts[id, default: 0] += 1
-            }
+            let counts = ownedAXIDCounts(in: window)
             let duplicates = counts.filter { $0.value > 1 }
             #expect(duplicates.isEmpty, "Unexpected duplicate AX identifiers in Library window: \(duplicates)")
 
-            let idSet = Set(appIDs)
+            let idSet = Set(counts.keys)
+            #expect(counts[AXID.Library.cardRole(cardA.id)] == 1)
+            #expect(counts[AXID.Library.cardRole(cardB.id)] == 1)
             #expect(idSet.contains(AXID.PlaceChipNamespace.libraryCard.chip(snippetID: cardA.id, tag: placeRef.tag)))
             #expect(idSet.contains(AXID.PlaceChipNamespace.libraryCard.remove(snippetID: cardA.id, tag: placeRef.tag)))
             #expect(idSet.contains(AXID.PlaceChipNamespace.libraryInspector.chip(snippetID: cardA.id, tag: placeRef.tag)))
@@ -286,7 +305,7 @@ struct AccessibilityRegistryTests {
             let zhRootNode = try #require(findAXNode(identifier: AXID.Library.root, in: window))
             let zhDockNode = try #require(findAXNode(identifier: AXID.Library.handoffDock, in: window))
             let zhRootValue = try #require(axValue(of: zhRootNode))
-            #expect(zhRootValue == "scope=all;layout=bentoCards;items=2;selected=2;compare=0;tensions=0;inspector=open")
+            #expect(zhRootValue == "scope=all;layout=bentoCards;items=2;selected=2;compare=0;tensions=1;inspector=open")
 
             let zhDockValue = try #require(axValue(of: zhDockNode))
             #expect(zhDockValue == "selected=2;compareEnabled=true")
@@ -299,6 +318,79 @@ struct AccessibilityRegistryTests {
             let enDockNode = try #require(findAXNode(identifier: AXID.Library.handoffDock, in: window))
             #expect(axValue(of: enRootNode) == zhRootValue)
             #expect(axValue(of: enDockNode) == zhDockValue)
+        }
+    }
+
+    @Test("LibraryReadingStripView keeps zero duplicate AX IDs across multi-link pairs and overlapping tensions")
+    func libraryReadingStripMultiLinkAndOverlappingTensionsHaveZeroDuplicateAXIDs() async throws {
+        try await withEnhancedAXEnabled {
+            let dir = try makeTempDir("reading-strip-tensions")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let paths = try StoragePaths(
+                dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+                antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+            )
+            let env = [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ]
+            let placeRef = try #require(PlaceRef(tag: "project/alpha"))
+            let recordA = try #require(MemosWireFormat.parseSnippetRecord(
+                id: "rw-strip-a",
+                rawContent: "#rewind/ready #source/antigravity #project/alpha #role/claim\n\n> **Title:** Claim Alpha\n> **Link:** contradicts `rw-strip-b` · Direct conflict\n> **Link:** supersedes `rw-strip-b` · Newer draft\n\nClaim Alpha body",
+                createdAt: Date(),
+                dataOrigin: .remote
+            ))
+            let recordB = try #require(MemosWireFormat.parseSnippetRecord(
+                id: "rw-strip-b",
+                rawContent: "#rewind/ready #source/antigravity #project/alpha #role/claim\n\n> **Title:** Claim Beta\n\nClaim Beta body",
+                createdAt: Date().addingTimeInterval(-30),
+                dataOrigin: .remote
+            ))
+
+            let coord = try AppCoordinator(paths: paths, environment: env, capturer: AXRegistryUnusedCapturer(), language: .en)
+            coord.libraryRecords = [recordA, recordB]
+            coord.places = [PlaceRecord(ref: placeRef, title: "Alpha Project", aliases: [], externalRef: nil, archived: false)]
+            coord.libraryLayoutMode = .readingStrip
+            coord.libraryScope = .all
+            coord.libraryFocusedClipID = recordA.id
+            coord.isLibraryInspectorPresented = true
+
+            let controller = LibraryWindowController(coordinator: coord, language: .en) { _ in }
+            controller.presentAndFocus()
+            defer {
+                controller.window?.orderOut(nil)
+                drainAXRunLoop(0.03)
+            }
+            drainAXRunLoop(0.08)
+
+            let window = try #require(controller.window)
+            let allScopeCounts = ownedAXIDCounts(in: window)
+            let allScopeDupes = allScopeCounts.filter { $0.value > 1 }
+            #expect(allScopeDupes.isEmpty, "Unexpected duplicate AX IDs in ReadingStrip (.all): \(allScopeDupes)")
+            #expect(allScopeCounts[AXID.Library.readingStripLink("rw-strip-a", linkID: "outgoing:contradicts:rw-strip-b")] == 1)
+            #expect(allScopeCounts[AXID.Library.readingStripLink("rw-strip-a", linkID: "outgoing:supersedes:rw-strip-b")] == 1)
+
+            coord.libraryScope = .tensions
+            drainAXRunLoop(0.08)
+            #expect(coord.libraryProjection.tensions.count >= 2)
+            let tensionCollapsedCounts = ownedAXIDCounts(in: window)
+            let tensionCollapsedDupes = tensionCollapsedCounts.filter { $0.value > 1 }
+            #expect(tensionCollapsedDupes.isEmpty, "Unexpected duplicate AX IDs in ReadingStrip (.tensions collapsed): \(tensionCollapsedDupes)")
+
+            #expect(pressAXElement(identifier: AXID.Library.readingStripExpandAll, in: window))
+            drainAXRunLoop(0.08)
+            let tensionExpandedCounts = ownedAXIDCounts(in: window)
+            let tensionExpandedDupes = tensionExpandedCounts.filter { $0.value > 1 }
+            #expect(tensionExpandedDupes.isEmpty, "Unexpected duplicate AX IDs in ReadingStrip (.tensions expanded): \(tensionExpandedDupes)")
+
+            let contradictionID = "contradiction:rw-strip-a|rw-strip-b"
+            let unsupportedID = "unsupported_claim:rw-strip-a"
+            #expect(tensionExpandedCounts[AXID.Library.readingStripRow("rw-strip-a", scopeID: contradictionID)] == 1)
+            #expect(tensionExpandedCounts[AXID.Library.readingStripRow("rw-strip-a", scopeID: unsupportedID)] == 1)
+            #expect(tensionExpandedCounts[AXID.PlaceChipNamespace.libraryCard.chip(snippetID: "rw-strip-a", tag: placeRef.tag, scopeID: contradictionID)] == 1)
+            #expect(tensionExpandedCounts[AXID.PlaceChipNamespace.libraryCard.chip(snippetID: "rw-strip-a", tag: placeRef.tag, scopeID: unsupportedID)] == 1)
+            #expect(tensionExpandedCounts[AXID.PlaceChipNamespace.libraryInspector.chip(snippetID: "rw-strip-a", tag: placeRef.tag)] == 1)
         }
     }
 
@@ -456,6 +548,42 @@ struct AccessibilityRegistryTests {
             tray.update(enSnapshot)
             drainAXRunLoop(0.04)
             #expect(axValue(of: panel) == zhPanelValue)
+
+            let emptySnapshot = MenuStatusSnapshot(
+                isHUDVisible: false,
+                hotCardCount: 0,
+                checkedCardCount: 0,
+                pendingOutboxCount: 0,
+                connection: .unconfigured,
+                isPluginReady: true,
+                isDSHPluginReady: true,
+                pluginSummary: "ok",
+                isAccessibilityTrusted: true,
+                recentCards: [],
+                conversationHost: .antigravity,
+                language: .en
+            )
+            tray.update(emptySnapshot)
+            tray.captureState = .idle
+            drainAXRunLoop(0.06)
+            let idleCounts = ownedAXIDCounts(in: panel)
+            #expect(idleCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .idle: \(idleCounts.filter { $0.value > 1 })")
+            #expect(idleCounts[AXID.StatusTray.dropWell] == 1)
+
+            tray.captureState = .saving
+            drainAXRunLoop(0.06)
+            let savingCounts = ownedAXIDCounts(in: panel)
+            #expect(savingCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .saving: \(savingCounts.filter { $0.value > 1 })")
+            #expect(savingCounts[AXID.StatusTray.savingStatus] == 1)
+
+            tray.captureState = .retry("dropped text", message: "Save failed")
+            drainAXRunLoop(0.06)
+            let retryCounts = ownedAXIDCounts(in: panel)
+            #expect(retryCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .retry: \(retryCounts.filter { $0.value > 1 })")
+            #expect(retryCounts[AXID.StatusTray.retryStatus] == 1)
+            #expect(retryCounts[AXID.StatusTray.retrySave] == 1)
+            #expect(retryCounts[AXID.StatusTray.discardDrop] == 1)
+            tray.captureState = .idle
         }
     }
 
@@ -569,6 +697,8 @@ struct AccessibilityRegistryTests {
 
             let zhHUDRoot = try #require(findAXNode(identifier: AXID.HUD.root, in: panel))
             let zhLaunch = try #require(findAXNode(identifier: AXID.HUD.launch, in: panel))
+            let zhHost = try #require(findAXNode(identifier: AXID.HUD.conversationHost, in: panel))
+            #expect(axLabel(of: zhHost) == AppStrings.conversationHostLabel(in: .zhHans))
             let zhHUDRootVal = try #require(axValue(of: zhHUDRoot))
             #expect(zhHUDRootVal == "section=hot;filter=all;selected=0;host=antigravity;cards=1")
             #expect(axValue(of: zhLaunch) == "enabled=false;selected=0;host=antigravity")
@@ -622,31 +752,34 @@ struct AccessibilityRegistryTests {
             drainAXRunLoop(0.06)
 
             let zhAIModeNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessMode, in: settingsWindow))
-            #expect(axLabel(of: zhAIModeNode) != nil)
-            let zhAIVal = try #require(axValue(of: zhAIModeNode))
+            #expect(axLabel(of: zhAIModeNode) == AppStrings.aiAccessPermissionRowTitle(in: .zhHans))
+            let zhAIStatusNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessStatus, in: settingsWindow))
+            let zhAIVal = try #require(axValue(of: zhAIStatusNode))
             #expect(zhAIVal == "mode=read_write;envManaged=false")
+            #expect(axValue(of: zhAIModeNode) != zhAIVal)
 
             appearance.setLanguagePreference(.en)
             coord.setLanguage(.en)
             drainAXRunLoop(0.06)
             let enAIModeNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessMode, in: settingsWindow))
-            #expect(axLabel(of: enAIModeNode) != nil)
-            #expect(axValue(of: enAIModeNode) == zhAIVal)
+            #expect(axLabel(of: enAIModeNode) == AppStrings.aiAccessPermissionRowTitle(in: .en))
+            let enAIStatusNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessStatus, in: settingsWindow))
+            #expect(axValue(of: enAIStatusNode) == zhAIVal)
 
             coord.environment[StoragePaths.aiAccessEnvironmentKey] = "read_only"
             drainAXRunLoop(0.06)
-            let lockedAIModeNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessMode, in: settingsWindow))
-            #expect(axValue(of: lockedAIModeNode) == "mode=read_only;envManaged=true")
+            let lockedAIStatusNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessStatus, in: settingsWindow))
+            #expect(axValue(of: lockedAIStatusNode) == "mode=read_only;envManaged=true")
 
             nav.selectedPage = .general
             drainAXRunLoop(0.06)
             let langPickerNode = try #require(findAXNode(identifier: AXID.Settings.language, in: settingsWindow))
-            #expect(axLabel(of: langPickerNode) != nil)
+            #expect(axLabel(of: langPickerNode) == AppStrings.displayLanguageTitle(in: .en))
 
             nav.selectedPage = .capture
             drainAXRunLoop(0.06)
             let placePickerNode = try #require(findAXNode(identifier: AXID.Settings.capturePlace, in: settingsWindow))
-            #expect(axLabel(of: placePickerNode) != nil)
+            #expect(axLabel(of: placePickerNode) == "Default Place")
         }
     }
 }

@@ -285,7 +285,7 @@ struct HUDConversationDraftView: View {
 
             HStack(spacing: 10) {
                 let hostLabel = AppStrings.conversationHostLabel(in: language)
-                Picker(hostLabel, selection: Binding(
+                Picker("", selection: Binding(
                     get: { coordinator.effectiveConversationHost },
                     set: { coordinator.selectConversationDraftHost($0) }
                 )) {

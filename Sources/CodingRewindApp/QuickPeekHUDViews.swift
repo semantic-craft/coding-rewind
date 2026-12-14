@@ -777,7 +777,7 @@ public struct QuickPeekHUDRootView: View {
                     Spacer()
                     let hostLabel = AppStrings.conversationHostLabel(in: lang)
                     let launchEnabled = !(coordinator.checkedCardIDs.isEmpty || coordinator.isLaunchingConversation)
-                    Picker(hostLabel, selection: Binding(
+                    Picker("", selection: Binding(
                         get: { coordinator.effectiveConversationHost },
                         set: { coordinator.conversationHost = $0 }
                     )) {
