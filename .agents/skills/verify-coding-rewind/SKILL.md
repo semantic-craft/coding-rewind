@@ -1,6 +1,6 @@
 ---
 name: verify-coding-rewind
-description: "Drive and verify Coding Rewind end to end across its CLI, embedded MCP stdio server, real SQLite Memos 26.11.0 contract backend, VPS AI enricher, Web Clipper wire payload module, and formal BFS concurrency models. Use when proving behavior before shipping or reproducing bugs on the real binaries and services."
+description: "Drive and verify Coding Rewind end to end across its CLI, embedded MCP stdio server, real SQLite Memos 26.11.0 contract backend, VPS AI enricher, and Web Clipper wire payload module. Use when proving behavior before shipping or reproducing bugs on the real binaries and services."
 ---
 
 # Verify Coding Rewind
@@ -12,7 +12,6 @@ Surfaces covered:
 - **Primary:** `coding-rewind` Swift CLI and embedded `coding-rewind mcp` JSON-RPC stdio server backed by `verification/e2e/sqlite_memos_server.py`.
 - **Backend & Enricher:** `deploy/vps/enricher/enricher.py` (`EnricherService`) against `sqlite_memos_server.py` or a live `neosmemo/memos:26.11.0` container.
 - **Web Clipper:** `extensions/web-clipper/memos_payload.mjs` driven directly with `node` against live HTTP `/api/memos`.
-- **Concurrency Models:** `verification/formal/run_all.py` explicit-state BFS checker and historical bug replays.
 
 Isolation rule: every run owns a unique directory `.build/verify-<run-id>/` holding `memos.sqlite3`, `ready.json`, `data/` (`CODING_REWIND_DATA_DIR`), and an ephemeral TCP port (`--port 0`). Never point verification commands at `~/Library/Application Support/CodingRewind`, a user's live Memos server, or `/tmp/`.
 
@@ -106,10 +105,9 @@ Doctor passes only when `coding-rewind --version --json` prints the built versio
 
 Select the matching feature recipe from [features/README.md](features/README.md):
 
-- **CLI CRUD & MCP tools:** [features/clip-cli-crud-and-mcp.md](features/clip-cli-crud-and-mcp.md). Drives `"${CODING_REWIND_BIN}"` (`create`, `list`, `get`, `note`, `archive`, `place add`, `place list`) with `--json` and drives `"${CODING_REWIND_BIN}" mcp` over newline-delimited JSON-RPC 2.0 (`initialize`, `tools/list`).
+- **CLI CRUD & MCP tools:** [features/clip-cli-crud-and-mcp.md](features/clip-cli-crud-and-mcp.md). Drives `"${CODING_REWIND_BIN}"` (11 CLI subcommands: `list`, `search`, `get`, `create`, `update`, `note`, `archive`, `delete`, `place`, `link`, `tensions`) with `--json` and drives `"${CODING_REWIND_BIN}" mcp` (11 MCP tools, 6 blocked in `read_only`) over newline-delimited JSON-RPC 2.0 (`initialize`, `tools/list`).
 - **Enricher & Places E2E:** [features/enricher-and-places-e2e.md](features/enricher-and-places-e2e.md). Drives `python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v` against local `sqlite_memos_server.py` or external `MEMOS_E2E_URL` + `MEMOS_E2E_TOKEN`.
 - **Web Clipper wire contract:** [features/web-clipper-wire-contract.md](features/web-clipper-wire-contract.md). Drives `extensions/web-clipper/memos_payload.mjs` (`saveClipWithOutbox`) directly via `node` against live `/api/memos` and verifies idempotent `409` retries and verbatim preservation.
-- **Formal concurrency models:** [features/formal-concurrency-verification.md](features/formal-concurrency-verification.md). Drives `python3 -B verification/formal/run_all.py --verify-bug-replays`.
 
 ## Evidence
 
@@ -152,5 +150,4 @@ All repo helpers are directly executable with pure stdlib Python 3, Node, and Sw
 - **Real Memos E2E suite (auto-spawns SQLite server, or targets `MEMOS_E2E_URL` + `MEMOS_E2E_TOKEN`):** `python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v`
 - **Unified Live Automated E2E orchestrator (Chrome MV3 extension, Antigravity Pane real Chromium CDP, isolated QA macOS GUI via `cua-driver`, DSH bridge):** `python3 -B verification/e2e/run_live_e2e.py --json` (supports `--suite chrome-extension|antigravity-pane|macos-gui|dsh-bridge`, `--doctor` / `--no-chrome-probe` preflight check, `--preflight` fail-fast gate, `--output <json_path>`, and `--failure-dir <dir>`; on failure writes sanitized trace bundles to `.build/verify-failures/<run>/report.html`)
 - **Container bootstrapper for CI `neosmemo/memos:26.11.0`:** `python3 -B verification/e2e/bootstrap_memos_container.py --url http://127.0.0.1:5230 --output-file <path>`
-- **Formal state-machine model checker:** `python3 -B verification/formal/run_all.py --verify-bug-replays`
 - **Full repository verification gate:** `./scripts/check`

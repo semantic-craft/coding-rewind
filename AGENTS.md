@@ -22,7 +22,7 @@
 - **桌面端 `Sources/CodingRewindApp/`、`Sources/CodingRewindCore/`**：Swift 6 AppKit 状态栏与资料库（`NSStatusItem` + `NSMenu` + `NSApp.mainMenu`，禁用 `MenuBarExtra` 与 `.toolTip`）；`SystemURLOpener.open(_:)` 校验返回值且不向系统投递 `conversation://` 或 `dsh-session://`；离线仅用 `outbox.jsonl`（锁 `outbox.jsonl.lock`）、`hot_cache.json`、`local_notes.json`。
 - **宿主与单二进制接口 `Sources/CodingRewindCLI/`、`dsh-plugin/coding-rewind-dsh/`**：DSH 插件零依赖且不接触凭据；`~/Library/Application Support/CodingRewind/bin/coding-rewind` 提供 11 个 CLI 子命令（`list`/`search`/`get`/`create`/`update`/`note`/`archive`/`delete`/`place`/`link`/`tensions`）与 `coding-rewind mcp`（11 个工具，含 `apply_knowledge_graph` 与 `list_knowledge_tensions`，绝不向 MCP 暴露 `delete`；`read_only` 模式同步拦截全部 6 个 MCP 写工具与 CLI 写删命令）。
 - **QA 与偏好隔离**：`CODING_REWIND_QA=1` 强制切换 `com.codingrewind.memos.qa`；测试 `UserDefaults` suite 须以 `dev.codingrewind.qa.` 开头且退出前清理。
-- **统一验证**：修改后必须跑通 `./scripts/check`（静态边界、线级契约、形式化验证、`swift test`、三端单测、真实 Memos E2E 及签名图标门禁）。
+- **统一验证**：修改后必须跑通 `./scripts/check`（静态边界、线级契约、`swift test`、三端单测、真实 Memos E2E 及签名图标门禁）。
 
 ## Memos REST 线级契约不变量
 

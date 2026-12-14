@@ -2068,3 +2068,144 @@ test('GET /api/events enforces token auth, streams immediate snippets.changed SS
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pane-client assigns localized aria-label to filters, searchInput, and inline edit fields and updates on language switch', async () => {
+  const snippet = {
+    id: 'sn-a11y-1',
+    status: 'ready',
+    sourcePlatform: 'antigravity',
+    title: 'A11y Snippet',
+    sessionTopic: 'Accessibility Labels',
+    contextSummary: 'Verify localized aria-label attributes',
+    keywords: ['a11y', 'aria'],
+    tags: ['rewind/ready', 'source/antigravity', 'custom-tag'],
+    verbatimText: 'Keep verbatim body exact',
+    createdAt: '2026-12-01T12:00:00Z',
+  };
+
+  const env = createPaneClientHarness({
+    language: 'zh-CN',
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: false },
+            activeConversationId: '',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: [] }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      if (url.startsWith('/api/snippets')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, snippets: [snippet], counts: { current: 0, all: 1 } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  function collectElements(root, predicate, acc = []) {
+    if (!root) return acc;
+    if (predicate(root)) acc.push(root);
+    const kids = Array.from(root.children || []);
+    for (let i = 0; i < kids.length; i += 1) {
+      collectElements(kids[i], predicate, acc);
+    }
+    return acc;
+  }
+
+  function readEditFieldAriaLabels() {
+    const fields = collectElements(
+      env.byId.get('snippetList'),
+      (node) => typeof node.getAttribute === 'function' && node.getAttribute('data-edit-field') !== null
+    );
+    const map = {};
+    for (let i = 0; i < fields.length; i += 1) {
+      const key = fields[i].getAttribute('data-edit-field');
+      map[key] = fields[i].getAttribute('aria-label');
+    }
+    return map;
+  }
+
+  const controlIds = ['placeFilter', 'sourceFilter', 'statusFilter', 'searchInput'];
+  const editFieldKeys = ['title', 'sessionTopic', 'contextSummary', 'keywords', 'customTagsText'];
+
+  try {
+    assert.equal(
+      await waitUntil(() => env.byId.get('snippetList').children.length === 1, 500),
+      true
+    );
+
+    const zhControls = {};
+    for (const id of controlIds) {
+      const label = env.byId.get(id).getAttribute('aria-label');
+      assert.equal(typeof label, 'string', `${id} must have aria-label in zh-CN`);
+      assert.ok(label.trim().length > 0, `${id} aria-label must be non-empty in zh-CN`);
+      zhControls[id] = label;
+    }
+
+    const editBtns = collectElements(
+      env.byId.get('snippetList'),
+      (node) => typeof node.getAttribute === 'function' && node.getAttribute('data-action') === 'edit'
+    );
+    assert.equal(editBtns.length, 1);
+    editBtns[0].click();
+
+    const zhEditFields = readEditFieldAriaLabels();
+    assert.deepEqual(Object.keys(zhEditFields).sort(), [...editFieldKeys].sort());
+    for (const key of editFieldKeys) {
+      assert.equal(typeof zhEditFields[key], 'string', `${key} must have aria-label in zh-CN`);
+      assert.ok(zhEditFields[key].trim().length > 0, `${key} aria-label must be non-empty in zh-CN`);
+    }
+
+    env.byId.get('langBtn').click();
+    assert.equal(env.doc.documentElement.lang, 'en');
+
+    for (const id of controlIds) {
+      const enLabel = env.byId.get(id).getAttribute('aria-label');
+      assert.equal(typeof enLabel, 'string', `${id} must have aria-label in en`);
+      assert.ok(enLabel.trim().length > 0, `${id} aria-label must be non-empty in en`);
+      assert.notEqual(enLabel, zhControls[id], `${id} aria-label must switch on language change`);
+    }
+
+    const enEditFields = readEditFieldAriaLabels();
+    assert.deepEqual(Object.keys(enEditFields).sort(), [...editFieldKeys].sort());
+    for (const key of editFieldKeys) {
+      assert.equal(typeof enEditFields[key], 'string', `${key} must have aria-label in en`);
+      assert.ok(enEditFields[key].trim().length > 0, `${key} aria-label must be non-empty in en`);
+      assert.notEqual(enEditFields[key], zhEditFields[key], `${key} aria-label must switch on language change`);
+    }
+
+    env.byId.get('langBtn').click();
+    assert.equal(env.doc.documentElement.lang, 'zh-CN');
+    for (const id of controlIds) {
+      assert.equal(env.byId.get(id).getAttribute('aria-label'), zhControls[id]);
+    }
+    assert.deepEqual(readEditFieldAriaLabels(), zhEditFields);
+  } finally {
+    env.dispose();
+  }
+});
