@@ -167,8 +167,12 @@ public struct BudgetedSnippetPayload: Encodable, Equatable, Sendable {
     public let record: SnippetRecord
     public let renderedVerbatimText: String
     public let verbatimTruncated: Bool
-    public let verbatimLength: Int
+    private let truncatedOriginalLength: Int?
     public let dataTrust: String?
+
+    public var verbatimLength: Int {
+        truncatedOriginalLength ?? record.verbatimText.count
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -205,14 +209,21 @@ public struct BudgetedSnippetPayload: Encodable, Equatable, Sendable {
         self.record = record
         self.dataTrust = dataTrust
         if let hardCharLimit {
-            let result = SnippetFormatter.truncateVerbatim(record.verbatimText, maxChars: hardCharLimit)
-            self.renderedVerbatimText = result.text
-            self.verbatimTruncated = result.truncated
-            self.verbatimLength = result.originalLength
+            let clampedLimit = max(0, hardCharLimit)
+            if record.verbatimText.utf8.count <= clampedLimit {
+                self.renderedVerbatimText = record.verbatimText
+                self.verbatimTruncated = false
+                self.truncatedOriginalLength = nil
+            } else {
+                let result = SnippetFormatter.truncateVerbatim(record.verbatimText, maxChars: clampedLimit)
+                self.renderedVerbatimText = result.text
+                self.verbatimTruncated = result.truncated
+                self.truncatedOriginalLength = result.truncated ? result.originalLength : nil
+            }
         } else {
             self.renderedVerbatimText = record.verbatimText
             self.verbatimTruncated = false
-            self.verbatimLength = record.verbatimText.count
+            self.truncatedOriginalLength = nil
         }
     }
 
@@ -233,9 +244,9 @@ public struct BudgetedSnippetPayload: Encodable, Equatable, Sendable {
         try container.encode(record.sourceTitle, forKey: .sourceTitle)
         try container.encodeIfPresent(record.sourceURL, forKey: .sourceURL)
         try container.encode(renderedVerbatimText, forKey: .verbatimText)
-        if verbatimTruncated {
+        if verbatimTruncated, let truncatedOriginalLength {
             try container.encode(true, forKey: .verbatimTruncated)
-            try container.encode(verbatimLength, forKey: .verbatimLength)
+            try container.encode(truncatedOriginalLength, forKey: .verbatimLength)
         }
         try container.encode(record.createdAt, forKey: .createdAt)
         try container.encode(record.dataOrigin, forKey: .dataOrigin)
@@ -312,11 +323,15 @@ public enum SnippetFormatter {
         maxChars: Int
     ) -> (text: String, truncated: Bool, originalLength: Int) {
         let clampedLimit = max(0, maxChars)
-        let originalLength = text.count
-        guard originalLength > clampedLimit else {
-            return (text, false, originalLength)
+        if text.utf8.count <= clampedLimit {
+            return (text, false, text.count)
         }
-        return (String(text.prefix(clampedLimit)), true, originalLength)
+        guard let cutIndex = text.index(text.startIndex, offsetBy: clampedLimit, limitedBy: text.endIndex),
+              cutIndex < text.endIndex else {
+            return (text, false, text.count)
+        }
+        let originalLength = clampedLimit + text[cutIndex...].count
+        return (String(text[..<cutIndex]), true, originalLength)
     }
 
     public static func applyExcerptLimit(

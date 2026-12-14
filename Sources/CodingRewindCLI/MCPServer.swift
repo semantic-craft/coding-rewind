@@ -130,27 +130,39 @@ public struct MCPServer: Sendable {
 
         switch decoded {
         case .object(let object):
-            guard let response = await handleMessageObject(object) else {
+            guard var response = await handleMessageObject(object) else {
                 return nil
             }
-            return try? JSONValue.encodeSingleLine(response)
+            response.append(0x0A)
+            return response
         case .array(let items):
             guard !items.isEmpty else {
                 let errResponse = makeErrorResponse(id: .null, code: -32600, message: "Invalid Request")
                 return try? JSONValue.encodeSingleLine(errResponse)
             }
-            var responses: [JSONValue] = []
+            var out = Data([0x5B])
+            var responseCount = 0
             for item in items {
+                let encoded: Data?
                 if case .object(let obj) = item {
-                    if let resp = await handleMessageObject(obj) {
-                        responses.append(resp)
-                    }
+                    encoded = await handleMessageObject(obj)
                 } else {
-                    responses.append(makeErrorResponse(id: .null, code: -32600, message: "Invalid Request"))
+                    encoded = Self.encodeJSONValueCompact(
+                        makeErrorResponse(id: .null, code: -32600, message: "Invalid Request")
+                    )
+                }
+                if let encoded {
+                    if responseCount > 0 {
+                        out.append(0x2C)
+                    }
+                    out.append(encoded)
+                    responseCount += 1
                 }
             }
-            guard !responses.isEmpty else { return nil }
-            return try? JSONValue.encodeSingleLine(.array(responses))
+            guard responseCount > 0 else { return nil }
+            out.append(0x5D)
+            out.append(0x0A)
+            return out
         default:
             let errResponse = makeErrorResponse(id: .null, code: -32600, message: "Invalid Request")
             return try? JSONValue.encodeSingleLine(errResponse)
@@ -168,7 +180,7 @@ public struct MCPServer: Sendable {
         return CLIRunner.writeAll(responseData, to: outputFD)
     }
 
-    private func handleMessageObject(_ object: [String: JSONValue]) async -> JSONValue? {
+    private func handleMessageObject(_ object: [String: JSONValue]) async -> Data? {
         let hasID = object.keys.contains("id")
         let requestID = object["id"] ?? .null
 
@@ -177,13 +189,17 @@ public struct MCPServer: Sendable {
             case .string, .int, .double, .null:
                 break
             case .bool, .array, .object:
-                return makeErrorResponse(id: .null, code: -32600, message: "Invalid Request: invalid id type")
+                return Self.encodeJSONValueCompact(
+                    makeErrorResponse(id: .null, code: -32600, message: "Invalid Request: invalid id type")
+                )
             }
         }
 
         guard case .string(let jsonrpc) = object["jsonrpc"], jsonrpc == "2.0",
               case .string(let method) = object["method"], !method.isEmpty else {
-            return makeErrorResponse(id: hasID ? requestID : .null, code: -32600, message: "Invalid Request")
+            return Self.encodeJSONValueCompact(
+                makeErrorResponse(id: hasID ? requestID : .null, code: -32600, message: "Invalid Request")
+            )
         }
 
         if !hasID {
@@ -198,7 +214,9 @@ public struct MCPServer: Sendable {
             case .null:
                 params = [:]
             default:
-                return makeErrorResponse(id: requestID, code: -32602, message: "Invalid params: expected object")
+                return Self.encodeJSONValueCompact(
+                    makeErrorResponse(id: requestID, code: -32602, message: "Invalid params: expected object")
+                )
             }
         } else {
             params = [:]
@@ -218,59 +236,72 @@ public struct MCPServer: Sendable {
             } else {
                 negotiatedVersion = Self.defaultProtocolVersion
             }
-            return makeSuccessResponse(
-                id: requestID,
-                result: .object([
-                    "protocolVersion": .string(negotiatedVersion),
-                    "capabilities": .object([
-                        "tools": .object([:])
-                    ]),
-                    "serverInfo": .object([
-                        "name": .string(Self.serverName),
-                        "version": .string(Self.serverVersion)
+            return Self.encodeJSONValueCompact(
+                makeSuccessResponse(
+                    id: requestID,
+                    result: .object([
+                        "protocolVersion": .string(negotiatedVersion),
+                        "capabilities": .object([
+                            "tools": .object([:])
+                        ]),
+                        "serverInfo": .object([
+                            "name": .string(Self.serverName),
+                            "version": .string(Self.serverVersion)
+                        ])
                     ])
-                ])
+                )
             )
 
         case "ping":
-            return makeSuccessResponse(id: requestID, result: .object([:]))
+            return Self.encodeJSONValueCompact(makeSuccessResponse(id: requestID, result: .object([:])))
 
         case "tools/list":
-            return makeSuccessResponse(
-                id: requestID,
-                result: .object([
-                    "tools": .array(Self.toolDefinitions)
-                ])
+            return Self.encodeJSONValueCompact(
+                makeSuccessResponse(
+                    id: requestID,
+                    result: .object([
+                        "tools": .array(Self.toolDefinitions)
+                    ])
+                )
             )
 
         case "resources/list":
-            return makeSuccessResponse(
-                id: requestID,
-                result: .object([
-                    "resources": .array([])
-                ])
+            return Self.encodeJSONValueCompact(
+                makeSuccessResponse(
+                    id: requestID,
+                    result: .object([
+                        "resources": .array([])
+                    ])
+                )
             )
 
         case "resources/templates/list":
-            return makeSuccessResponse(
-                id: requestID,
-                result: .object([
-                    "resourceTemplates": .array([])
-                ])
+            return Self.encodeJSONValueCompact(
+                makeSuccessResponse(
+                    id: requestID,
+                    result: .object([
+                        "resourceTemplates": .array([])
+                    ])
+                )
             )
 
         case "prompts/list":
-            return makeSuccessResponse(
-                id: requestID,
-                result: .object([
-                    "prompts": .array([])
-                ])
+            return Self.encodeJSONValueCompact(
+                makeSuccessResponse(
+                    id: requestID,
+                    result: .object([
+                        "prompts": .array([])
+                    ])
+                )
             )
 
         case "tools/call":
             guard case .string(let toolName) = params["name"], !toolName.isEmpty else {
-                return makeErrorResponse(id: requestID, code: -32602, message: "Invalid params: missing tool 'name'")
+                return Self.encodeJSONValueCompact(
+                    makeErrorResponse(id: requestID, code: -32602, message: "Invalid params: missing tool 'name'")
+                )
             }
+            let idBytes = Self.encodeJSONValueCompact(requestID) ?? Data("null".utf8)
             let arguments: [String: JSONValue]
             if let rawArgs = params["arguments"] {
                 switch rawArgs {
@@ -284,48 +315,42 @@ public struct MCPServer: Sendable {
                         message: "Invalid tool arguments: expected a JSON object.",
                         retryable: false
                     )
-                    return makeToolResultResponse(
-                        id: requestID,
-                        text: SnippetFormatter.encodeErrorEnvelopeJSON(envelope),
-                        structuredContent: nil,
-                        isError: true
+                    return Self.makeToolErrorFrame(
+                        idBytes: idBytes,
+                        errorJSON: Data(SnippetFormatter.encodeErrorEnvelopeJSON(envelope).utf8)
                     )
                 }
             } else {
                 arguments = [:]
             }
-            let result = await executeTool(name: toolName, arguments: arguments, requestID: requestID)
-            return makeToolResultResponse(
-                id: requestID,
-                text: result.text,
-                structuredContent: result.structuredContent,
-                isError: result.isError
-            )
+            return await executeTool(name: toolName, arguments: arguments, idBytes: idBytes)
 
         default:
-            return makeErrorResponse(id: requestID, code: -32601, message: "Method not found: \(method)")
+            return Self.encodeJSONValueCompact(
+                makeErrorResponse(id: requestID, code: -32601, message: "Method not found: \(method)")
+            )
         }
     }
 
     private func executeTool(
         name: String,
         arguments: [String: JSONValue],
-        requestID: JSONValue
-    ) async -> (text: String, structuredContent: JSONValue?, isError: Bool) {
+        idBytes: Data
+    ) async -> Data {
         do {
             if Self.mutatingToolNames.contains(name), accessModeProvider() == .readOnly {
                 throw RewindError.aiWriteDisabled
             }
 
-            let encoded: (text: String, structuredContent: JSONValue)
+            let payloadFrame: Data
             switch name {
             case "list_snippets", "search_snippets":
                 let (query, maxExcerptChars) = try Self.parseQuery(arguments, toolName: name)
                 let result = try await repositoryProvider().listSnippets(query, now: now())
-                encoded = try Self.encodeBudgetedQueryResult(
+                payloadFrame = try Self.encodeBudgetedQueryResultFrame(
                     result,
                     maxExcerptChars: maxExcerptChars,
-                    requestID: requestID
+                    idBytes: idBytes
                 )
             case "get_snippet":
                 let (id, includeContext) = try Self.parseGetArguments(arguments)
@@ -335,36 +360,36 @@ public struct MCPServer: Sendable {
                     hardCharLimit: nil,
                     dataTrust: SnippetFormatter.untrustedDataTrustValue
                 )
-                encoded = try Self.encodeToolPayload(wrapped, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(wrapped))
             case "archive_snippet":
                 let id = try Self.parseArchiveArguments(arguments)
                 let record = try await repositoryProvider().archiveSnippet(id: id)
-                encoded = try Self.encodeToolPayload(record, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "create_snippet":
                 let input = try Self.parseCreateArguments(arguments)
                 let record = try await repositoryProvider().createSnippet(input, now: now())
-                encoded = try Self.encodeToolPayload(record, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "update_snippet_metadata":
                 let (id, patch) = try Self.parseUpdateMetadataArguments(arguments)
                 let record = try await repositoryProvider().updateSnippetMetadata(id: id, patch: patch, now: now())
-                encoded = try Self.encodeToolPayload(record, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "append_snippet_note":
                 let (id, input) = try Self.parseAppendNoteArguments(arguments)
                 let record = try await repositoryProvider().appendSnippetNote(id: id, input: input, now: now())
-                encoded = try Self.encodeToolPayload(record, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "list_places":
                 try Self.rejectUnknownKeys(arguments, allowed: ["include_archived"], toolName: name)
                 let includeArchived = try Self.parseOptionalBool(arguments, key: "include_archived") ?? false
                 let places = try await repositoryProvider().listPlaces(includeArchived: includeArchived)
-                encoded = try Self.encodeToolPayload(places, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(places))
             case "upsert_place":
                 let place = try Self.parsePlaceArguments(arguments)
                 let saved = try await repositoryProvider().upsertPlace(place)
-                encoded = try Self.encodeToolPayload(saved, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(saved))
             case "apply_knowledge_graph":
                 let input = try Self.parseApplyKnowledgeGraphArguments(arguments)
                 let applied = try await repositoryProvider().applyKnowledgeGraph(input, now: now())
-                encoded = try Self.encodeToolPayload(applied, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(applied))
             case "list_knowledge_tensions":
                 let (place, windowHours, kinds) = try Self.parseListKnowledgeTensionsArguments(arguments)
                 let tensions = try await repositoryProvider().listKnowledgeTensions(
@@ -373,109 +398,191 @@ public struct MCPServer: Sendable {
                     kinds: kinds,
                     now: now()
                 )
-                encoded = try Self.encodeToolPayload(tensions, compact: false)
+                payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(tensions))
             default:
                 let envelope = CLIErrorEnvelope(
                     code: .invalidArguments,
                     message: "Unknown tool '\(name)'. Supported tools: \(Self.toolNames.joined(separator: ", ")).",
                     retryable: false
                 )
-                return (SnippetFormatter.encodeErrorEnvelopeJSON(envelope), nil, true)
+                return Self.makeToolErrorFrame(
+                    idBytes: idBytes,
+                    errorJSON: Data(SnippetFormatter.encodeErrorEnvelopeJSON(envelope).utf8)
+                )
             }
 
             if Self.mutatingToolNames.contains(name) {
                 onMutation()
             }
-            return (encoded.text, encoded.structuredContent, false)
+            return payloadFrame
         } catch {
             let (_, envelope) = CLIErrorClassifier.classify(error, redactedSecrets: redactedSecrets)
-            return (SnippetFormatter.encodeErrorEnvelopeJSON(envelope), nil, true)
+            return Self.makeToolErrorFrame(
+                idBytes: idBytes,
+                errorJSON: Data(SnippetFormatter.encodeErrorEnvelopeJSON(envelope).utf8)
+            )
         }
     }
 
-    private static func encodeToolPayload<T: Encodable>(
-        _ payload: T,
-        compact: Bool
-    ) throws -> (text: String, structuredContent: JSONValue) {
-        let data = compact
-            ? try SnippetFormatter.encodeCompactJSONData(payload)
-            : try SnippetFormatter.encodePrettyJSONData(payload)
-        let text = String(decoding: data, as: UTF8.self)
-        let foundation = try JSONSerialization.jsonObject(with: data)
-        return (text, jsonValue(fromFoundation: foundation))
+    private static let toolFramePrefix = Data(#"{"id":"#.utf8)
+    private static let toolFrameTextKey = Data(#","jsonrpc":"2.0","result":{"content":[{"text":"#.utf8)
+    private static let toolFrameStructuredStart = Data(#","type":"text"}],"isError":false,"structuredContent":"#.utf8)
+    private static let toolFrameSuccessEnd = Data("}}".utf8)
+    private static let toolFrameErrorEnd = Data(#","type":"text"}],"isError":true}}"#.utf8)
+    private static let toolFrameSuccessFixedLineBytes =
+        toolFramePrefix.count + toolFrameTextKey.count + toolFrameStructuredStart.count + toolFrameSuccessEnd.count + 1
+
+    private static func encodeJSONValueCompact(_ value: JSONValue) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try? encoder.encode(value)
     }
 
-    private static func tryEncodeUnderSoftCap(
-        _ payload: BudgetedQueryResultPayload,
-        compact: Bool,
-        requestID: JSONValue
-    ) throws -> (text: String, structuredContent: JSONValue)? {
-        let data = compact
-            ? try SnippetFormatter.encodeCompactJSONData(payload)
-            : try SnippetFormatter.encodePrettyJSONData(payload)
-        let estBytes = estimateMCPResponseLineBytes(
-            textData: data,
-            compactStructuredBytes: data.count,
-            requestID: requestID
+    private static func encodeCompactWirePayload<T: Encodable>(_ payload: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return try encoder.encode(payload)
+    }
+
+    private static func encodeJSONStringLiteral(_ utf8Data: Data) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return try encoder.encode(String(decoding: utf8Data, as: UTF8.self))
+    }
+
+    private static func makeToolResultFrame(idBytes: Data, payloadJSON: Data) throws -> Data {
+        let quotedTextJSON = try encodeJSONStringLiteral(payloadJSON)
+        var out = Data()
+        out.reserveCapacity(toolFrameSuccessFixedLineBytes + idBytes.count + payloadJSON.count + quotedTextJSON.count)
+        out.append(toolFramePrefix)
+        out.append(idBytes)
+        out.append(toolFrameTextKey)
+        out.append(quotedTextJSON)
+        out.append(toolFrameStructuredStart)
+        out.append(payloadJSON)
+        out.append(toolFrameSuccessEnd)
+        return out
+    }
+
+    private static func makeToolErrorFrame(idBytes: Data, errorJSON: Data) -> Data {
+        let quotedTextJSON = (try? encodeJSONStringLiteral(errorJSON)) ?? Data(#""internal error""#.utf8)
+        var out = Data()
+        out.reserveCapacity(
+            toolFramePrefix.count + idBytes.count + toolFrameTextKey.count + quotedTextJSON.count + toolFrameErrorEnd.count
         )
-        guard estBytes < softResponseCapBytes else { return nil }
-        let text = String(decoding: data, as: UTF8.self)
-        let structured = jsonValue(fromFoundation: try JSONSerialization.jsonObject(with: data))
-        guard estBytes <= softResponseCapBytes - 32_768
-            || exactMCPResponseLineBytes(id: requestID, text: text, structuredContent: structured) < softResponseCapBytes else {
-            return nil
-        }
-        return (text, structured)
+        out.append(toolFramePrefix)
+        out.append(idBytes)
+        out.append(toolFrameTextKey)
+        out.append(quotedTextJSON)
+        out.append(toolFrameErrorEnd)
+        return out
     }
 
-    private static func encodeBudgetedQueryResult(
+    private static func estimateMetadataBytes(_ snippets: [SnippetRecord]) -> Int {
+        var total = 256
+        for s in snippets {
+            total += 280
+            total += s.id.utf8.count
+            total += s.title?.utf8.count ?? 0
+            total += s.sessionTopic?.utf8.count ?? 0
+            total += s.contextSummary?.utf8.count ?? 0
+            total += s.sourceTitle.utf8.count
+            total += s.sourceURL?.utf8.count ?? 0
+            for kw in s.keywords { total += kw.utf8.count + 4 }
+            for tag in s.tags { total += tag.utf8.count + 4 }
+            for link in s.links { total += link.targetID.utf8.count + (link.rationale?.utf8.count ?? 0) + 48 }
+            for note in s.notes { total += note.content.utf8.count + note.author.utf8.count + 64 }
+        }
+        return total
+    }
+
+    private static func sampleWireBytesPerChar(_ snippets: [SnippetRecord]) -> Double {
+        var sampledWireBytes = 0
+        var sampledChars = 0
+        var remainingSamples = 8
+        for s in snippets where !s.verbatimText.isEmpty {
+            let prefix = s.verbatimText.prefix(160)
+            let count = prefix.count
+            guard count > 0 else { continue }
+            var wire = 0
+            for byte in prefix.utf8 {
+                if byte == 0x22 || byte == 0x5C {
+                    wire += 6
+                } else if byte == 0x0A || byte == 0x0D || byte == 0x09 || byte == 0x08 || byte == 0x0C {
+                    wire += 5
+                } else if byte < 0x20 {
+                    wire += 13
+                } else {
+                    wire += 2
+                }
+            }
+            sampledWireBytes += wire
+            sampledChars += count
+            remainingSamples -= 1
+            if remainingSamples == 0 { break }
+        }
+        guard sampledChars > 0 else { return 2.2 }
+        return max(2.05, Double(sampledWireBytes) / Double(sampledChars))
+    }
+
+    private static func encodeBudgetedQueryResultFrame(
         _ result: SnippetQueryResult,
         maxExcerptChars: Int?,
-        requestID: JSONValue
-    ) throws -> (text: String, structuredContent: JSONValue) {
+        idBytes: Data
+    ) throws -> Data {
         let explicitLimit = (maxExcerptChars ?? 0) > 0 ? maxExcerptChars : nil
-        let initialPayload = SnippetFormatter.applyExcerptLimit(
-            result,
-            hardCharLimit: explicitLimit,
-            includeDataTrust: true
-        )
+        let estimatedMetaBytes = estimateMetadataBytes(result.snippets)
 
-        let rawVerbatimBytes = initialPayload.snippets.reduce(0) { $0 + $1.renderedVerbatimText.utf8.count }
-        let roughLineEstimate = rawVerbatimBytes * 2 + initialPayload.snippets.count * 1200 + 512
+        let rawVerbatimBytes: Int
+        if let explicitLimit {
+            rawVerbatimBytes = result.snippets.reduce(0) { $0 + min($1.verbatimText.utf8.count, explicitLimit * 4) }
+        } else {
+            rawVerbatimBytes = result.snippets.reduce(0) { $0 + $1.verbatimText.utf8.count }
+        }
 
-        if roughLineEstimate <= 2_000_000 {
-            let useCompact = roughLineEstimate > 400_000
-            if let encoded = try tryEncodeUnderSoftCap(initialPayload, compact: useCompact, requestID: requestID) {
-                return encoded
-            }
-            if !useCompact,
-               let encoded = try tryEncodeUnderSoftCap(initialPayload, compact: true, requestID: requestID) {
-                return encoded
+        if (rawVerbatimBytes + estimatedMetaBytes) * 2 + idBytes.count + toolFrameSuccessFixedLineBytes < softResponseCapBytes {
+            let initialPayload = SnippetFormatter.applyExcerptLimit(
+                result,
+                hardCharLimit: explicitLimit,
+                includeDataTrust: true
+            )
+            let frame = try makeToolResultFrame(idBytes: idBytes, payloadJSON: encodeCompactWirePayload(initialPayload))
+            if frame.count + 1 < softResponseCapBytes {
+                return frame
             }
         }
 
         let snippetCount = max(1, result.snippets.count)
-        let estimatedMetadataBytes = snippetCount * 500 + 2048
-        let targetCompactPayloadBytes = max(0, 680_000 - estimatedMetadataBytes)
-        let estimatedCharsPerClip = targetCompactPayloadBytes / snippetCount
-
-        let ladder = [4000, 3000, 2000, 1500, 1000, 750, 500, 350, 250, 150, 80, 40, 20, 0]
         let cap = explicitLimit ?? Int.max
-        var rungs = ladder.filter { $0 <= cap && $0 <= max(estimatedCharsPerClip * 2, 150) }
-        if rungs.isEmpty || rungs.last != 0 {
-            rungs.append(0)
-        }
+        let metaWireBytes = estimatedMetaBytes * 2 + snippetCount * 48 + idBytes.count + toolFrameSuccessFixedLineBytes
+        let availableVerbatimWireBytes = max(0, softResponseCapBytes - metaWireBytes - 65_536)
+        let wireBytesPerChar = sampleWireBytesPerChar(result.snippets)
+        let estimatedChars = Int(Double(availableVerbatimWireBytes) / (Double(snippetCount) * wireBytesPerChar))
+        let roundedInitial = estimatedChars >= 100 ? (estimatedChars / 100) * 100 : max(0, estimatedChars)
+        var currentLimit = min(cap, min(4000, roundedInitial))
 
-        for charLimit in rungs {
+        var attempts = 0
+        while attempts < 6 {
+            attempts += 1
             let candidate = SnippetFormatter.applyExcerptLimit(
                 result,
-                hardCharLimit: charLimit,
+                hardCharLimit: currentLimit,
                 includeDataTrust: true,
                 responseTruncated: true
             )
-            if let encoded = try tryEncodeUnderSoftCap(candidate, compact: true, requestID: requestID) {
-                return encoded
+            let frame = try makeToolResultFrame(idBytes: idBytes, payloadJSON: encodeCompactWirePayload(candidate))
+            let lineBytes = frame.count + 1
+            if lineBytes < softResponseCapBytes {
+                return frame
             }
+            if currentLimit == 0 {
+                break
+            }
+            let targetBytes = max(1, softResponseCapBytes - metaWireBytes - 65_536)
+            let excessBytes = max(1, lineBytes - metaWireBytes)
+            let scaled = (currentLimit * targetBytes) / excessBytes
+            currentLimit = scaled < currentLimit ? max(0, (scaled * 9) / 10) : currentLimit / 2
         }
 
         var count = result.snippets.count
@@ -491,9 +598,9 @@ public struct MCPServer: Sendable {
                 responseTruncated: true,
                 truncationNotice: notice
             )
-            let encoded = try encodeToolPayload(candidate, compact: true)
-            if exactMCPResponseLineBytes(id: requestID, text: encoded.text, structuredContent: encoded.structuredContent) < softResponseCapBytes {
-                return encoded
+            let frame = try makeToolResultFrame(idBytes: idBytes, payloadJSON: encodeCompactWirePayload(candidate))
+            if frame.count + 1 < softResponseCapBytes {
+                return frame
             }
         }
 
@@ -504,78 +611,7 @@ public struct MCPServer: Sendable {
             includeDataTrust: true,
             responseTruncated: true
         )
-        return try encodeToolPayload(emptyCandidate, compact: true)
-    }
-
-    private static func estimateMCPResponseLineBytes(
-        textData: Data,
-        compactStructuredBytes: Int,
-        requestID: JSONValue
-    ) -> Int {
-        var escapedTextBytes = textData.count
-        for byte in textData {
-            switch byte {
-            case 0x22, 0x5C, 0x0A, 0x0D, 0x09, 0x08, 0x0C:
-                escapedTextBytes += 1
-            case 0x00..<0x20:
-                escapedTextBytes += 5
-            default:
-                break
-            }
-        }
-        let idBytes = (try? JSONValue.encodeSingleLine(requestID).count) ?? 16
-        return compactStructuredBytes + escapedTextBytes + idBytes + 256
-    }
-
-    private static func exactMCPResponseLineBytes(
-        id: JSONValue,
-        text: String,
-        structuredContent: JSONValue
-    ) -> Int {
-        let envelope: JSONValue = .object([
-            "jsonrpc": .string("2.0"),
-            "id": id,
-            "result": .object([
-                "content": .array([
-                    .object([
-                        "type": .string("text"),
-                        "text": .string(text)
-                    ])
-                ]),
-                "structuredContent": structuredContent,
-                "isError": .bool(false)
-            ])
-        ])
-        return (try? JSONValue.encodeSingleLine(envelope).count) ?? Int.max
-    }
-
-    private static func jsonValue(fromFoundation raw: Any) -> JSONValue {
-        switch raw {
-        case is NSNull:
-            return .null
-        case let number as NSNumber:
-            if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                return .bool(number.boolValue)
-            }
-            let objCType = String(cString: number.objCType)
-            if objCType == "d" || objCType == "f" {
-                return .double(number.doubleValue)
-            }
-            return .int(number.int64Value)
-        case let string as String:
-            return .string(string)
-        case let array as [Any]:
-            return .array(array.map(jsonValue(fromFoundation:)))
-        case let dict as [String: Any]:
-            var out: [String: JSONValue] = [:]
-            out.reserveCapacity(dict.count)
-            for (k, v) in dict {
-                out[k] = jsonValue(fromFoundation: v)
-            }
-            return .object(out)
-        default:
-            return .null
-        }
+        return try makeToolResultFrame(idBytes: idBytes, payloadJSON: encodeCompactWirePayload(emptyCandidate))
     }
 
     private static func rejectUnknownKeys(_ arguments: [String: JSONValue], allowed: Set<String>, toolName: String) throws {
@@ -1035,27 +1071,6 @@ public struct MCPServer: Sendable {
                 "message": .string(message)
             ])
         ])
-    }
-
-    private func makeToolResultResponse(
-        id: JSONValue,
-        text: String,
-        structuredContent: JSONValue? = nil,
-        isError: Bool
-    ) -> JSONValue {
-        var result: [String: JSONValue] = [
-            "content": .array([
-                .object([
-                    "type": .string("text"),
-                    "text": .string(text)
-                ])
-            ]),
-            "isError": .bool(isError)
-        ]
-        if let structuredContent {
-            result["structuredContent"] = structuredContent
-        }
-        return makeSuccessResponse(id: id, result: .object(result))
     }
 
     private static let colorProperty = JSONValue.object([

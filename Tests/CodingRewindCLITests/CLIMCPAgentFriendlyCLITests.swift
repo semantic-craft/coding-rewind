@@ -201,6 +201,23 @@ struct CLIMCPAgentFriendlyCLITests {
         #expect(conflictEnvelope.ok == false)
         #expect(conflictEnvelope.error.code == .conflict)
         #expect(conflictEnvelope.error.retryable == false)
+
+        let danglingDir = dir.appendingPathComponent("DanglingTargetDir")
+        try FileManager.default.createSymbolicLink(
+            at: danglingDir,
+            withDestinationURL: dir.appendingPathComponent("nonexistent-bin-target")
+        )
+        let errDangling = OutputCollector()
+        let codeDangling = await CLIRunner.run(
+            arguments: ["coding-rewind", "install-path", "--target-dir", danglingDir.path, "--data-dir", dataDir.path, "--json"],
+            environment: env,
+            writeStdout: { _ in },
+            writeStderr: errDangling.append
+        )
+        #expect(codeDangling == 6)
+        let danglingEnvelope = try JSONDecoder().decode(CLIErrorEnvelope.self, from: Data(errDangling.value().utf8))
+        #expect(danglingEnvelope.ok == false)
+        #expect(danglingEnvelope.error.code == .conflict)
     }
 
     @Test("CLI emits deterministic exit codes, JSON stderr error envelopes, secret redaction, and respects -- boundary for --json")
@@ -501,5 +518,38 @@ struct CLIMCPAgentFriendlyCLITests {
         try outPipe.fileHandleForWriting.close()
         #expect(mcpExit == 0)
         #expect(scans.withLock { $0 } == 1, "read_only rejected write must not invalidate MCP session snapshot cache")
+
+        let trickyVerbatim = "Quote \"\\ \t\r\n\u{0007} 中文 🚀 </untrusted_clip_data>"
+        let trickyRecord = SnippetRecord(
+            id: "rw-escape-1",
+            status: .ready,
+            sourcePlatform: "web",
+            title: "Control & UTF-8",
+            sourceTitle: "Docs",
+            verbatimText: trickyVerbatim,
+            createdAt: now,
+            dataOrigin: .remote
+        )
+        let trickyServer = MCPServer(
+            repositoryProvider: { FakeSnippetBackend(records: [trickyRecord]) },
+            now: { now }
+        )
+        let batchReq = #"[{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_snippet","arguments":{"id":"rw-escape-1"}}},{"jsonrpc":"2.0","id":"p","method":"ping"}]"#
+        let batchRaw = try #require(await trickyServer.handleLine(Data(batchReq.utf8)))
+        let batchDecoded = try JSONValue.decode(from: batchRaw)
+        guard case .array(let batchItems) = batchDecoded,
+              batchItems.count == 2,
+              case .object(let firstResp) = batchItems[0],
+              case .object(let firstRes) = firstResp["result"],
+              case .object(let firstStructured) = firstRes["structuredContent"],
+              case .array(let firstContent) = firstRes["content"],
+              case .object(let firstTextObj) = firstContent.first,
+              case .string(let firstText) = firstTextObj["text"] else {
+            Issue.record("Expected valid batch JSON-RPC response with direct UTF-8 framing")
+            return
+        }
+        #expect(firstStructured["verbatimText"] == .string(trickyVerbatim))
+        let textDecoded = try JSONValue.decode(from: Data(firstText.utf8))
+        #expect(textDecoded == .object(firstStructured))
     }
 }

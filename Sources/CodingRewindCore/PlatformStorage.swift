@@ -1436,7 +1436,13 @@ public enum CLIPathInstaller {
             }
             if modeType == S_IFLNK {
                 var resolvedDirStat = stat()
-                if stat(dirURL.path, &resolvedDirStat) == 0 && (resolvedDirStat.st_mode & S_IFMT) != S_IFDIR {
+                if stat(dirURL.path, &resolvedDirStat) != 0 {
+                    throw CLIPathInstallError.conflict(
+                        path: dirURL.path,
+                        reason: "Target directory symlink is dangling or unreadable."
+                    )
+                }
+                if (resolvedDirStat.st_mode & S_IFMT) != S_IFDIR {
                     throw CLIPathInstallError.conflict(
                         path: dirURL.path,
                         reason: "Target directory symlink points to a non-directory file."

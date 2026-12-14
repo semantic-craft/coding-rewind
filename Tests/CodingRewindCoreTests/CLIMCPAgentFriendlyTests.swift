@@ -377,7 +377,12 @@ struct CLIMCPAgentFriendlyTests {
         try AtomicFile.writeUTF8("file", to: fileAsDir, permissions: 0o600)
         let symlinkToFile = dir.appendingPathComponent("link-to-file")
         try FileManager.default.createSymbolicLink(at: symlinkToFile, withDestinationURL: fileAsDir)
-        for badDir in [fileAsDir, symlinkToFile] {
+        let danglingTargetDir = dir.appendingPathComponent("dangling-target-dir")
+        try FileManager.default.createSymbolicLink(
+            at: danglingTargetDir,
+            withDestinationURL: dir.appendingPathComponent("does-not-exist-anywhere")
+        )
+        for badDir in [fileAsDir, symlinkToFile, danglingTargetDir] {
             do {
                 _ = try CLIPathInstaller.install(targetDir: badDir, sourceBinary: bin1, environment: envOnPath)
                 Issue.record("Expected conflict for non-directory target \(badDir.lastPathComponent)")
