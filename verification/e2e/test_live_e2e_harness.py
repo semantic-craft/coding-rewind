@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -1221,11 +1222,72 @@ class TestRunLiveE2E(unittest.TestCase):
         )
 
         self.assertFalse(report["ok"])
+        self.assertEqual(len(report["suites"]), 1, msg=repr(report))
         self.assertEqual(report["suites"][0]["returncode"], 124)
         self.assertTrue(pid_file.is_file(), "expected hanging suite to spawn grandchild before timeout")
         grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(grandchild_pid, 0)
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                if time.monotonic() >= deadline:
+                    self.fail(f"grandchild {grandchild_pid} still alive after process-group kill")
+            time.sleep(0.02)
+
+    def test_terminate_process_group_tolerates_macos_killpg_eperm(self) -> None:
+        run_live_e2e = _load_run_live_e2e()
+
+        with self.subTest("post_sigkill_probe_eperm"):
+            proc = mock.Mock(spec=subprocess.Popen)
+            proc.pid = 42424
+            proc.poll.return_value = -signal.SIGTERM
+
+            def killpg_side_effect(pgid: int, sig: int) -> None:
+                if sig == 0:
+                    raise PermissionError(1, "Operation not permitted")
+
+            with mock.patch.object(run_live_e2e.os, "killpg", side_effect=killpg_side_effect) as killpg_mock:
+                run_live_e2e._terminate_process_group(proc, grace_s=0.0)
+
+            self.assertEqual(
+                killpg_mock.call_args_list,
+                [
+                    mock.call(42424, signal.SIGTERM),
+                    mock.call(42424, signal.SIGKILL),
+                    mock.call(42424, 0),
+                ],
+            )
+            proc.wait.assert_called_once_with(timeout=2.0)
+
+        with self.subTest("sigterm_grace_and_sigkill_eperm_fallbacks"):
+            proc = mock.Mock(spec=subprocess.Popen)
+            proc.pid = 52525
+            proc.poll.side_effect = [None, -signal.SIGTERM, None]
+
+            def killpg_eperm(_pgid: int, _sig: int) -> None:
+                raise PermissionError(1, "Operation not permitted")
+
+            with mock.patch.object(run_live_e2e.os, "killpg", side_effect=killpg_eperm) as killpg_mock:
+                run_live_e2e._terminate_process_group(proc, grace_s=0.5)
+
+            self.assertEqual(
+                killpg_mock.call_args_list,
+                [
+                    mock.call(52525, signal.SIGTERM),
+                    mock.call(52525, 0),
+                    mock.call(52525, signal.SIGKILL),
+                    mock.call(52525, 0),
+                ],
+            )
+            proc.terminate.assert_called_once_with()
+            proc.kill.assert_called_once_with()
+            proc.wait.assert_called_once_with(timeout=2.0)
 
     def test_execute_suites_handles_unwritable_failure_root_gracefully(self) -> None:
         run_live_e2e = _load_run_live_e2e()
