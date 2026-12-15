@@ -187,22 +187,10 @@ public enum CLIRunner {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
             input.text = resolvedText
-            if input.sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
-               input.conversationContext == nil,
-               let sourceURL = input.sourceURL,
-               let convID = AntigravityConversationID(sourceURL: sourceURL),
-               let homeDirectory = resolveAntigravityHomeDirectory(environment: environment) {
-                let preferredRole: ConversationContextSlicer.Role? = input.messageAnchor?.role.map {
-                    $0 == .user ? .user : .assistant
-                }
-                input.conversationContext = await AntigravityCaptureContext(homeDirectory: homeDirectory).resolve(
-                    conversationID: convID,
-                    selectedText: resolvedText,
-                    sessionTitle: input.sourceTitle ?? "Antigravity",
-                    preferredStepIndex: input.messageAnchor?.stepIndex,
-                    preferredRole: preferredRole
-                )
-            }
+            input = await resolveAntigravityCreateContext(
+                input,
+                homeDirectory: resolveAntigravityHomeDirectory(environment: environment)
+            )
             do {
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
@@ -587,7 +575,8 @@ public enum CLIRunner {
                 },
                 now: now,
                 onMutation: { sessionTokenBox.invalidateSnapshot() },
-                redactedSecrets: redactedSecrets
+                redactedSecrets: redactedSecrets,
+                antigravityHomeDirectory: resolveAntigravityHomeDirectory(environment: environment)
             )
             return await server.run(inputFD: inputFD, outputFD: mcpOutputFD)
         }
@@ -651,6 +640,31 @@ public enum CLIRunner {
             environment: resolvedEnv
         )
         return (paths, resolvedEnv, bundledCredentialsURL)
+    }
+
+    package static func resolveAntigravityCreateContext(
+        _ input: SnippetCreateInput,
+        homeDirectory: URL?
+    ) async -> SnippetCreateInput {
+        guard input.sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
+              input.conversationContext == nil,
+              let sourceURL = input.sourceURL,
+              let convID = AntigravityConversationID(sourceURL: sourceURL),
+              let homeDirectory else {
+            return input
+        }
+        var enriched = input
+        let preferredRole: ConversationContextSlicer.Role? = input.messageAnchor?.role.map {
+            $0 == .user ? .user : .assistant
+        }
+        enriched.conversationContext = await AntigravityCaptureContext(homeDirectory: homeDirectory).resolve(
+            conversationID: convID,
+            selectedText: input.text,
+            sessionTitle: input.sourceTitle ?? "Antigravity",
+            preferredStepIndex: input.messageAnchor?.stepIndex,
+            preferredRole: preferredRole
+        )
+        return enriched
     }
 
     package static func resolveAntigravityHomeDirectory(

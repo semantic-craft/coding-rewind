@@ -30,19 +30,22 @@ public struct MCPServer: Sendable {
     private let now: @Sendable () -> Date
     private let onMutation: @Sendable () -> Void
     private let redactedSecrets: [String]
+    private let antigravityHomeDirectory: URL?
 
     public init(
         repositoryProvider: @escaping @Sendable () throws -> any SnippetQuerying,
         accessModeProvider: @escaping @Sendable () -> AIAccessMode = { .readWrite },
         now: @escaping @Sendable () -> Date = Date.init,
         onMutation: @escaping @Sendable () -> Void = {},
-        redactedSecrets: [String] = []
+        redactedSecrets: [String] = [],
+        antigravityHomeDirectory: URL? = nil
     ) {
         self.repositoryProvider = repositoryProvider
         self.accessModeProvider = accessModeProvider
         self.now = now
         self.onMutation = onMutation
         self.redactedSecrets = redactedSecrets
+        self.antigravityHomeDirectory = antigravityHomeDirectory
     }
 
     public func run(inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO) async -> Int32 {
@@ -366,7 +369,10 @@ public struct MCPServer: Sendable {
                 let record = try await repositoryProvider().archiveSnippet(id: id)
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "create_snippet":
-                let input = try Self.parseCreateArguments(arguments)
+                let input = await CLIRunner.resolveAntigravityCreateContext(
+                    try Self.parseCreateArguments(arguments),
+                    homeDirectory: antigravityHomeDirectory
+                )
                 let record = try await repositoryProvider().createSnippet(input, now: now())
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case "update_snippet_metadata":
