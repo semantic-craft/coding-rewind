@@ -176,7 +176,7 @@ struct KnowledgeGraphCLIMCPTests {
             writeStderr: { roErr.append($0) },
             repositoryFactory: { _, _, _ in backend }
         )
-        #expect(blockedRemove == 1)
+        #expect(blockedRemove == 3)
         #expect(roErr.value().localizedCaseInsensitiveContains("read_only"))
 
         let tensionsOut = OutputCollector()

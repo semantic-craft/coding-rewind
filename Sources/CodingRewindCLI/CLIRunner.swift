@@ -73,12 +73,20 @@ public enum CLIRunner {
         repositoryFactory: (@Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying)? = nil,
         executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
     ) async -> Int32 {
+        let redactedSecrets: [String] = [
+            environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+
         let command: CLICommand
         do {
             command = try CLIParser.parse(arguments: arguments)
         } catch {
-            writeStderr("Error: \(describeError(error))\n")
-            return 64
+            return emitError(
+                error,
+                json: CLIParser.requestedJSONOutput(arguments: arguments),
+                redactedSecrets: redactedSecrets,
+                writeStderr: writeStderr
+            )
         }
 
         let factory: @Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying =
@@ -93,8 +101,8 @@ public enum CLIRunner {
 
         let executablePath = arguments.first
         switch command {
-        case .help:
-            writeStdout(CLIParser.usageText + "\n")
+        case .help(let subcommand):
+            writeStdout(CLIParser.helpText(for: subcommand) + "\n")
             return 0
 
         case .version(let json):
@@ -109,8 +117,8 @@ public enum CLIRunner {
             writeStdout("coding-rewind \(CLIParser.versionString)\n")
             return 0
 
-        case .list(let query, let dataDir, let json),
-             .search(let query, let dataDir, let json):
+        case .list(let query, let maxExcerptChars, let dataDir, let json),
+             .search(let query, let maxExcerptChars, let dataDir, let json):
             do {
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
@@ -120,14 +128,22 @@ public enum CLIRunner {
                 )
                 let result = try await repo.listSnippets(query, now: now())
                 if json {
-                    writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                    if let maxExcerptChars, maxExcerptChars > 0 {
+                        let budgeted = SnippetFormatter.formatQueryResultPayload(
+                            result,
+                            maxExcerptChars: maxExcerptChars,
+                            includeDataTrust: false
+                        )
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(budgeted) + "\n")
+                    } else {
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                    }
                 } else {
-                    writeStdout(SnippetFormatter.formatQueryResultMarkdown(result) + "\n")
+                    writeStdout(SnippetFormatter.formatQueryResultMarkdown(result, maxExcerptChars: maxExcerptChars) + "\n")
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .get(let id, let includeContext, let dataDir, let json):
@@ -146,8 +162,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .create(let textSource, var input, let gitSource, let dataDir, let json):
@@ -158,8 +173,7 @@ public enum CLIRunner {
                     executablePath: executablePath
                 )
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
             let resolvedText: String
             do {
@@ -169,12 +183,8 @@ public enum CLIRunner {
                     input.sourceURL = source.url.absoluteString
                 }
                 resolvedText = try resolveTextSource(textSource, inputFD: inputFD, fieldName: "snippet text")
-            } catch let error where error is CLIValidationError || error is GitSourceRequest.ValidationError {
-                writeStderr("Error: \(describeError(error))\n")
-                return 64
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
             input.text = resolvedText
             if input.sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
@@ -208,8 +218,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .update(let id, let patch, let dataDir, let json):
@@ -233,8 +242,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .note(let id, let textSource, let author, let dataDir, let json):
@@ -245,18 +253,13 @@ public enum CLIRunner {
                     executablePath: executablePath
                 )
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
             let resolvedNote: String
             do {
                 resolvedNote = try resolveTextSource(textSource, inputFD: inputFD, fieldName: "note text")
-            } catch let error as CLIValidationError {
-                writeStderr("Error: \(describeError(error))\n")
-                return 64
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
             do {
                 let repo = try makeRepository(
@@ -277,8 +280,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .archive(let id, let dataDir, let json):
@@ -302,23 +304,46 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
-        case .delete(let id, let dataDir, let json):
+        case .delete(let id, let confirmation, let dataDir, let json):
             do {
                 try ensureCLIWriteAccessAllowed(
                     dataDirOverride: dataDir,
                     environment: environment,
                     executablePath: executablePath
                 )
-                let repo = try makeRepository(
+                let context = try resolveRepositoryContext(
                     dataDirOverride: dataDir,
                     environment: environment,
-                    executablePath: executablePath,
-                    factory: factory
+                    executablePath: executablePath
                 )
+                let tokenStore = DeleteConfirmTokenStore(fileURL: context.paths.deleteConfirmTokensFileURL)
+                switch confirmation {
+                case .none:
+                    throw CLIConfirmationError(
+                        "Deletion requires explicit confirmation. Run 'coding-rewind delete \(id) --prepare' to issue a 60s confirm token, then 'coding-rewind delete \(id) --confirm-token <token>' (or pass '--yes')."
+                    )
+                case .prepare:
+                    let prepared = try tokenStore.issue(for: id, now: now())
+                    if json {
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(prepared) + "\n")
+                    } else {
+                        writeStdout(SnippetFormatter.formatDeletePreparedMarkdown(prepared) + "\n")
+                    }
+                    return 0
+                case .confirmToken(let token):
+                    let consumed = try tokenStore.consume(token: token, for: id, now: now())
+                    guard consumed else {
+                        throw CLIConfirmationError(
+                            "Invalid, expired, or mismatched confirm token for snippet '\(id)'. Run 'coding-rewind delete \(id) --prepare' to obtain a new 60s token."
+                        )
+                    }
+                case .yes:
+                    break
+                }
+                let repo = factory(context.paths, context.environment, context.bundledCredentialsURL)
                 let result = try await repo.deleteSnippet(id: id)
                 if json {
                     writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
@@ -327,8 +352,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .placeList(let includeArchived, let dataDir, let json):
@@ -347,8 +371,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .placeAdd(let place, let dataDir, let json):
@@ -372,8 +395,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .linkAdd(let sourceID, let kind, let targetID, let rationale, let dataDir, let json):
@@ -402,8 +424,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .linkRemove(let sourceID, let kind, let targetID, let dataDir, let json):
@@ -432,8 +453,7 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .tensions(let place, let windowHours, let kinds, let dataDir, let json):
@@ -457,8 +477,44 @@ public enum CLIRunner {
                 }
                 return 0
             } catch {
-                writeStderr("Error: \(describeError(error))\n")
-                return 1
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
+            }
+
+        case .installPath(let targetDir, let dataDir, let json):
+            do {
+                let targetDirURL = try CLIPathInstaller.resolveTargetDirectory(targetDir, environment: environment)
+                let resolvedDataDir: URL?
+                if dataDir != nil {
+                    resolvedDataDir = try resolveRepositoryContext(
+                        dataDirOverride: dataDir,
+                        environment: environment,
+                        executablePath: executablePath
+                    ).paths.dataDirectoryURL
+                } else {
+                    resolvedDataDir = try? resolveRepositoryContext(
+                        dataDirOverride: nil,
+                        environment: environment,
+                        executablePath: executablePath
+                    ).paths.dataDirectoryURL
+                }
+                let sourceBinary = resolveInstallPathSourceBinary(
+                    dataDirectoryURL: resolvedDataDir,
+                    executablePath: executablePath
+                )
+                let result = try CLIPathInstaller.install(
+                    targetDir: targetDirURL,
+                    sourceBinary: sourceBinary,
+                    allowedDataDirURL: resolvedDataDir,
+                    environment: environment
+                )
+                if json {
+                    writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                } else {
+                    writeStdout(SnippetFormatter.formatPathInstallMarkdown(result) + "\n")
+                }
+                return 0
+            } catch {
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
         case .mcp(let dataDir):
@@ -530,7 +586,8 @@ public enum CLIRunner {
                     return context.paths.resolveAIAccessMode(environment: context.environment)
                 },
                 now: now,
-                onMutation: { sessionTokenBox.invalidateSnapshot() }
+                onMutation: { sessionTokenBox.invalidateSnapshot() },
+                redactedSecrets: redactedSecrets
             )
             return await server.run(inputFD: inputFD, outputFD: mcpOutputFD)
         }
@@ -669,11 +726,50 @@ public enum CLIRunner {
         return factory(context.paths, context.environment, context.bundledCredentialsURL)
     }
 
-    private static func describeError(_ error: Error) -> String {
-        if let localized = error as? LocalizedError, let desc = localized.errorDescription, !desc.isEmpty {
-            return desc
+    private static func isExecutableRegularFile(_ url: URL) -> Bool {
+        var st = stat()
+        guard stat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
         }
-        return String(describing: error)
+        return FileManager.default.isExecutableFile(atPath: url.path)
+    }
+
+    private static func resolveInstallPathSourceBinary(
+        dataDirectoryURL: URL?,
+        executablePath: String?
+    ) -> URL? {
+        if let dataDirectoryURL {
+            let installed = dataDirectoryURL
+                .appendingPathComponent("bin", isDirectory: true)
+                .appendingPathComponent(CLIPathInstaller.commandName, isDirectory: false)
+                .standardizedFileURL
+            if isExecutableRegularFile(installed) {
+                return installed
+            }
+        }
+        if let executablePath, !executablePath.isEmpty, executablePath.contains("/") {
+            let candidate = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath().standardizedFileURL
+            if isExecutableRegularFile(candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private static func emitError(
+        _ error: Error,
+        json: Bool,
+        redactedSecrets: [String],
+        writeStderr: (String) -> Void
+    ) -> Int32 {
+        let (exitCode, envelope) = CLIErrorClassifier.classify(error, redactedSecrets: redactedSecrets)
+        if json {
+            writeStderr(SnippetFormatter.encodeErrorEnvelopeJSON(envelope) + "\n")
+        } else {
+            writeStderr("Error: \(envelope.error.message)\n")
+        }
+        return exitCode
     }
 
     @discardableResult

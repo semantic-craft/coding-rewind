@@ -37,7 +37,7 @@ struct SnippetCLITests {
             json: false
         ))
 
-        #expect(CLIParser.usageText.contains("coding-rewind delete <id> [--json]"))
+        #expect(CLIParser.usageText.contains("coding-rewind delete <id> (--prepare | --confirm-token <token> | --yes) [--json]"))
 
         let getNoCtx = try CLIParser.parse(arguments: ["coding-rewind", "get", "memos/rw-1", "--no-context", "--json"])
         #expect(getNoCtx == .get(id: "rw-1", includeContext: false, dataDir: nil, json: true))
@@ -79,14 +79,14 @@ struct SnippetCLITests {
             _ = try CLIParser.parse(arguments: ["coding-rewind"])
             Issue.record("Expected CLIValidationError for missing subcommand")
         } catch let error as CLIValidationError {
-            #expect(error.message.contains("list, search, get, create, update, note, archive, delete, place, mcp"))
+            #expect(error.message.contains("list, search, get, create, update, note, archive, delete, place, link, tensions, install-path, mcp"))
         }
 
         do {
             _ = try CLIParser.parse(arguments: ["coding-rewind", "unknown-cmd"])
             Issue.record("Expected CLIValidationError for unknown subcommand")
         } catch let error as CLIValidationError {
-            #expect(error.message.contains("list, search, get, create, update, note, archive, delete, place, mcp"))
+            #expect(error.message.contains("list, search, get, create, update, note, archive, delete, place, link, tensions, install-path, mcp"))
         }
     }
 
@@ -203,7 +203,7 @@ struct SnippetCLITests {
             writeStderr: errNotFound.append,
             repositoryFactory: { _, _, _ in backend }
         )
-        #expect(codeNotFound == 1)
+        #expect(codeNotFound == 2)
         #expect(errNotFound.value().contains("未找到片段：rw-does-not-exist"))
 
         let errBadID = OutputCollector()
@@ -218,10 +218,24 @@ struct SnippetCLITests {
         #expect(codeBadID == 64)
         #expect(errBadID.value().contains("Invalid snippet id"))
 
+        let errBareDelete = OutputCollector()
+        let codeBareDelete = await CLIRunner.run(
+            arguments: ["coding-rewind", "delete", "memos/rw-recent-ready", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: { _ in },
+            writeStderr: errBareDelete.append,
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(codeBareDelete == 7)
+        let bareDeleteEnv = try decoder.decode(CLIErrorEnvelope.self, from: Data(errBareDelete.value().utf8))
+        #expect(bareDeleteEnv.ok == false)
+        #expect(bareDeleteEnv.error.code == .confirmationRequired)
+
         let outDelete1 = OutputCollector()
         let errDelete1 = OutputCollector()
         let codeDelete1 = await CLIRunner.run(
-            arguments: ["coding-rewind", "delete", "memos/rw-recent-ready", "--data-dir", dir.path, "--json"],
+            arguments: ["coding-rewind", "delete", "memos/rw-recent-ready", "--yes", "--data-dir", dir.path, "--json"],
             environment: [:],
             now: { SnippetCLIFixtures.fixedNow },
             writeStdout: outDelete1.append,
@@ -235,7 +249,7 @@ struct SnippetCLITests {
 
         let outDelete2 = OutputCollector()
         let codeDelete2 = await CLIRunner.run(
-            arguments: ["coding-rewind", "delete", "rw-recent-ready", "--data-dir", dir.path, "--json"],
+            arguments: ["coding-rewind", "delete", "rw-recent-ready", "--yes", "--data-dir", dir.path, "--json"],
             environment: [:],
             now: { SnippetCLIFixtures.fixedNow },
             writeStdout: outDelete2.append,
@@ -255,12 +269,12 @@ struct SnippetCLITests {
             writeStderr: errAfterDelete.append,
             repositoryFactory: { _, _, _ in backend }
         )
-        #expect(codeAfterDelete == 1)
+        #expect(codeAfterDelete == 2)
         #expect(errAfterDelete.value().contains("未找到片段：rw-recent-ready"))
 
         let outDeleteHuman = OutputCollector()
         let codeDeleteHuman = await CLIRunner.run(
-            arguments: ["coding-rewind", "delete", "rw-old-120h", "--data-dir", dir.path],
+            arguments: ["coding-rewind", "delete", "rw-old-120h", "--yes", "--data-dir", dir.path],
             environment: [:],
             now: { SnippetCLIFixtures.fixedNow },
             writeStdout: outDeleteHuman.append,
@@ -272,7 +286,7 @@ struct SnippetCLITests {
 
         let outDeleteAbsentHuman = OutputCollector()
         let codeDeleteAbsentHuman = await CLIRunner.run(
-            arguments: ["coding-rewind", "delete", "rw-old-120h", "--data-dir", dir.path],
+            arguments: ["coding-rewind", "delete", "rw-old-120h", "--yes", "--data-dir", dir.path],
             environment: [:],
             now: { SnippetCLIFixtures.fixedNow },
             writeStdout: outDeleteAbsentHuman.append,
@@ -541,8 +555,17 @@ struct SnippetCLITests {
             "CODING_REWIND_QA": "1",
             "CODING_REWIND_MEMOS_TOKEN": "qa-delete-token"
         ]
-        let (stOnline1, outOnline1, errOnline1) = try runDeleteSubprocess(
+        let (stBare, _, errBare) = try runDeleteSubprocess(
             ["delete", "memos/rw-del-online", "--data-dir", onlineDir.path, "--json"],
+            env: onlineEnv
+        )
+        #expect(stBare == 7)
+        let bareErrObj = try decoder.decode(CLIErrorEnvelope.self, from: errBare)
+        #expect(bareErrObj.error.code == .confirmationRequired)
+        #expect(state.recordedRequests().isEmpty)
+
+        let (stOnline1, outOnline1, errOnline1) = try runDeleteSubprocess(
+            ["delete", "memos/rw-del-online", "--yes", "--data-dir", onlineDir.path, "--json"],
             env: onlineEnv
         )
         #expect(stOnline1 == 0)
@@ -552,7 +575,7 @@ struct SnippetCLITests {
         #expect(HotCache(fileURL: onlinePaths.hotCacheFileURL).loadCards(now: now).map(\.id) == ["rw-keep-online"])
 
         let (stOnline2, outOnline2, errOnline2) = try runDeleteSubprocess(
-            ["delete", "rw-del-online", "--data-dir", onlineDir.path, "--json"],
+            ["delete", "rw-del-online", "--yes", "--data-dir", onlineDir.path, "--json"],
             env: onlineEnv
         )
         #expect(stOnline2 == 0)
@@ -582,7 +605,7 @@ struct SnippetCLITests {
 
         let qaOfflineEnv = ["PATH": "/usr/bin:/bin", "CODING_REWIND_QA": "1"]
         let (stOfflinePending, outOfflinePending, errOfflinePending) = try runDeleteSubprocess(
-            ["delete", "rw-outbox-1", "--data-dir", offlineDir.path, "--json"],
+            ["delete", "rw-outbox-1", "--yes", "--data-dir", offlineDir.path, "--json"],
             env: qaOfflineEnv
         )
         #expect(stOfflinePending == 0)
@@ -594,10 +617,10 @@ struct SnippetCLITests {
 
         let cacheBeforeRefusal = try Data(contentsOf: offlinePaths.hotCacheFileURL)
         let (stOfflineSynced, _, errOfflineSynced) = try runDeleteSubprocess(
-            ["delete", "rw-synced-1", "--data-dir", offlineDir.path, "--json"],
+            ["delete", "rw-synced-1", "--yes", "--data-dir", offlineDir.path, "--json"],
             env: qaOfflineEnv
         )
-        #expect(stOfflineSynced != 0)
+        #expect(stOfflineSynced == 4)
         #expect(!errOfflineSynced.isEmpty)
         #expect(try Data(contentsOf: offlinePaths.hotCacheFileURL) == cacheBeforeRefusal)
         #expect(HotCache(fileURL: offlinePaths.hotCacheFileURL).loadCards(now: now).map(\.id) == ["rw-synced-1"])

@@ -1058,6 +1058,7 @@ public final class AppCoordinator {
     func refresh(includeLibrary: Bool) async {
         latestRefreshRequest += 1
         let ticket = RefreshTicket(request: latestRefreshRequest, localRevision: localCardsRevision)
+        let hotCacheBaseline = hotCache.loadSnapshot()
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
               let token = KeychainTokenStore.resolveToken(environment: environment) else {
             if includeLibrary { await refreshPlaceLibrary() }
@@ -1100,8 +1101,18 @@ public final class AppCoordinator {
             }
             guard canPublishRefresh(ticket) else { return }
             let remoteCards = fetchedCards.filter { !deletedClipIDs.contains($0.id) && !archivedClipIDs.contains($0.id) }
-            cards = Self.mergeCards(cached: remoteCards, pendingOutbox: activeOutboxEntries())
-            if !includeLibrary { try? hotCache.saveCards(cards) }
+            let refreshedCards = Self.mergeCards(cached: remoteCards, pendingOutbox: activeOutboxEntries())
+            if !includeLibrary {
+                let removedIDs = deletedClipIDs.union(archivedClipIDs)
+                cards = (try? hotCache.mergeSnapshot(
+                    refreshedCards,
+                    replacing: hotCacheBaseline,
+                    removing: removedIDs,
+                    preferIncomingOnConflict: false
+                )) ?? refreshedCards
+            } else {
+                cards = refreshedCards
+            }
             if focusedCardID == nil {
                 focusedCardID = cards.first?.id
             }
@@ -1238,15 +1249,22 @@ public final class AppCoordinator {
             }
             remapCardDetailState(from: item.clientClipId, to: item.card.id)
         }
+        let previousCards = cards
         let pendingEntries = activeOutboxEntries()
         let flushedIDs = Set(activeFlushed.flatMap { [$0.clientClipId, $0.card.id] })
+        let remappedOldIDs = Set(activeFlushed.compactMap { $0.clientClipId != $0.card.id ? $0.clientClipId : nil })
         let updated = cards.filter {
             !flushedIDs.contains($0.id)
             && !deletedClipIDs.contains($0.id)
             && !archivedClipIDs.contains($0.id)
         } + activeFlushed.map(\.card)
         cards = Self.mergeCards(cached: updated, pendingOutbox: pendingEntries)
-        try? hotCache.saveCards(cards)
+        _ = try? hotCache.mergeSnapshot(
+            cards,
+            replacingCards: previousCards,
+            removing: remappedOldIDs.union(deletedClipIDs).union(archivedClipIDs),
+            preferIncomingOnConflict: true
+        )
         if focusedCardID == nil {
             focusedCardID = cards.first?.id
         }
@@ -1530,6 +1548,8 @@ public final class AppCoordinator {
                                 setBanner(.sentArchiveBlockedUnconfigured, isError: true)
                                 return .succeeded(reference)
                             }
+                            let cardsBeforeArchive = cards
+                            var archivedInLoop: Set<String> = []
                             var failed = selected.count != remainingIDs.count
                             for card in selected {
                                 do {
@@ -1537,13 +1557,19 @@ public final class AppCoordinator {
                                         id: card.id, using: repository, pendingCapture: inFlightCaptureEntries[card.id]
                                     )
                                     let archivedIDs: Set<String> = [card.id, archivedID]
+                                    archivedInLoop.formUnion(archivedIDs)
                                     try store.recordArchivedCard(card.id, requestId: current.requestId)
                                     checkedCardIDs.subtract(archivedIDs)
                                     updateLocalCards { $0.removeAll { archivedIDs.contains($0.id) } }
                                     markSnippetRecordsArchived(ids: archivedIDs)
                                 } catch { failed = true }
                             }
-                            try hotCache.saveCards(cards)
+                            try hotCache.mergeSnapshot(
+                                cards,
+                                replacingCards: cardsBeforeArchive,
+                                removing: archivedInLoop.union(deletedClipIDs).union(archivedClipIDs),
+                                preferIncomingOnConflict: true
+                            )
                             if failed {
                                 lockedConversationCardIDs = Set((try? store.current()?.archiveCardIDs) ?? current.archiveCardIDs)
                                 setBanner(.sentPartialArchiveFailure, isError: true)
@@ -2726,8 +2752,19 @@ public final class AppCoordinator {
 
     func updateLocalCards(_ change: (inout [RewindCard]) -> Void) {
         localCardsRevision += 1
+        let previousCards = cards
         change(&cards)
-        try? hotCache.saveCards(cards)
+        let currentIDs = Set(cards.map(\.id))
+        let removedIDs = Set(previousCards.map(\.id))
+            .subtracting(currentIDs)
+            .union(deletedClipIDs)
+            .union(archivedClipIDs)
+        _ = try? hotCache.mergeSnapshot(
+            cards,
+            replacingCards: previousCards,
+            removing: removedIDs,
+            preferIncomingOnConflict: true
+        )
     }
 
     static func mergeCards(cached: [RewindCard], pendingOutbox: [OutboxEntry]) -> [RewindCard] {

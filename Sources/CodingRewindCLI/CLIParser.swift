@@ -15,6 +15,18 @@ public struct CLIValidationError: LocalizedError, Equatable, Sendable {
     }
 }
 
+public struct CLIConfirmationError: LocalizedError, Equatable, Sendable {
+    public let message: String
+
+    public init(_ message: String) {
+        self.message = message
+    }
+
+    public var errorDescription: String? {
+        message
+    }
+}
+
 public enum SnippetFilterParser {
     public static let minLimit = 1
     public static let maxLimit = 500
@@ -241,46 +253,75 @@ public enum CLITextSource: Equatable, Sendable {
     case stdin
 }
 
+public enum CLIDeleteConfirmation: Equatable, Sendable {
+    case none
+    case prepare
+    case confirmToken(String)
+    case yes
+}
+
 public enum CLICommand: Equatable, Sendable {
-    case help
+    case help(subcommand: String? = nil)
     case version(json: Bool)
-    case list(query: SnippetQuery, dataDir: String?, json: Bool)
-    case search(query: SnippetQuery, dataDir: String?, json: Bool)
+    case list(query: SnippetQuery, maxExcerptChars: Int? = nil, dataDir: String?, json: Bool)
+    case search(query: SnippetQuery, maxExcerptChars: Int? = nil, dataDir: String?, json: Bool)
     case get(id: String, includeContext: Bool, dataDir: String?, json: Bool)
     case create(textSource: CLITextSource, input: SnippetCreateInput, gitSource: GitSourceRequest? = nil, dataDir: String?, json: Bool)
     case update(id: String, patch: SnippetMetadataPatch, dataDir: String?, json: Bool)
     case note(id: String, textSource: CLITextSource, author: String?, dataDir: String?, json: Bool)
     case archive(id: String, dataDir: String?, json: Bool)
-    case delete(id: String, dataDir: String?, json: Bool)
+    case delete(id: String, confirmation: CLIDeleteConfirmation = .none, dataDir: String?, json: Bool)
     case placeList(includeArchived: Bool, dataDir: String?, json: Bool)
     case placeAdd(place: PlaceRecord, dataDir: String?, json: Bool)
     case linkAdd(sourceID: String, kind: SnippetLinkKind, targetID: String, rationale: String?, dataDir: String?, json: Bool)
     case linkRemove(sourceID: String, kind: SnippetLinkKind, targetID: String, dataDir: String?, json: Bool)
     case tensions(place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, dataDir: String?, json: Bool)
+    case installPath(targetDir: String?, dataDir: String?, json: Bool)
     case mcp(dataDir: String?)
 }
 
 public enum CLIParser {
     public static let versionString = "0.10.0"
 
+    public static let allSubcommands: [String] = [
+        "list",
+        "search",
+        "get",
+        "create",
+        "update",
+        "note",
+        "archive",
+        "delete",
+        "place",
+        "link",
+        "tensions",
+        "install-path",
+        "mcp"
+    ]
+
+    public static var expectedSubcommandsList: String {
+        allSubcommands.joined(separator: ", ")
+    }
+
     public static let usageText = """
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server
 
         USAGE:
-          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--json]
-          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--json]
+          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--json]
+          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--json]
           coding-rewind get <id> [--no-context | --with-context] [--json]
           coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--link <kind>:<targetId>[::<rationale>]...] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
           coding-rewind create (--text <markdown> | --stdin) --git-file <repo-relative-path> [--git-lines <N|N-M>] [--git-root <directory>] [--git-commit <full-id>] [--json]
           coding-rewind update <id> [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--add-tag <tag>...] [--remove-tag <tag>...] [--color <amber|blue|green|purple|rose> | --clear-color] [--snippet-role <question|claim|evidence|decision> | --clear-snippet-role] [--archive | --unarchive] [--json]
           coding-rewind note <id> (--text <markdown> | --stdin) [--author <name>] [--json]
           coding-rewind archive <id> [--json]
-          coding-rewind delete <id> [--json]
+          coding-rewind delete <id> (--prepare | --confirm-token <token> | --yes) [--json]
           coding-rewind place list [--all] [--json]
           coding-rewind place add --kind <project|topic|person> --slug <slug> --title <t> [--alias <a>...] [--ref <r>] [--archived] [--json]
           coding-rewind link add <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--rationale <text>] [--json]
           coding-rewind link remove <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--json]
-          coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--kind <tension-kind>...] [--json]
+          coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--json]
+          coding-rewind install-path [--target-dir <dir>] [--json]
           coding-rewind mcp
 
         PLACES:
@@ -291,10 +332,212 @@ public enum CLIParser {
 
         GLOBAL OPTIONS:
           --data-dir <path>   Override Coding Rewind data directory
-          --json              Output deterministic UTF-8 JSON to stdout
-          -h, --help          Show this help text
+          --json              Output deterministic UTF-8 JSON (errors emit JSON on stderr)
+          -h, --help          Show help text (or `<subcommand> --help`)
           -v, --version       Show version
         """
+
+    public static func helpText(for subcommand: String?) -> String {
+        guard let subcommand, let text = subcommandHelpText(for: subcommand) else {
+            return usageText
+        }
+        return text
+    }
+
+    public static func subcommandHelpText(for subcommand: String) -> String? {
+        switch subcommand {
+        case "list":
+            return """
+                USAGE:
+                  coding-rewind list [options]
+
+                OPTIONS:
+                  --window <72h|24h|168h|all>                  Time window (default: 72h)
+                  --window-hours <N>                           Positive number of hours
+                  --status <active|ready|pending|synthesized|all>  Status filter (default: active)
+                  --source <platform>                          Filter by source platform
+                  --place <kind>/<slug>                        Filter by place tag
+                  --unplaced                                   Only ready/synthesized snippets without a place
+                  --color <amber|blue|green|purple|rose>       Filter by highlight color
+                  --snippet-role <question|claim|evidence|decision>  Filter by epistemic role
+                  --has-links                                  Only snippets with outgoing links
+                  --conversation-id <id>                       Filter by conversation ID
+                  --limit <1..500>                             Maximum results (default: 50)
+                  --max-excerpt-chars <N>                      Truncate verbatimText excerpts to N chars (0 disables)
+                  --data-dir <path>                            Override Coding Rewind data directory
+                  --json                                       Output deterministic UTF-8 JSON
+                """
+        case "search":
+            return """
+                USAGE:
+                  coding-rewind search <query> [options]
+
+                OPTIONS:
+                  --window <72h|all|Nh>                        Time window (default: 72h)
+                  --window-hours <N>                           Positive number of hours
+                  --status <active|ready|pending|synthesized|all>  Status filter (default: active)
+                  --source <platform>                          Filter by source platform
+                  --place <kind>/<slug> | --unplaced           Filter by place or unplaced snippets
+                  --color <amber|blue|green|purple|rose>       Filter by highlight color
+                  --snippet-role <question|claim|evidence|decision>  Filter by epistemic role
+                  --has-links                                  Only snippets with outgoing links
+                  --conversation-id <id>                       Filter by conversation ID
+                  --limit <1..500>                             Maximum results (default: 50)
+                  --max-excerpt-chars <N>                      Truncate verbatimText excerpts to N chars (0 disables)
+                  --data-dir <path>                            Override Coding Rewind data directory
+                  --json                                       Output deterministic UTF-8 JSON
+                """
+        case "get":
+            return """
+                USAGE:
+                  coding-rewind get <id> [--no-context | --with-context] [--data-dir <path>] [--json]
+
+                OPTIONS:
+                  --with-context       Include captured conversation context (default)
+                  --no-context         Omit conversation context lookup
+                  --data-dir <path>    Override Coding Rewind data directory
+                  --json               Output full lossless SnippetRecord JSON
+                """
+        case "create":
+            return """
+                USAGE:
+                  coding-rewind create (--text <markdown> | --stdin) [options]
+
+                OPTIONS:
+                  --text <markdown> | --stdin                  Verbatim Markdown body (required)
+                  --title <t>                                  Optional title header
+                  --session <s>                                Optional session topic header
+                  --context <c>                                Optional context summary header
+                  --keywords <k1,k2>                           Comma-separated keywords
+                  --tag <tag>                                  Custom #tag (repeatable)
+                  --color <amber|blue|green|purple|rose>       Optional color tag
+                  --snippet-role <question|claim|evidence|decision>  Optional epistemic role
+                  --link <kind>:<targetId>[::<rationale>]      Directed link (repeatable)
+                  --step-index <N> --turn-index <N> --role <user|assistant>  Message anchor
+                  --source <platform>                          Source platform (default: agent)
+                  --source-title <st> --source-url <u>         Provenance title and URL
+                  --git-file <path> [--git-lines <N|N-M>] [--git-root <dir>] [--git-commit <sha>]
+                  --data-dir <path>                            Override Coding Rewind data directory
+                  --json                                       Output created SnippetRecord JSON
+                """
+        case "update":
+            return """
+                USAGE:
+                  coding-rewind update <id> [options]
+
+                OPTIONS:
+                  --title <t>                                  Update title (empty string clears)
+                  --session <s>                                Update session topic (empty string clears)
+                  --context <c>                                Update context summary (empty string clears)
+                  --keywords <k1,k2>                           Replace keywords
+                  --add-tag <tag> / --remove-tag <tag>         Add or remove line-1 custom tags
+                  --color <color> | --clear-color              Set or clear highlight color
+                  --snippet-role <role> | --clear-snippet-role Set or clear epistemic role
+                  --archive | --unarchive                      Toggle #rewind/synthesized status
+                  --data-dir <path>                            Override Coding Rewind data directory
+                  --json                                       Output updated SnippetRecord JSON
+                """
+        case "note":
+            return """
+                USAGE:
+                  coding-rewind note <id> (--text <markdown> | --stdin) [--author <name>] [--data-dir <path>] [--json]
+
+                OPTIONS:
+                  --text <markdown> | --stdin    Note body (required)
+                  --author <name>                Optional single-line author label
+                  --data-dir <path>              Override Coding Rewind data directory
+                  --json                         Output updated SnippetRecord JSON
+                """
+        case "archive":
+            return """
+                USAGE:
+                  coding-rewind archive <id> [--data-dir <path>] [--json]
+
+                Marks a snippet as #rewind/synthesized while preserving verbatimText intact.
+                """
+        case "delete":
+            return """
+                USAGE:
+                  coding-rewind delete <id> --prepare [--data-dir <path>] [--json]
+                  coding-rewind delete <id> --confirm-token <token> [--data-dir <path>] [--json]
+                  coding-rewind delete <id> --yes [--data-dir <path>] [--json]
+
+                OPTIONS:
+                  --prepare                Issue a single-use 60s confirm token without deleting
+                  --confirm-token <token>  Verify and consume the 60s confirm token, then delete
+                  --yes                    Skip two-step confirmation for explicit scripts
+                  --data-dir <path>        Override Coding Rewind data directory
+                  --json                   Output deterministic JSON (errors exit 7 on missing/invalid confirmation)
+                """
+        case "place":
+            return """
+                USAGE:
+                  coding-rewind place list [--all] [--data-dir <path>] [--json]
+                  coding-rewind place add --kind <project|topic|person> --slug <slug> --title <t> [--alias <a>...] [--ref <r>] [--archived] [--data-dir <path>] [--json]
+                """
+        case "link":
+            return """
+                USAGE:
+                  coding-rewind link add <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--rationale <text>] [--data-dir <path>] [--json]
+                  coding-rewind link remove <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--data-dir <path>] [--json]
+                """
+        case "tensions":
+            return """
+                USAGE:
+                  coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--data-dir <path>] [--json]
+
+                OPTIONS:
+                  --place <kind>/<slug>    Restrict tension checks to a place
+                  --window <72h|all|Nh>    Time window filter
+                  --window-hours <N>       Positive number of hours
+                  --kind <tension-kind>    Filter by kind (contradiction, answered_open_question, open_question, unsupported_claim, superseded_active, expiring_hot)
+                  --data-dir <path>        Override Coding Rewind data directory
+                  --json                   Output KnowledgeTensionsResult JSON
+                """
+        case "install-path":
+            return """
+                USAGE:
+                  coding-rewind install-path [--target-dir <dir>] [--data-dir <path>] [--json]
+
+                OPTIONS:
+                  --target-dir <dir>   Directory for the coding-rewind symlink (default: ~/.local/bin)
+                  --data-dir <path>    Override Coding Rewind data directory
+                  --json               Output installation status JSON
+
+                Creates or atomically updates a symlink without touching shell profiles.
+                Refuses to overwrite regular files or non-CodingRewind symlinks (exit 6).
+                """
+        case "mcp":
+            return """
+                USAGE:
+                  coding-rewind mcp [--data-dir <path>]
+
+                Runs the embedded JSON-RPC 2.0 MCP server over stdin/stdout (11 domain tools; physical delete excluded).
+                """
+        default:
+            return nil
+        }
+    }
+
+    public static func requestedJSONOutput(arguments: [String]) -> Bool {
+        let rawTokens = Array(arguments.dropFirst())
+        var index = 0
+        while index < rawTokens.count {
+            let token = rawTokens[index]
+            if token == "--" {
+                return false
+            }
+            if token == "--json" {
+                return true
+            }
+            if token.hasPrefix("--"), !token.contains("="), valueOptions.contains(token) {
+                index += 2
+                continue
+            }
+            index += 1
+        }
+        return false
+    }
 
     private struct TokenizedArgs {
         var subcommand: String?
@@ -314,6 +557,9 @@ public enum CLIParser {
         "--source",
         "--conversation-id",
         "--limit",
+        "--max-excerpt-chars",
+        "--confirm-token",
+        "--target-dir",
         "--text",
         "--title",
         "--session",
@@ -435,7 +681,9 @@ public enum CLIParser {
         }
 
         if parsed.sawHelp {
-            return .help
+            let targetName = parsed.subcommand == "help" ? parsed.positionals.first : parsed.subcommand
+            let target = targetName.flatMap { subcommandHelpText(for: $0) != nil ? $0 : nil }
+            return .help(subcommand: target)
         }
         if parsed.sawVersion {
             return .version(json: parsed.json)
@@ -443,21 +691,32 @@ public enum CLIParser {
 
         guard let subcommand = parsed.subcommand else {
             throw CLIValidationError(
-                "Missing subcommand. Expected one of: list, search, get, create, update, note, archive, delete, place, mcp."
+                "Missing subcommand. Expected one of: \(expectedSubcommandsList)."
             )
         }
 
         switch subcommand {
         case "help":
-            return .help
+            guard parsed.positionals.count <= 1 else {
+                throw CLIValidationError("Unexpected extra argument '\(parsed.positionals[1])' for 'help'.")
+            }
+            if let target = parsed.positionals.first {
+                guard subcommandHelpText(for: target) != nil else {
+                    throw CLIValidationError(
+                        "Unknown subcommand '\(target)'. Expected one of: \(expectedSubcommandsList)."
+                    )
+                }
+                return .help(subcommand: target)
+            }
+            return .help(subcommand: nil)
         case "version":
             return .version(json: parsed.json)
         case "list":
             guard parsed.positionals.isEmpty else {
                 throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'list'.")
             }
-            let query = try parseListOrSearchOptions(parsed.options, searchText: nil, defaultLimit: 50)
-            return .list(query: query, dataDir: parsed.dataDir, json: parsed.json)
+            let (query, maxExcerptChars) = try parseListOrSearchOptions(parsed.options, searchText: nil, defaultLimit: 50)
+            return .list(query: query, maxExcerptChars: maxExcerptChars, dataDir: parsed.dataDir, json: parsed.json)
         case "search":
             guard let rawQuery = parsed.positionals.first else {
                 throw CLIValidationError("Missing required <query> argument for 'search'.")
@@ -466,8 +725,8 @@ public enum CLIParser {
                 throw CLIValidationError("Unexpected extra argument '\(parsed.positionals[1])' for 'search'.")
             }
             let normalizedQuery = try SnippetFilterParser.normalizeNonEmpty(rawQuery, fieldName: "search query")
-            let query = try parseListOrSearchOptions(parsed.options, searchText: normalizedQuery, defaultLimit: 50)
-            return .search(query: query, dataDir: parsed.dataDir, json: parsed.json)
+            let (query, maxExcerptChars) = try parseListOrSearchOptions(parsed.options, searchText: normalizedQuery, defaultLimit: 50)
+            return .search(query: query, maxExcerptChars: maxExcerptChars, dataDir: parsed.dataDir, json: parsed.json)
         case "get":
             guard let rawID = parsed.positionals.first else {
                 throw CLIValidationError("Missing required <id> argument for 'get'.")
@@ -524,14 +783,15 @@ public enum CLIParser {
             let id = try parseSingleIDArguments(parsed, subcommand: "archive")
             return .archive(id: id, dataDir: parsed.dataDir, json: parsed.json)
         case "delete":
-            let id = try parseSingleIDArguments(parsed, subcommand: "delete")
-            return .delete(id: id, dataDir: parsed.dataDir, json: parsed.json)
+            return try parseDeleteCommand(parsed)
         case "place":
             return try parsePlaceCommand(parsed)
         case "link":
             return try parseLinkCommand(parsed)
         case "tensions":
             return try parseTensionsCommand(parsed)
+        case "install-path":
+            return try parseInstallPathCommand(parsed)
         case "mcp":
             guard parsed.positionals.isEmpty else {
                 throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'mcp'.")
@@ -542,7 +802,7 @@ public enum CLIParser {
             return .mcp(dataDir: parsed.dataDir)
         default:
             throw CLIValidationError(
-                "Unknown subcommand '\(subcommand)'. Expected one of: list, search, get, create, update, note, archive, delete, place, mcp."
+                "Unknown subcommand '\(subcommand)'. Expected one of: \(expectedSubcommandsList)."
             )
         }
     }
@@ -966,6 +1226,77 @@ public enum CLIParser {
         )
     }
 
+    private static func parseDeleteCommand(_ parsed: TokenizedArgs) throws -> CLICommand {
+        guard let rawID = parsed.positionals.first else {
+            throw CLIValidationError("Missing required <id> argument for 'delete'.")
+        }
+        guard parsed.positionals.count == 1 else {
+            throw CLIValidationError("Unexpected extra argument '\(parsed.positionals[1])' for 'delete'.")
+        }
+        let id = try SnippetFilterParser.normalizeSnippetID(rawID)
+        var sawPrepare = false
+        var sawYes = false
+        var confirmToken: String?
+
+        for option in parsed.options {
+            switch option.name {
+            case "--prepare":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--prepare' does not take a value.")
+                }
+                sawPrepare = true
+            case "--yes":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--yes' does not take a value.")
+                }
+                sawYes = true
+            case "--confirm-token":
+                guard confirmToken == nil else {
+                    throw CLIValidationError("Option '--confirm-token' may only be specified once.")
+                }
+                confirmToken = try SnippetFilterParser.normalizeNonEmpty(option.value ?? "", fieldName: "--confirm-token")
+            default:
+                throw CLIValidationError("Unknown option '\(option.name)' for 'delete'.")
+            }
+        }
+
+        let modeCount = (sawPrepare ? 1 : 0) + (sawYes ? 1 : 0) + (confirmToken != nil ? 1 : 0)
+        guard modeCount <= 1 else {
+            throw CLIValidationError("Specify at most one of '--prepare', '--confirm-token', or '--yes' for 'delete'.")
+        }
+
+        let confirmation: CLIDeleteConfirmation
+        if sawPrepare {
+            confirmation = .prepare
+        } else if sawYes {
+            confirmation = .yes
+        } else if let confirmToken {
+            confirmation = .confirmToken(confirmToken)
+        } else {
+            confirmation = .none
+        }
+        return .delete(id: id, confirmation: confirmation, dataDir: parsed.dataDir, json: parsed.json)
+    }
+
+    private static func parseInstallPathCommand(_ parsed: TokenizedArgs) throws -> CLICommand {
+        guard parsed.positionals.isEmpty else {
+            throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'install-path'.")
+        }
+        var targetDir: String?
+        for option in parsed.options {
+            switch option.name {
+            case "--target-dir":
+                guard targetDir == nil else {
+                    throw CLIValidationError("Option '--target-dir' may only be specified once.")
+                }
+                targetDir = try SnippetFilterParser.normalizeNonEmpty(option.value ?? "", fieldName: "--target-dir")
+            default:
+                throw CLIValidationError("Unknown option '\(option.name)' for 'install-path'.")
+            }
+        }
+        return .installPath(targetDir: targetDir, dataDir: parsed.dataDir, json: parsed.json)
+    }
+
     private static func parseSingleIDArguments(_ parsed: TokenizedArgs, subcommand: String) throws -> String {
         guard let rawID = parsed.positionals.first else {
             throw CLIValidationError("Missing required <id> argument for '\(subcommand)'.")
@@ -983,7 +1314,7 @@ public enum CLIParser {
         _ options: [(name: String, value: String?)],
         searchText: String?,
         defaultLimit: Int
-    ) throws -> SnippetQuery {
+    ) throws -> (query: SnippetQuery, maxExcerptChars: Int?) {
         var windowHours: Double? = 72
         var conversationID: String?
         var status: SnippetStatusFilter = .active
@@ -994,6 +1325,7 @@ public enum CLIParser {
         var snippetRole: SnippetRole?
         var hasLinks: Bool?
         var limit = defaultLimit
+        var maxExcerptChars: Int?
 
         for option in options {
             switch option.name {
@@ -1014,6 +1346,8 @@ public enum CLIParser {
                 conversationID = try SnippetFilterParser.normalizeNonEmpty(option.value ?? "", fieldName: "--conversation-id")
             case "--limit":
                 limit = try SnippetFilterParser.parseLimit(option.value ?? "")
+            case "--max-excerpt-chars":
+                maxExcerptChars = try SnippetFilterParser.parseNonNegativeInt(option.value ?? "", fieldName: "--max-excerpt-chars")
             case "--place":
                 place = try SnippetFilterParser.parsePlaceRef(option.value ?? "")
             case "--unplaced":
@@ -1038,7 +1372,7 @@ public enum CLIParser {
             throw CLIValidationError("Specify either '--place' or '--unplaced', not both.")
         }
 
-        return SnippetQuery(
+        let query = SnippetQuery(
             windowHours: windowHours,
             status: status,
             sourcePlatform: sourcePlatform,
@@ -1051,5 +1385,6 @@ public enum CLIParser {
             conversationID: conversationID,
             limit: limit
         )
+        return (query, maxExcerptChars)
     }
 }
