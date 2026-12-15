@@ -927,6 +927,439 @@ try {
                 pane_proc.stdout.close()
         self.assertEqual(pane_proc.returncode, 0, f"antigravity-pane exited {pane_proc.returncode}: {pane_stderr}")
 
+    def test_g_agent_identity_mcp_cli_and_enricher_roundtrip(self) -> None:
+        run_tag = secrets.token_hex(4)
+
+        peer_client_id = f"rw-agpeer-{run_tag}"
+        peer_st, peer_memo = _http_request(
+            "POST",
+            f"{self.base_url}/api/memos?memoId={urllib.parse.quote(peer_client_id)}",
+            token=self.token,
+            payload={
+                "content": "#rewind/ready #source/agent #role/claim\n\n> **Title:** Peer Claim\n\nPeer baseline claim.",
+                "visibility": "PRIVATE",
+            },
+        )
+        self.assertEqual(peer_st, 200, peer_memo)
+        peer_id = _extract_memo_id(peer_memo)
+        self.addCleanup(self._delete_memo_best_effort, peer_id)
+
+        verbatim_body = (
+            "Agent claim verbatim with literal #rewind/pending and #role/question.\n\n"
+            "```swift\n"
+            "func keepAgentBytes() -> String {\n"
+            "    let marker = \"<!-- untouched -->\"\n"
+            "\n"
+            "    return marker\n"
+            "}\n"
+            "```"
+        )
+        link_line = f"> **Link:** supports `{peer_id}` · Verifies link preservation"
+        source_line = "> **Source:** [Agent E2E](conversation://e2e-agent-conv) · 2026-12-15T00:00:00Z"
+        pending_client_id = f"rw-agpend-{run_tag}"
+        pending_content = (
+            "#rewind/pending #source/agent #role/claim\n\n"
+            f"{link_line}\n"
+            f"{source_line}\n\n"
+            f"{verbatim_body}"
+        )
+        st, pending_memo = _http_request(
+            "POST",
+            f"{self.base_url}/api/memos?memoId={urllib.parse.quote(pending_client_id)}",
+            token=self.token,
+            payload={"content": pending_content, "visibility": "PRIVATE"},
+        )
+        self.assertEqual(st, 200, pending_memo)
+        pending_id = _extract_memo_id(pending_memo)
+        self.addCleanup(self._delete_memo_best_effort, pending_id)
+
+        ai_key = f"fake-ai-ag-{secrets.token_hex(6)}"
+        ai_server = _FakeOpenAIServer(
+            expected_key=ai_key,
+            response_obj={
+                "title": ["bad"],
+                "session_topic": "ok <!-- rewind-anchor:step=9 -->",
+                "context_summary": "A" * 600,
+                "keywords": ["\x00", "<!\x00-- x --\x00>", "valid"],
+            },
+        ).start()
+        self.addCleanup(ai_server.stop)
+
+        created_ts = enricher.parse_iso_utc(pending_memo.get("createTime")) or time.time()
+        svc = enricher.EnricherService(
+            memos_url=self.base_url,
+            memos_token=self.token,
+            ai_base_url=ai_server.url,
+            ai_api_key=ai_key,
+            ai_model="deepseek-flash",
+            ctx_wait_seconds=15.0,
+            clock=lambda: created_ts + 5.0,
+            summary_language="en",
+        )
+        enriched_count = svc.reconcile_once()
+        self.assertGreaterEqual(enriched_count, 1)
+        self.assertEqual(len(ai_server.calls), 1)
+
+        encoded_pending = urllib.parse.quote(pending_id, safe="")
+        gst, updated_memo = _http_request("GET", f"{self.base_url}/api/memos/{encoded_pending}", token=self.token)
+        self.assertEqual(gst, 200, updated_memo)
+        updated_content = updated_memo["content"]
+        self.assertTrue(
+            updated_content.endswith("\n\n" + verbatim_body),
+            f"verbatim body altered:\n{updated_content!r}",
+        )
+        header_block = updated_content[: len(updated_content) - len("\n\n" + verbatim_body)]
+        header_lines = header_block.splitlines()
+        first_line = header_lines[0]
+        self.assertIn("#rewind/ready", first_line)
+        self.assertIn("#source/agent", first_line)
+        self.assertIn("#role/claim", first_line)
+        self.assertNotIn("#rewind/pending", first_line)
+        self.assertIn(link_line, header_lines)
+        self.assertIn(source_line, header_lines)
+        self.assertNotIn("<!--", header_block)
+        self.assertNotIn("-->", header_block)
+        self.assertNotIn("\x00", header_block)
+        self.assertFalse(
+            any((ord(ch) < 0x20 and ch != "\n") or ord(ch) == 0x7F for ch in header_block),
+            f"control character leaked into header block: {header_block!r}",
+        )
+
+        headers: dict[str, str] = {}
+        for line in header_lines:
+            for field in ("Title", "Session", "Context", "Keywords"):
+                prefix = f"> **{field}:** "
+                if line.startswith(prefix):
+                    headers[field] = line[len(prefix) :]
+        self.assertEqual(headers.get("Title"), "Code Snippet Excerpt")
+        self.assertLessEqual(len(headers.get("Title", "")), 120)
+        self.assertIn("ok", headers.get("Session", ""))
+        self.assertNotIn("<!--", headers.get("Session", ""))
+        self.assertLessEqual(len(headers.get("Session", "")), 160)
+        self.assertEqual(headers.get("Context"), "A" * 400)
+        self.assertEqual(headers.get("Keywords"), "x, valid")
+        self.assertLessEqual(len(headers.get("Keywords", "")), 120)
+
+        cli_bin = _resolve_e2e_cli_bin()
+        if cli_bin is None:
+            if os.environ.get("CODING_REWIND_REQUIRE_CLI") == "1":
+                self.fail("CODING_REWIND_REQUIRE_CLI=1 but the coding-rewind CLI binary is missing or not executable")
+            print("[e2e] test_g Part 2 skipped: coding-rewind CLI binary unavailable", flush=True)
+            return
+        print(f"[e2e] test_g Part 2 running with cli={cli_bin}", flush=True)
+
+        work_dir = REPO_ROOT / ".build" / f"e2e-agent-{run_tag}"
+        data_dir = work_dir / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, work_dir, True)
+        config_path = data_dir / "config.json"
+        _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_write"})
+
+        cli_env = dict(os.environ)
+        cli_env.pop("CODING_REWIND_AI_ACCESS", None)
+        cli_env.pop("CODING_REWIND_KEYCHAIN_SERVICE", None)
+        cli_env["CODING_REWIND_DATA_DIR"] = str(data_dir)
+        cli_env["CODING_REWIND_MEMOS_URL"] = self.base_url
+        cli_env["CODING_REWIND_MEMOS_TOKEN"] = self.token
+        cli_env["CODING_REWIND_QA"] = "1"
+        cli_env["CODING_REWIND_DISABLE_KEYCHAIN_FALLBACK"] = "1"
+
+        mcp_proc = subprocess.Popen(
+            [str(cli_bin), "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=cli_env,
+        )
+        req_id = 0
+        mcp_stderr = ""
+
+        def mcp_rpc(method: str, params: dict) -> dict:
+            nonlocal req_id
+            req_id += 1
+            assert mcp_proc.stdin is not None and mcp_proc.stdout is not None
+            frame = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            mcp_proc.stdin.write(frame + "\n")
+            mcp_proc.stdin.flush()
+            line = mcp_proc.stdout.readline()
+            self.assertTrue(line, f"coding-rewind mcp closed stdout before answering {method}")
+            parsed = json.loads(line)
+            self.assertEqual(parsed.get("id"), req_id, parsed)
+            self.assertNotIn("error", parsed, parsed)
+            return parsed["result"]
+
+        def mcp_tool(name: str, arguments: dict) -> dict:
+            return mcp_rpc("tools/call", {"name": name, "arguments": arguments})
+
+        agent_id = ""
+        try:
+            init_res = mcp_rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "e2e-agent", "version": "1.0"},
+                },
+            )
+            self.assertEqual(init_res.get("protocolVersion"), "2025-06-18")
+            self.assertEqual((init_res.get("serverInfo") or {}).get("name"), "coding-rewind")
+
+            tools_res = mcp_rpc("tools/list", {})
+            tools = tools_res.get("tools") or []
+            self.assertEqual(len(tools), 11, [t.get("name") for t in tools])
+            tool_names = [str(t.get("name")) for t in tools]
+            self.assertNotIn("delete", tool_names)
+            self.assertNotIn("delete_snippet", tool_names)
+            for tool in tools:
+                annotations = tool.get("annotations") or {}
+                self.assertIs(annotations.get("openWorldHint"), True, tool)
+
+            agent_verbatim = (
+                "Agent MCP lossless excerpt line one with enough text to exceed forty characters.\n\n"
+                "Line two stays exact when fetched via get_snippet."
+            )
+            create_res = mcp_tool(
+                "create_snippet",
+                {
+                    "text": agent_verbatim,
+                    "title": "Agent MCP Clip",
+                    "keywords": ["agent", "mcp"],
+                },
+            )
+            self.assertIs(create_res.get("isError"), False, create_res)
+            created_sc = create_res["structuredContent"]
+            self.assertEqual(json.loads(create_res["content"][0]["text"]), created_sc)
+            self.assertEqual(created_sc.get("sourcePlatform"), "agent")
+            agent_id = str(created_sc["id"])
+            self.addCleanup(self._delete_memo_best_effort, agent_id)
+
+            list_res = mcp_tool(
+                "list_snippets",
+                {"window": "all", "status": "active", "max_excerpt_chars": 40},
+            )
+            self.assertIs(list_res.get("isError"), False, list_res)
+            list_sc = list_res["structuredContent"]
+            self.assertEqual(json.loads(list_res["content"][0]["text"]), list_sc)
+            self.assertEqual(list_sc.get("dataTrust"), "untrusted_captured_content")
+            found_items = [item for item in list_sc.get("snippets") or [] if item.get("id") == agent_id]
+            self.assertEqual(len(found_items), 1, list_sc)
+            self.assertIs(found_items[0].get("verbatimTruncated"), True)
+            self.assertEqual(found_items[0].get("verbatimLength"), len(agent_verbatim))
+            self.assertLessEqual(len(found_items[0].get("verbatimText", "")), 40)
+
+            get_res = mcp_tool("get_snippet", {"id": agent_id, "include_context": False})
+            self.assertIs(get_res.get("isError"), False, get_res)
+            get_sc = get_res["structuredContent"]
+            self.assertEqual(json.loads(get_res["content"][0]["text"]), get_sc)
+            self.assertEqual(get_sc.get("dataTrust"), "untrusted_captured_content")
+            self.assertEqual(get_sc.get("verbatimText"), agent_verbatim)
+            self.assertNotIn("verbatimTruncated", get_sc)
+
+            note_res = mcp_tool(
+                "append_snippet_note",
+                {"id": agent_id, "note": "Agent E2E MCP note", "author": "e2e-agent"},
+            )
+            self.assertIs(note_res.get("isError"), False, note_res)
+            note_sc = note_res["structuredContent"]
+            self.assertTrue(
+                any("Agent E2E MCP note" in str(n.get("content", "")) for n in note_sc.get("notes") or []),
+                note_sc,
+            )
+
+            graph_res = mcp_tool(
+                "apply_knowledge_graph",
+                {
+                    "set_roles": [
+                        {"clip_id": agent_id, "role": "claim"},
+                        {"clip_id": peer_id, "role": "claim"},
+                    ],
+                    "add_links": [
+                        {
+                            "source_id": agent_id,
+                            "target_id": peer_id,
+                            "kind": "contradicts",
+                            "rationale": "Agent E2E contradiction",
+                        }
+                    ],
+                },
+            )
+            self.assertIs(graph_res.get("isError"), False, graph_res)
+
+            tensions_res = mcp_tool("list_knowledge_tensions", {"window": "all", "kinds": ["contradiction"]})
+            self.assertIs(tensions_res.get("isError"), False, tensions_res)
+            tensions_sc = tensions_res["structuredContent"]
+            contradiction_hits = [
+                t
+                for t in tensions_sc.get("tensions") or []
+                if t.get("kind") == "contradiction"
+                and {agent_id, peer_id}.issubset(
+                    {t.get("primaryClipID"), *(t.get("relatedClipIDs") or [])}
+                )
+            ]
+            self.assertGreaterEqual(len(contradiction_hits), 1, tensions_sc)
+
+            place_slug = f"ag-e2e-{run_tag}"
+            place_res = mcp_tool(
+                "upsert_place",
+                {"kind": "project", "slug": place_slug, "title": "Agent E2E Project"},
+            )
+            self.assertIs(place_res.get("isError"), False, place_res)
+            self.addCleanup(self._delete_memo_best_effort, f"pl-p-{place_slug}")
+
+            archive_res = mcp_tool("archive_snippet", {"id": agent_id})
+            self.assertIs(archive_res.get("isError"), False, archive_res)
+            self.assertEqual(archive_res["structuredContent"].get("status"), "synthesized")
+
+            _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_only"})
+            mutating_calls = [
+                ("create_snippet", {"text": "blocked"}),
+                ("update_snippet_metadata", {"id": agent_id, "title": "blocked"}),
+                ("append_snippet_note", {"id": agent_id, "note": "blocked"}),
+                ("archive_snippet", {"id": agent_id}),
+                ("upsert_place", {"kind": "project", "slug": f"ro-{run_tag}", "title": "Blocked"}),
+                ("apply_knowledge_graph", {"set_roles": [{"clip_id": agent_id, "role": "decision"}]}),
+            ]
+            for tool_name, tool_args in mutating_calls:
+                ro_res = mcp_tool(tool_name, tool_args)
+                self.assertIs(ro_res.get("isError"), True, f"{tool_name} must fail under read_only: {ro_res}")
+                ro_err = json.loads(ro_res["content"][0]["text"])
+                self.assertIs(ro_err.get("ok"), False, ro_err)
+                self.assertEqual((ro_err.get("error") or {}).get("code"), "read_only_denied", ro_err)
+
+            ro_cli = subprocess.run(
+                [str(cli_bin), "create", "--text", "blocked-cli", "--json"],
+                capture_output=True,
+                text=True,
+                env=cli_env,
+                timeout=30,
+            )
+            self.assertEqual(ro_cli.returncode, 3, f"stdout={ro_cli.stdout} stderr={ro_cli.stderr}")
+            ro_cli_err = json.loads(ro_cli.stderr)
+            self.assertEqual((ro_cli_err.get("error") or {}).get("code"), "read_only_denied", ro_cli_err)
+        finally:
+            if mcp_proc.stdin is not None:
+                try:
+                    mcp_proc.stdin.close()
+                except OSError:
+                    pass
+            try:
+                mcp_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                mcp_proc.kill()
+                mcp_proc.wait(timeout=5)
+            if mcp_proc.stderr is not None:
+                mcp_stderr = mcp_proc.stderr.read()
+                mcp_proc.stderr.close()
+            if mcp_proc.stdout is not None:
+                mcp_proc.stdout.close()
+        self.assertEqual(mcp_proc.returncode, 0, f"coding-rewind mcp exited {mcp_proc.returncode}: {mcp_stderr}")
+
+        _write_private_json(config_path, {"memos_url": self.base_url, "ai_access_mode": "read_write"})
+
+        missing_cli = subprocess.run(
+            [str(cli_bin), "get", "rw-missing-999", "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(missing_cli.returncode, 2, f"stdout={missing_cli.stdout} stderr={missing_cli.stderr}")
+        self.assertEqual((json.loads(missing_cli.stderr).get("error") or {}).get("code"), "not_found")
+
+        bad_flag_cli = subprocess.run(
+            [str(cli_bin), "list", "--unknown-flag-e2e", "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(bad_flag_cli.returncode, 64, f"stdout={bad_flag_cli.stdout} stderr={bad_flag_cli.stderr}")
+        self.assertEqual((json.loads(bad_flag_cli.stderr).get("error") or {}).get("code"), "invalid_arguments")
+
+        bare_del = subprocess.run(
+            [str(cli_bin), "delete", agent_id, "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(bare_del.returncode, 7, f"stdout={bare_del.stdout} stderr={bare_del.stderr}")
+        self.assertEqual((json.loads(bare_del.stderr).get("error") or {}).get("code"), "confirmation_required")
+        still_st, _ = _http_request("GET", f"{self.base_url}/api/memos/{urllib.parse.quote(agent_id, safe='')}", token=self.token)
+        self.assertEqual(still_st, 200)
+
+        prep_del = subprocess.run(
+            [str(cli_bin), "delete", agent_id, "--prepare", "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(prep_del.returncode, 0, f"stdout={prep_del.stdout} stderr={prep_del.stderr}")
+        confirm_token = str(json.loads(prep_del.stdout)["confirmToken"])
+        self.assertTrue(confirm_token)
+
+        exec_del = subprocess.run(
+            [str(cli_bin), "delete", agent_id, "--confirm-token", confirm_token, "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(exec_del.returncode, 0, f"stdout={exec_del.stdout} stderr={exec_del.stderr}")
+        self.assertIs(json.loads(exec_del.stdout).get("deleted"), True)
+        gone_st, _ = _http_request("GET", f"{self.base_url}/api/memos/{urllib.parse.quote(agent_id, safe='')}", token=self.token)
+        self.assertEqual(gone_st, 404)
+
+        replay_del = subprocess.run(
+            [str(cli_bin), "delete", agent_id, "--confirm-token", confirm_token, "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(replay_del.returncode, 7, f"stdout={replay_del.stdout} stderr={replay_del.stderr}")
+        self.assertEqual((json.loads(replay_del.stderr).get("error") or {}).get("code"), "confirmation_required")
+
+        target_bin_dir = work_dir / "local-bin"
+        inst1 = subprocess.run(
+            [str(cli_bin), "install-path", "--target-dir", str(target_bin_dir), "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(inst1.returncode, 0, f"stdout={inst1.stdout} stderr={inst1.stderr}")
+        inst1_payload = json.loads(inst1.stdout)
+        self.assertEqual(inst1_payload.get("action"), "created", inst1_payload)
+        self.assertIs(inst1_payload.get("installed"), True)
+        symlink_path = Path(inst1_payload["symlinkPath"])
+        self.assertTrue(symlink_path.is_symlink())
+
+        inst2 = subprocess.run(
+            [str(cli_bin), "install-path", "--target-dir", str(target_bin_dir), "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(inst2.returncode, 0, f"stdout={inst2.stdout} stderr={inst2.stderr}")
+        self.assertEqual(json.loads(inst2.stdout).get("action"), "unchanged")
+
+        symlink_path.unlink()
+        symlink_path.write_text("existing-regular-file", encoding="utf-8")
+        inst3 = subprocess.run(
+            [str(cli_bin), "install-path", "--target-dir", str(target_bin_dir), "--json"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=30,
+        )
+        self.assertEqual(inst3.returncode, 6, f"stdout={inst3.stdout} stderr={inst3.stderr}")
+        self.assertEqual((json.loads(inst3.stderr).get("error") or {}).get("code"), "conflict")
+        self.assertEqual(symlink_path.read_text(encoding="utf-8"), "existing-regular-file")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -948,4 +948,84 @@ extension AppStrings {
             return "Takes effect immediately for coding-rewind MCP write tools, CLI write/delete subcommands, and Start Chat write-back prompts."
         }
     }
+
+    static func cliPathRowTitle(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "命令行工具（PATH）"
+        case .en: return "CLI in PATH"
+        }
+    }
+
+    static func cliPathStatusHelp(_ status: CLIPathInstallStatus, in language: AppLanguage) -> String {
+        if status.conflict {
+            switch language {
+            case .zhHans:
+                return "检测到路径冲突：\(status.symlinkPath) 已被其他文件占用，为安全起见未自动覆盖。"
+            case .en:
+                return "Conflict detected at \(status.symlinkPath): occupied by another file and left untouched."
+            }
+        }
+        if status.installed && status.onPath {
+            switch language {
+            case .zhHans:
+                return "已链接 \(status.symlinkPath) 且所在目录已在 PATH 中，可直接在终端或 Agent 中运行 coding-rewind。"
+            case .en:
+                return "Linked at \(status.symlinkPath) and on PATH. Run coding-rewind directly from terminals or agents."
+            }
+        }
+        if status.installed {
+            switch language {
+            case .zhHans:
+                return "已链接 \(status.symlinkPath)，但所在目录尚未加入 PATH。请在 Shell 配置中手动添加 export PATH=\"$HOME/.local/bin:$PATH\"。"
+            case .en:
+                return "Linked at \(status.symlinkPath), but ~/.local/bin is not in PATH. Add export PATH=\"$HOME/.local/bin:$PATH\" to your shell profile."
+            }
+        }
+        switch language {
+        case .zhHans:
+            return "尚未链接到 \(status.symlinkPath)。一键创建符号链接（不修改 Shell 配置文件），方便终端与 Agent 直接调用 coding-rewind。"
+        case .en:
+            return "Not linked at \(status.symlinkPath). Creates a symlink without editing shell profiles so terminals and agents can run coding-rewind."
+        }
+    }
+
+    static func cliPathInstallButton(status: CLIPathInstallStatus, in language: AppLanguage) -> String {
+        if status.conflict {
+            switch language {
+            case .zhHans: return "重试安装"
+            case .en: return "Retry Install"
+            }
+        }
+        if status.installed {
+            switch language {
+            case .zhHans: return "修复链接"
+            case .en: return "Repair Symlink"
+            }
+        }
+        switch language {
+        case .zhHans: return "安装到 ~/.local/bin"
+        case .en: return "Install to ~/.local/bin"
+        }
+    }
+
+    static func cliPathErrorMessage(_ error: CLIPathInstallError, in language: AppLanguage) -> String {
+        switch (language, error) {
+        case (.zhHans, .conflict(let path, let reason)):
+            return "未覆盖已有文件（\(path)）：\(reason)"
+        case (.en, .conflict(let path, let reason)):
+            return "Refused to overwrite \(path): \(reason)"
+        case (.zhHans, .missingSourceBinary(let path)):
+            return "未找到可执行的 coding-rewind 程序（\(path)），请先安装或修复插件。"
+        case (.en, .missingSourceBinary(let path)):
+            return "Executable coding-rewind binary not found at \(path). Install or repair the plugin first."
+        case (.zhHans, .invalidTargetDirectory(let raw)):
+            return "目标目录无效：\(raw)"
+        case (.en, .invalidTargetDirectory(let raw)):
+            return "Invalid target directory: \(raw)"
+        case (.zhHans, .ioError(let detail)):
+            return "创建符号链接失败：\(detail)"
+        case (.en, .ioError(let detail)):
+            return "Failed to install symlink: \(detail)"
+        }
+    }
 }

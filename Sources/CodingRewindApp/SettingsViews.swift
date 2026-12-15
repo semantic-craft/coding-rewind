@@ -767,6 +767,38 @@ public struct SettingsRootView: View {
                     )
                 )
             }
+            Divider()
+            SettingsRow(
+                AppStrings.cliPathRowTitle(in: lang),
+                help: AppStrings.cliPathStatusHelp(coordinator.cliPathStatus, in: lang)
+            ) {
+                HStack(spacing: 8) {
+                    Button(AppStrings.cliPathInstallButton(status: coordinator.cliPathStatus, in: lang)) {
+                        coordinator.installCLIOnPath()
+                    }
+                    .rewindButtonRole(.secondary)
+                    .accessibilityIdentifier(AXID.Settings.cliPathInstall)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(AXID.Settings.cliPathStatus)
+                .accessibilityValue(
+                    AXID.SemanticValue.settingsCLIPathStatus(
+                        installed: coordinator.cliPathStatus.installed,
+                        onPath: coordinator.cliPathStatus.onPath,
+                        conflict: coordinator.cliPathStatus.conflict
+                    )
+                )
+            }
+            if let failure = coordinator.cliPathInstallFailure {
+                Text(AppStrings.cliPathErrorMessage(failure, in: lang))
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier(AXID.Settings.cliPathError)
+            }
+        }
+        .onAppear {
+            coordinator.refreshCLIPathStatus()
         }
     }
 
