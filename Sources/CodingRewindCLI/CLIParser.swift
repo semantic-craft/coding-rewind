@@ -281,7 +281,7 @@ public enum CLICommand: Equatable, Sendable {
 }
 
 public enum CLIParser {
-    public static let versionString = "0.10.0"
+    public static let versionString = "0.11.0"
 
     public static let allSubcommands: [String] = [
         "list",

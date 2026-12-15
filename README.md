@@ -2,11 +2,11 @@
 
 本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [MIT License](LICENSE)。
 
-当前发布版本为 `v0.10.0`，在 macOS 三栏资料库中新增主动式阅读与轻量化知识连接工作台：支持互斥认识论角色 `#role/<question|claim|evidence|decision>` 与顶部引用块有向边 `> **Link:**`（100% 保留原文）、零 LLM 确定性「待消化张力」体检视图、右侧双向「知识脉络」与被取代提示条、`⌥3` 折叠串读与 `⌥D` 瞬态 2 至 4 卡并排对照台（含跨卡综合卡生成与关系微调），以及接聊草稿框「主动阅读梳理」模式；单二进制 CLI 扩展至 11 个子命令、MCP 服务扩展至 11 个工具（新增 `apply_knowledge_graph` 与 `list_knowledge_tensions`），云端 `rewind-enricher` 同步保留角色与有向边。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
+当前发布版本为 `v0.11.0`，围绕 Coding Agent 友好化与系统健壮性完成跨端升级：单二进制 `coding-rewind` 补齐确定性退出码与结构化 `--json` 错误信封、60 秒两步 `delete --prepare/--confirm-token` 防误删门禁、`install-path` 及设置页一键安装到 `~/.local/bin/coding-rewind`；嵌入式 11 工具 MCP 升级至 `2025-06-18` 直接 JSON 帧化（同时输出 `structuredContent`、`openWorldHint`、`dataTrust` 标注与 `max_excerpt_chars` / `1.5 MiB` 预算软上限），修复侧栏画布经 MCP 收藏丢失 Antigravity 会话上下文的问题，并加入非信任内容提示词围栏、`config.json.lock` 与 `HotCache` 三路并发合并；macOS 桌面端建立集中式强类型 `AXID` 注册表、跨语言语义 `accessibilityValue` 与静态防回归门禁，同时引入零依赖 SIMD16 文本预检、侧栏 ARIA 标签及云端 `rewind-enricher` 输出消毒与连接复用。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.10.0，build 13；Chrome 扩展显示版本为 0.10.0，内部版本为 0.10.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
+桌面应用版本为 0.11.0，build 14；Chrome 扩展显示版本为 0.11.0，内部版本为 0.11.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
 
 ## 这是什么
 
