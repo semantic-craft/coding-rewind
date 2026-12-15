@@ -484,4 +484,73 @@ struct CLIAntigravityContextTests {
         #expect(!firstLineTokens(qaEntry.memoContent).contains("#rewind/has-ctx"))
         #expect(qaEntry.commentContent == nil)
     }
+
+    @Test("MCP create_snippet resolves Antigravity transcript context and attaches #rewind/has-ctx")
+    func mcpCreateSnippetResolvesAntigravityTranscriptContext() async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fakeHome = dir.appendingPathComponent("home", isDirectory: true)
+        let dataDir = dir.appendingPathComponent("data-mcp", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+        let uuid = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        let verbatim = "Canvas bookmark stashed through persistent MCP bridge."
+        try writeTranscript(
+            fakeHome: fakeHome,
+            uuid: uuid,
+            lines: [
+                #"{"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":0,"content":"How does persistent MCP keep context?"}"#,
+                #"{"type":"PLANNER_RESPONSE","step_index":3,"content":"Canvas bookmark stashed through persistent MCP bridge."}"#
+            ]
+        )
+
+        let inputPipe = Pipe()
+        let outputPipe = Pipe()
+        let requestLine = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_snippet","arguments":{"text":"Canvas bookmark stashed through persistent MCP bridge.","source":"antigravity","source_title":"MCP Canvas Chat","source_url":"conversation://\#(uuid)","color":"amber","step_index":3,"role":"assistant"}}}"# + "\n"
+        try inputPipe.fileHandleForWriting.write(contentsOf: Data(requestLine.utf8))
+        try inputPipe.fileHandleForWriting.close()
+
+        let exitCode = await CLIRunner.run(
+            arguments: ["coding-rewind", "mcp", "--data-dir", dataDir.path],
+            environment: [
+                "HOME": fakeHome.path,
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            now: { SnippetCLIFixtures.fixedNow },
+            inputFD: inputPipe.fileHandleForReading.fileDescriptor,
+            mcpOutputFD: outputPipe.fileHandleForWriting.fileDescriptor
+        )
+        try outputPipe.fileHandleForWriting.close()
+        #expect(exitCode == 0)
+
+        let responseData = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        let envelope = try JSONValue.decode(from: responseData)
+        guard case .object(let root) = envelope,
+              case .object(let result) = root["result"],
+              case .bool(let isError) = result["isError"],
+              case .array(let content) = result["content"],
+              case .object(let first) = content.first,
+              case .string(let payloadText) = first["text"] else {
+            Issue.record("Unexpected MCP response: \(String(decoding: responseData, as: UTF8.self))")
+            return
+        }
+        #expect(!isError, "\(payloadText)")
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let record = try decoder.decode(SnippetRecord.self, from: Data(payloadText.utf8))
+        #expect(record.verbatimText == verbatim)
+        #expect(record.conversationContext?.sessionID == uuid)
+        #expect(record.messageAnchor == MessageAnchor(stepIndex: 3, turnIndex: 0, role: .assistant))
+
+        let entry = try #require(
+            OfflineOutbox(fileURL: try StoragePaths(dataDirectoryURL: dataDir).outboxFileURL).loadEntries().first
+        )
+        #expect(firstLineTokens(entry.memoContent).contains("#rewind/has-ctx"))
+        #expect(entry.commentContent?.contains("<!-- rewind-context-v1 -->") == true)
+        #expect(entry.commentContent?.contains("How does persistent MCP keep context?") == true)
+    }
 }

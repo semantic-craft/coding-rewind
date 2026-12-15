@@ -34,7 +34,7 @@ const CONV_A_OPENING = 'Explain the architecture tradeoff for alpha storage.';
 const CONV_A_PROMPT = 'How fast does canvas stashing appear in the auxiliary pane?';
 const SNIPPET_A_TEXT = 'Alpha architecture uses single-writer SQLite WAL with deterministic replay.';
 const SNIPPET_B_TEXT = 'Beta scroll target memo verifies cross-conversation navigation and anti-drift scroll lock.';
-const CANVAS_STASH_TEXT = 'Live SSE push delivers canvas stashes to the auxiliary pane without waiting for the 5-second poll.';
+const CANVAS_STASH_TEXT = 'Live SSE push delivers canvas stashes to the auxiliary pane without waiting for the 30-second poll.';
 const UPDATED_TITLE_A = 'Alpha Architecture Updated via UI';
 const APPENDED_NOTE_TEXT = 'Browser E2E note appended directly through Aux Pane UI.';
 const DESKTOP_QUOTE_TEXT = '> Desktop HUD zero-CDP quote bridge verification';
@@ -1584,7 +1584,14 @@ async function runSuite() {
       return performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/snippets')).length;
     })()`);
 
-    await sleep(5600);
+    await waitFor(
+      () =>
+        tab2B.client.evalValue(
+          `performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/snippets')).length > ${prePollResourceCount}`
+        ),
+      { timeoutMs: 35000, intervalMs: 250, label: '30s background poll' }
+    );
+    await sleep(100);
 
     const cardSelectAfterPoll = await tab2B.client.evalValue(`(() => {
       const postCount = performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/snippets')).length;
@@ -1594,9 +1601,9 @@ async function runSuite() {
         pollCountDelta: postCount - ${prePollResourceCount},
       };
     })()`);
-    assert(cardSelectAfterPoll.pollCountDelta >= 1, '5s background poll must have executed during wait');
-    assert(cardSelectAfterPoll.sameActiveElement === true, 'Focused card <select> lost activeElement after 5s poll');
-    assert(cardSelectAfterPoll.isConnected === true, 'Focused card <select> was detached from DOM after 5s poll');
+    assert(cardSelectAfterPoll.pollCountDelta >= 1, '30s background poll must have executed during wait');
+    assert(cardSelectAfterPoll.sameActiveElement === true, 'Focused card <select> lost activeElement after 30s poll');
+    assert(cardSelectAfterPoll.isConnected === true, 'Focused card <select> was detached from DOM after 30s poll');
 
     await tab2B.client.evalValue(`(() => {
       const pf = document.getElementById('placeFilter');
@@ -1611,8 +1618,30 @@ async function runSuite() {
       ['place', 'add', '--kind', 'topic', '--slug', 'focus-guard', '--title', 'Focus Guard', '--json'],
       cliEnv
     );
+    await waitFor(
+      async () => {
+        const res = await fetch(`http://127.0.0.1:${phaseBPort}/api/places`, {
+          headers: { 'X-Sidecar-Token': phaseBToken },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) return false;
+        const body = await res.json();
+        return Array.isArray(body?.places) && body.places.some((p) => p?.ref?.kind === 'topic' && p?.ref?.slug === 'focus-guard');
+      },
+      { timeoutMs: 8000, intervalMs: 250, label: 'MCP 5s snapshot cache to surface topic/focus-guard' }
+    );
+    const prePlaceRefreshCount = await tab2B.client.evalValue(
+      `performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/places')).length`
+    );
     await tab2B.client.evalValue(`document.getElementById('refreshBtn').click()`);
-    await sleep(600);
+    await waitFor(
+      () =>
+        tab2B.client.evalValue(
+          `performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/places')).length > ${prePlaceRefreshCount}`
+        ),
+      { timeoutMs: 5000, intervalMs: 80, label: 'refreshBtn /api/places request' }
+    );
+    await sleep(100);
 
     const placeFilterState = await tab2B.client.evalValue(`(() => {
       const pf = window.__focusedPlaceFilter;
