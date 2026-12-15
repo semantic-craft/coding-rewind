@@ -203,6 +203,7 @@ public final class AppCoordinator {
     public var environment: [String: String] {
         didSet {
             aiAccessMode = paths.resolveAIAccessMode(environment: environment)
+            refreshCLIPathStatus()
         }
     }
     public let memosClient: MemosClient
@@ -210,6 +211,13 @@ public final class AppCoordinator {
     public let hotCache: HotCache
     public private(set) var language: AppLanguage
     public private(set) var aiAccessMode: AIAccessMode
+    public private(set) var cliPathStatus: CLIPathInstallStatus
+    public private(set) var cliPathInstallFailure: CLIPathInstallError?
+    public var cliPathTargetDirectory: URL? {
+        didSet {
+            refreshCLIPathStatus()
+        }
+    }
     private var mcpBinaryStateRevision = 0
     private let hostChannels: [ConversationHost: ConversationHostChannel]
     public var conversationHost: ConversationHost = .antigravity {
@@ -377,6 +385,11 @@ public final class AppCoordinator {
         self.hotCache = HotCache(fileURL: paths.hotCacheFileURL)
         self.language = language
         self.aiAccessMode = paths.resolveAIAccessMode(environment: environment)
+        self.cliPathStatus = CLIPathInstaller.status(
+            targetDir: nil,
+            allowedDataDirURL: paths.dataDirectoryURL,
+            environment: environment
+        )
         let resolvedBinaryProvider: @Sendable () -> URL? = dshBinaryURLProvider ?? {
             DSHIntegration.resolveDSHBinaryURL(environment: environment)
         }
@@ -2522,8 +2535,76 @@ public final class AppCoordinator {
         }
     }
 
+    public func refreshCLIPathStatus() {
+        cliPathStatus = CLIPathInstaller.status(
+            targetDir: cliPathTargetDirectory,
+            allowedDataDirURL: paths.dataDirectoryURL,
+            environment: environment
+        )
+        if !cliPathStatus.conflict {
+            cliPathInstallFailure = nil
+        }
+    }
+
+    @discardableResult
+    public func installCLIOnPath(sourceBinary: URL? = nil) -> CLIPathInstallResult? {
+        defer { mcpBinaryStateRevision &+= 1 }
+        do {
+            let resolvedSource: URL?
+            if let sourceBinary {
+                resolvedSource = sourceBinary
+            } else {
+                let stableBin = AntigravityIntegration.stableCLIBinaryURL(in: paths.dataDirectoryURL)
+                if FileManager.default.isExecutableFile(atPath: stableBin.path) {
+                    resolvedSource = stableBin
+                } else {
+                    let bundleURL = Bundle.main.bundleURL
+                    let bundledCLI = bundleURL
+                        .appendingPathComponent("Contents/Helpers", isDirectory: true)
+                        .appendingPathComponent(CLIPathInstaller.commandName, isDirectory: false)
+                    if bundleURL.pathExtension.lowercased() == "app",
+                       FileManager.default.isExecutableFile(atPath: bundledCLI.path) {
+                        try AntigravityIntegration.stageCLIBinary(
+                            sourceCLIBinaryURL: bundledCLI,
+                            in: paths.dataDirectoryURL
+                        )
+                        resolvedSource = stableBin
+                    } else {
+                        resolvedSource = nil
+                    }
+                }
+            }
+            let result = try CLIPathInstaller.install(
+                targetDir: cliPathTargetDirectory,
+                sourceBinary: resolvedSource,
+                allowedDataDirURL: paths.dataDirectoryURL,
+                environment: environment
+            )
+            cliPathInstallFailure = nil
+            refreshCLIPathStatus()
+            return result
+        } catch let installError as CLIPathInstallError {
+            cliPathStatus = CLIPathInstaller.status(
+                targetDir: cliPathTargetDirectory,
+                allowedDataDirURL: paths.dataDirectoryURL,
+                environment: environment
+            )
+            cliPathInstallFailure = installError
+            return nil
+        } catch {
+            cliPathStatus = CLIPathInstaller.status(
+                targetDir: cliPathTargetDirectory,
+                allowedDataDirURL: paths.dataDirectoryURL,
+                environment: environment
+            )
+            cliPathInstallFailure = .ioError(error.localizedDescription)
+            return nil
+        }
+    }
+
     public func refreshAllSettingsState() {
         aiAccessMode = paths.resolveAIAccessMode(environment: environment)
+        refreshCLIPathStatus()
         refreshPluginStatus()
         refreshDSHPluginStatus()
         refreshAntigravityDiagnostics()
@@ -2606,6 +2687,7 @@ public final class AppCoordinator {
                 setBanner(.pluginNeedsRepair(reasons.first), isError: false)
             }
             refreshAntigravityDiagnostics()
+            refreshCLIPathStatus()
         } catch {
             let notice: BannerNotice
             if let rewindError = error as? RewindError {

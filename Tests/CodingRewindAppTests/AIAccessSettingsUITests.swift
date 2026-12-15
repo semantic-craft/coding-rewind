@@ -86,6 +86,44 @@ private func hasAIAXText(_ substring: String, in root: Any) -> Bool {
 }
 
 @MainActor
+private func aiAXValue(forIdentifier identifier: String, in root: Any) -> String? {
+    var visited: Set<ObjectIdentifier> = []
+    var found: String?
+    _ = walkAIAX(root, visited: &visited) { node in
+        guard aiAXIdentifier(node) == identifier else { return false }
+        if let ax = node as? any NSAccessibilityProtocol {
+            if let value = ax.accessibilityValue() as? String, !value.isEmpty {
+                found = value
+                return true
+            }
+            if let desc = ax.accessibilityValueDescription(), !desc.isEmpty {
+                found = desc
+                return true
+            }
+            found = ax.accessibilityValue() as? String
+            return true
+        }
+        let obj = node as AnyObject
+        let valueSel = NSSelectorFromString("accessibilityValue")
+        if obj.responds(to: valueSel),
+           let value = obj.perform(valueSel)?.takeUnretainedValue() as? String,
+           !value.isEmpty {
+            found = value
+            return true
+        }
+        let descSel = NSSelectorFromString("accessibilityValueDescription")
+        if obj.responds(to: descSel),
+           let desc = obj.perform(descSel)?.takeUnretainedValue() as? String,
+           !desc.isEmpty {
+            found = desc
+            return true
+        }
+        return true
+    }
+    return found
+}
+
+@MainActor
 private func pressAIAXButton(matching predicate: (Any) -> Bool, in root: Any) -> Bool {
     var visited: Set<ObjectIdentifier> = []
     return walkAIAX(root, visited: &visited) { node in
@@ -467,6 +505,141 @@ extension AppShortcutsTests {
                 AppStrings.antigravityCDPPortSummary(missingDiag, in: lang),
                 L10n.banner(.pluginUninstalled, in: lang)
             ] {
+                #expect(!text.isEmpty)
+                #expect(!text.contains("—"))
+            }
+        }
+    }
+
+    @Test("Settings AI Access exposes CLI PATH status, installs symlink without editing shell profiles, and surfaces conflicts")
+    func settingsCLIPathInstallControlAndStateTransitions() async throws {
+        let getEnhanced = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
+        let setEnhanced = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
+        let wasEnhanced = (NSApplication.shared.responds(to: getEnhanced)
+            ? (NSApplication.shared.perform(getEnhanced)?.takeUnretainedValue() as? NSNumber)?.boolValue
+            : nil) ?? false
+        if NSApplication.shared.responds(to: setEnhanced) {
+            _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: true))
+        }
+
+        let dir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".build/test-cli-path-ui-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let fakeHome = dir.appendingPathComponent("Home", isDirectory: true)
+        let localBin = fakeHome.appendingPathComponent(".local/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let env: [String: String] = [
+            "HOME": fakeHome.path,
+            "PATH": "/usr/bin:/bin",
+            StoragePaths.qaEnvironmentKey: "1",
+            KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+        ]
+        let coord = try AppCoordinator(paths: paths, environment: env, capturer: AIAccessUnusedCapturer(), language: .zhHans)
+        let appearance = AppAppearancePreferences(
+            defaults: Self.defaults,
+            applyPolicy: { _ in true },
+            preferredLanguagesProvider: { ["zh-Hans-CN"] }
+        )
+        appearance.setLanguagePreference(.zhHans)
+        let shortcuts = AppShortcuts(language: .zhHans) { _ in }
+        let nav = SettingsNavigationModel(selectedPage: .agents)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SettingsRootView(
+            coordinator: coord,
+            appearance: appearance,
+            shortcuts: shortcuts,
+            permissionState: AccessibilityPermissionState { true },
+            navigationModel: nav,
+            onCommand: { _ in },
+            onClose: { window.orderOut(nil) }
+        ))
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            shortcuts.stop()
+            if NSApplication.shared.responds(to: setEnhanced) {
+                _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: wasEnhanced))
+            }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        drainAIAccessRunLoop(0.06)
+
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=false;onPath=false;conflict=false")
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
+        drainAIAccessRunLoop(0.06)
+        #expect(coord.cliPathInstallFailure != nil)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathError, in: window) != nil)
+
+        let stableCLI = AntigravityIntegration.stableCLIBinaryURL(in: paths.dataDirectoryURL)
+        try AtomicFile.writeUTF8("#!/bin/sh\nexit 0\n", to: stableCLI, permissions: 0o755)
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
+        drainAIAccessRunLoop(0.06)
+
+        let symlinkURL = localBin.appendingPathComponent("coding-rewind", isDirectory: false)
+        let destination = try FileManager.default.destinationOfSymbolicLink(atPath: symlinkURL.path)
+        #expect(destination == stableCLI.standardizedFileURL.path)
+        #expect(coord.cliPathInstallFailure == nil)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=true;onPath=false;conflict=false")
+        for profile in [".zshrc", ".bashrc", ".bash_profile", ".profile"] {
+            #expect(!FileManager.default.fileExists(atPath: fakeHome.appendingPathComponent(profile).path))
+        }
+
+        coord.environment["PATH"] = "\(localBin.path):/usr/bin:/bin"
+        drainAIAccessRunLoop(0.06)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=true;onPath=true;conflict=false")
+
+        appearance.setLanguagePreference(.en)
+        coord.setLanguage(.en)
+        drainAIAccessRunLoop(0.06)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=true;onPath=true;conflict=false")
+
+        try FileManager.default.removeItem(at: symlinkURL)
+        try AtomicFile.writeUTF8("external-binary", to: symlinkURL, permissions: 0o755)
+        #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
+        drainAIAccessRunLoop(0.06)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=false;onPath=true;conflict=true")
+        #expect(coord.cliPathInstallFailure != nil)
+        #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathError, in: window) != nil)
+        #expect(try String(contentsOf: symlinkURL, encoding: .utf8) == "external-binary")
+
+        let sampleStatuses = [
+            CLIPathInstallStatus(installed: false, symlinkPath: symlinkURL.path, targetPath: nil, onPath: false, conflict: false, conflictReason: nil),
+            CLIPathInstallStatus(installed: true, symlinkPath: symlinkURL.path, targetPath: stableCLI.path, onPath: false, conflict: false, conflictReason: nil),
+            CLIPathInstallStatus(installed: true, symlinkPath: symlinkURL.path, targetPath: stableCLI.path, onPath: true, conflict: false, conflictReason: nil),
+            CLIPathInstallStatus(installed: false, symlinkPath: symlinkURL.path, targetPath: nil, onPath: true, conflict: true, conflictReason: "occupied")
+        ]
+        let sampleErrors: [CLIPathInstallError] = [
+            .conflict(path: symlinkURL.path, reason: "occupied"),
+            .missingSourceBinary(path: stableCLI.path),
+            .invalidTargetDirectory("bad"),
+            .ioError("EIO")
+        ]
+        for lang in AppLanguage.allCases {
+            #expect(!AppStrings.cliPathRowTitle(in: lang).isEmpty)
+            #expect(!AppStrings.cliPathRowTitle(in: lang).contains("—"))
+            for status in sampleStatuses {
+                for text in [
+                    AppStrings.cliPathStatusHelp(status, in: lang),
+                    AppStrings.cliPathInstallButton(status: status, in: lang)
+                ] {
+                    #expect(!text.isEmpty)
+                    #expect(!text.contains("—"))
+                }
+            }
+            for err in sampleErrors {
+                let text = AppStrings.cliPathErrorMessage(err, in: lang)
                 #expect(!text.isEmpty)
                 #expect(!text.contains("—"))
             }

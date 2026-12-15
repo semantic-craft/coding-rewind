@@ -468,6 +468,9 @@ package enum AXID {
         package static let copyMCPConfig = "settings.copyMCPConfig"
         package static let aiAccessMode = "settings.aiAccessMode"
         package static let aiAccessStatus = "settings.aiAccessStatus"
+        package static let cliPathStatus = "settings.cliPathStatus"
+        package static let cliPathInstall = "settings.cliPathInstall"
+        package static let cliPathError = "settings.cliPathError"
         package static let aboutVersion = "settings.about.version"
         package static let aboutGitHub = "settings.about.github"
         package static let aboutReleases = "settings.about.releases"
@@ -582,6 +585,13 @@ package enum AXID {
             "selected=\(selectedCount);compareEnabled=\(compareEnabled)"
         }
 
+        package static func libraryCompareBench(
+            itemCount: Int,
+            tab: String
+        ) -> String {
+            "items=\(itemCount);tab=\(tab)"
+        }
+
         package static func statusBar(pendingCount: Int, online: Bool) -> String {
             "pending=\(pendingCount);online=\(online)"
         }
@@ -592,6 +602,14 @@ package enum AXID {
 
         package static func settingsAIAccessMode(mode: AIAccessMode, envManaged: Bool) -> String {
             "mode=\(mode.rawValue);envManaged=\(envManaged)"
+        }
+
+        package static func settingsCLIPathStatus(
+            installed: Bool,
+            onPath: Bool,
+            conflict: Bool
+        ) -> String {
+            "installed=\(installed);onPath=\(onPath);conflict=\(conflict)"
         }
 
         package static func quickCapturePanel(hasOriginal: Bool, aiEnabled: Bool) -> String {
@@ -750,6 +768,9 @@ package enum AXID {
         Settings.copyMCPConfig,
         Settings.aiAccessMode,
         Settings.aiAccessStatus,
+        Settings.cliPathStatus,
+        Settings.cliPathInstall,
+        Settings.cliPathError,
         Settings.aboutVersion,
         Settings.aboutGitHub,
         Settings.aboutReleases,

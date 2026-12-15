@@ -88,6 +88,12 @@ struct LibraryCompareBenchView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AXID.Library.CompareBench.container)
+        .accessibilityValue(
+            AXID.SemanticValue.libraryCompareBench(
+                itemCount: bench.items.count,
+                tab: activeTab.rawValue
+            )
+        )
     }
 
     private var headerBar: some View {
