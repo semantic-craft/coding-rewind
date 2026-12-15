@@ -34,6 +34,21 @@
   var executePaneAction = H.executePaneAction;
   var createHandoffReceiptPoller = H.createHandoffReceiptPoller;
 
+  var STRINGS = {
+    'zh-CN': {
+      ariaSearchInput: '搜索片段',
+      ariaPlaceFilter: '按位置筛选',
+      ariaSourceFilter: '按来源筛选',
+      ariaStatusFilter: '按状态筛选'
+    },
+    en: {
+      ariaSearchInput: 'Search snippets',
+      ariaPlaceFilter: 'Filter by place',
+      ariaSourceFilter: 'Filter by source',
+      ariaStatusFilter: 'Filter by status'
+    }
+  };
+
   var initialLang = loadSavedLang(document.documentElement.lang === 'en' ? 'en' : 'zh-CN');
   document.documentElement.lang = initialLang;
 
@@ -520,7 +535,12 @@
     elTabCurrent.textContent = d.tabCurrent + ' (' + currentCount + ')';
     elTabAll.textContent = d.tabAll + ' (' + allCount + ')';
     elWindowBtn.textContent = state.windowMode === 'all' ? d.winAll : d.win72h;
+    var aria = STRINGS[state.lang] || STRINGS['zh-CN'];
     elSearchInput.placeholder = d.searchPlaceholder;
+    elSearchInput.setAttribute('aria-label', aria.ariaSearchInput);
+    if (elPlaceFilter) elPlaceFilter.setAttribute('aria-label', aria.ariaPlaceFilter);
+    if (elSourceFilter) elSourceFilter.setAttribute('aria-label', aria.ariaSourceFilter);
+    if (elStatusFilter) elStatusFilter.setAttribute('aria-label', aria.ariaStatusFilter);
     elRefreshBtn.textContent = d.refresh;
     elTabCurrent.classList.toggle('active', state.scope === 'current');
     elTabAll.classList.toggle('active', state.scope === 'all');
@@ -1090,6 +1110,7 @@
           if (!isTextarea) inp.type = 'text';
           inp.className = isTextarea ? 'field-textarea' : 'field-input';
           inp.setAttribute('data-edit-field', fieldKey);
+          inp.setAttribute('aria-label', labelText);
           inp.value = draft[fieldKey] || '';
           inp.addEventListener('input', function () {
             draft[fieldKey] = inp.value;

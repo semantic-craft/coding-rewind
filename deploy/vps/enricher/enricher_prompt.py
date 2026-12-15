@@ -106,14 +106,35 @@ def _build_chat_completion_payload(
     return payload
 
 
-def _line(val: object, fallback: str) -> str:
-    return " ".join(str(val or "").splitlines()).strip() or fallback
+MAX_TITLE_LENGTH = 120
+MAX_SESSION_TOPIC_LENGTH = 160
+MAX_CONTEXT_SUMMARY_LENGTH = 400
+MAX_KEYWORDS_LENGTH = 120
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _line(val: object, fallback: str, max_len: int | None = None) -> str:
+    if not isinstance(val, str):
+        return fallback
+    cleaned = _CONTROL_CHARS_RE.sub("", " ".join(val.splitlines()))
+    while "<!--" in cleaned or "-->" in cleaned:
+        cleaned = cleaned.replace("<!--", "").replace("-->", "")
+    cleaned = cleaned.strip()
+    if max_len is not None and len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].strip()
+    return cleaned or fallback
 
 
 def build_enriched_content(parsed: dict, ai_meta: dict, language: str = "zh-Hans") -> str:
     raw_kw = ai_meta.get("keywords")
-    kw_items = raw_kw if isinstance(raw_kw, list) else str(raw_kw or "").split(",")
-    keywords = ", ".join(_line(k, "") for k in kw_items if _line(k, ""))[:120] or "rewind"
+    if isinstance(raw_kw, list):
+        kw_items: list[object] = raw_kw
+    elif isinstance(raw_kw, str):
+        kw_items = raw_kw.split(",")
+    else:
+        kw_items = []
+    cleaned_kw = [item for k in kw_items if (item := _line(k, ""))]
+    keywords = ", ".join(cleaned_kw)[:MAX_KEYWORDS_LENGTH].strip(", ") or "rewind"
     if language == "en":
         title_fallback = "Code Snippet Excerpt"
         session_fallback = "Direct Capture Session"
@@ -124,9 +145,9 @@ def build_enriched_content(parsed: dict, ai_meta: dict, language: str = "zh-Hans
         context_fallback = "已保留原始片段供后续串联分析。"
     lines = (
         [
-            f"> **Title:** {_line(ai_meta.get('title'), title_fallback)}",
-            f"> **Session:** {_line(ai_meta.get('session_topic'), session_fallback)}",
-            f"> **Context:** {_line(ai_meta.get('context_summary'), context_fallback)}",
+            f"> **Title:** {_line(ai_meta.get('title'), title_fallback, MAX_TITLE_LENGTH)}",
+            f"> **Session:** {_line(ai_meta.get('session_topic'), session_fallback, MAX_SESSION_TOPIC_LENGTH)}",
+            f"> **Context:** {_line(ai_meta.get('context_summary'), context_fallback, MAX_CONTEXT_SUMMARY_LENGTH)}",
             f"> **Keywords:** {keywords}",
         ]
         + list(parsed.get("link_lines") or [])

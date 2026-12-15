@@ -1,6 +1,6 @@
 # Clip CLI CRUD and MCP
 
-Clip CLI CRUD and MCP lets a user or AI coding agent create a snippet with optional 5-color visual tags and invisible message anchors, filter and list it back by color, update or clear its color without altering verbatim text or anchors, append an isolated follow-up note, archive it to `#rewind/synthesized`, and inspect available MCP tools over stdio JSON-RPC backed by a real Memos server.
+Clip CLI CRUD and MCP lets a user or AI coding agent drive all 11 `coding-rewind` CLI subcommands (`list`, `search`, `get`, `create`, `update`, `note`, `archive`, `delete`, `place`, `link`, `tensions`) with optional 5-color visual tags and invisible message anchors, and inspect or invoke the 11 registered `coding-rewind mcp` tools (5 read-only, 6 mutating blocked under `read_only`, zero physical delete) over stdio JSON-RPC backed by a real Memos server.
 
 ## Sub-features
 
@@ -9,11 +9,12 @@ Clip CLI CRUD and MCP lets a user or AI coding agent create a snippet with optio
 - `cli-update-color` replaces the mutually exclusive `#color/*` tag via `update --color <color>` and clears all color tags via `update --clear-color` while preserving verbatim text and `<!-- rewind-anchor:... -->`.
 - `cli-note` appends a `<!-- rewind-note-v1 -->` comment to a snippet without altering its verbatim text.
 - `cli-archive` transitions the snippet to `synthesized` (`#rewind/synthesized`) and removes it from default active lists.
-- `mcp-tools-list` starts `coding-rewind mcp`, completes JSON-RPC `initialize`, and advertises all registered read and write tools via `tools/list`.
+- `cli-places-and-graph` manages `#rewind/place` records (`place list`, `place add`), directed knowledge links (`link add`, `link remove`), and tension detection (`tensions`).
+- `mcp-tools-list` starts `coding-rewind mcp`, completes JSON-RPC `initialize`, advertises all 11 registered tools via `tools/list` without exposing physical `delete`, and blocks all 6 mutating tools when `CODING_REWIND_AI_ACCESS=read_only`.
 
 ## How to get to it (user POV)
 
-- Run `coding-rewind create`, `coding-rewind list`, `coding-rewind get`, `coding-rewind update`, `coding-rewind note`, and `coding-rewind archive` in a terminal.
+- Run any of the 11 CLI subcommands in a terminal: `coding-rewind list`, `search`, `get`, `create`, `update`, `note`, `archive`, `delete`, `place` (`list`/`add`), `link` (`add`/`remove`), and `tensions`.
 - Connect an MCP client (such as Antigravity or DSH) to `coding-rewind mcp` over stdin/stdout JSON-RPC 2.0.
 
 ## Driving it with coding-rewind CLI and sqlite_memos_server.py
@@ -35,12 +36,13 @@ Preconditions:
 - **Verify archived state in second view.** Run `"${CODING_REWIND_BIN}" list --window all --status active --json` and `GET ${CODING_REWIND_MEMOS_URL}/api/memos/${SNIPPET_ID}`. Active list omits `SNIPPET_ID`, and the raw memo first line contains `#rewind/synthesized` while preserving `"let answer = 42"` and `<!-- rewind-anchor:step=12;turn=3;role=assistant -->`.
 - **Drive MCP stdio server.** Pipe `initialize` and `tools/list` JSON-RPC 2.0 lines into `"${CODING_REWIND_BIN}" mcp`:
   `printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1.0"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | "${CODING_REWIND_BIN}" mcp`.
-  Exit code is `0`, line 1 returns `serverInfo.name == "coding-rewind"`, and line 2 returns `.result.tools` including `list_snippets`, `search_snippets`, `get_snippet`, `create_snippet`, `update_snippet_metadata`, `append_snippet_note`, and `archive_snippet`.
+  Exit code is `0`, line 1 returns `serverInfo.name == "coding-rewind"`, and line 2 returns all 11 tools in `.result.tools`: `list_snippets`, `search_snippets`, `get_snippet`, `archive_snippet`, `create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `list_places`, `upsert_place`, `apply_knowledge_graph`, and `list_knowledge_tensions` (never exposing a physical delete tool).
+- **Verify `read_only` blocks mutating MCP tools.** With `CODING_REWIND_AI_ACCESS=read_only`, calling any of the 6 mutating tools (`create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `archive_snippet`, `upsert_place`, `apply_knowledge_graph`) returns an error while the 5 read tools (`list_snippets`, `search_snippets`, `get_snippet`, `list_places`, `list_knowledge_tensions`) remain available.
 - **Proof.** Write the Doctor summary, CLI outputs, HTTP read-back, and MCP JSON-RPC responses to the proof JSON path outside `VERIFY_ROOT`, run `Cleanup`, and verify the proof JSON still exists afterward.
 
 ## Gotchas
 
-- Mutating CLI commands (`create`, `note`, `archive`, `update`, `delete`, `place add`) fail with `aiWriteDisabled` unless `CODING_REWIND_AI_ACCESS=read_write` (or `config.json` allows writes).
+- Mutating CLI commands (`create`, `update`, `note`, `archive`, `delete`, `place add`, `link add`, `link remove`) and the 6 mutating MCP tools (`create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `archive_snippet`, `upsert_place`, `apply_knowledge_graph`) fail with `aiWriteDisabled` unless `CODING_REWIND_AI_ACCESS=read_write` (or `config.json` allows writes).
 - `coding-rewind list` defaults to `--window 72h` and `--status active`; pass `--status synthesized` or `--status all` to inspect archived snippets after `archive`.
 - Passing both `--color` and `--clear-color` to `coding-rewind update` fails validation (exit code `64`); `--color` accepts only `amber`, `blue`, `green`, `purple`, or `rose`, `--step-index` and `--turn-index` require non-negative integers, and `--role` accepts only `user` or `assistant`.
 - Do not write proof files inside `VERIFY_ROOT`; Cleanup deletes `VERIFY_ROOT`.
