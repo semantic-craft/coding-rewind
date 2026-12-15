@@ -3,8 +3,8 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-15T01:43:35.568173Z</p>
-<p>Main: <code>main: 590b15cb5fbbe00e165c04e6047f3a3e418f7968</code></p>
+<p>Observed: 2026-12-15T07:50:54.965741Z</p>
+<p>Main: <code>main: e2bed6747e91700c9fd5b5ce639a7aa1b1f7584b</code></p>
 <section id="agent-friendly-upgrade"><h2>全面 Agent 友好化改造与 4/4 实机验收（PR #80 至 #85）</h2>
 <article id="agent-friendly-wave1-cli-mcp-ax-enricher"><h3>CI 止血、CLI/MCP 契约、集中式 AXID 与增强器消毒（PR #80 至 #83）</h3><span class="badge">done</span><p>合入波次一 4 条 PR（#81、#83、#80、#82），完成 macOS CI 止血、CLI/MCP 确定性契约与 Token 预算控制、集中式 macOS AXID 注册表与静态防回归门禁，以及 VPS 增强器输入消毒与侧栏无障碍标签。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/81">pull 81: 修复 main 既有 macos-26 run_live_e2e.py _terminate_process_group killpg PermissionError，Linux 与 macOS CI 双绿（合并提交 7a12c9a）</a></li>
@@ -17,11 +17,11 @@
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/85">pull 85: 补齐 MCP create_snippet 的 Antigravity 上下文自动解析（修复 PR #75 回归）、对齐侧栏浏览器 E2E 30 秒真实轮询并移除过期 formal-verify-coding-rewind 技能（合并提交 590b15c）</a></li>
 <li>note 2026-12-15 隔离 QA 全量 4/4 实机 E2E 与跨模型审查: 6 条 PR 均通过独立跨模型 Pro + Flash 审查与 Linux/macOS GitHub Actions CI；PR #85 本地 ./scripts/check 7/7 通过（379 Swift 单测、82 侧栏单测、12 静态门禁单测，~/Library/Preferences 零 dev.codingrewind.qa.*.plist 残留）；隔离 QA 应用包跑通全量 4/4 run_live_e2e.py（总耗时 81.38s：chrome-extension 9/9、antigravity-pane 10/10、macos-gui 8/8、dsh-bridge 5/5）。</li>
 </ul><p>Next: 无</p></article>
-<article id="agent-friendly-release-and-daily-install"><h3>日常应用升级、公证发版与 VPS 增强器同步</h3><span class="badge">planned</span><p>PR #80 至 #85 已全部合入 main 并在隔离 QA 环境完成 4/4 实机 E2E；日常 /Applications/CodingRewind.app 升级、公证发版与 aliyun-research VPS 增强器同步保持独立待执行状态。</p><ul>
-<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.10.0">release v0.10.0: 当前本机 /Applications/CodingRewind.app 仍保留 v0.10.0 公证安装版</a></li>
-<li><a href="https://github.com/semantic-craft/coding-rewind/pull/80">pull 80: 含 deploy/vps/enricher/enricher_prompt.py 消毒加固，尚未同步至 aliyun-research 生产容器</a></li>
-<li><a href="https://github.com/semantic-craft/coding-rewind/commit/590b15c">commit 590b15c: main 已包含 PR #80 至 #85 全部代码改动</a></li>
-</ul><p>Next: 按需择机同步 enricher_prompt.py 至 aliyun-research，并打包公证下一版本替换 /Applications/CodingRewind.app。</p></article>
+<article id="agent-friendly-release-and-daily-install"><h3>v0.11.0 公证发版、本机安装与 VPS 增强器同步</h3><span class="badge">done</span><p>合入 PR #86（e2bed67），完成 v0.11.0（build 14）Developer ID 签名、Apple 公证、GitHub Release 发布、本机 /Applications/CodingRewind.app 替换验收，以及 aliyun-research 线上 rewind-enricher 无感同步与全部开发残留清理。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/86">pull 86: 版本号与 22 处跨端常量升级至 v0.11.0（build 14 / 扩展 0.11.0.0），本地 7/7 门禁与 Linux 32s / macOS 13m33s 双端 CI 通过（合并提交 e2bed67）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.0">release v0.11.0: Apple 公证通过（submission_id 7cd39edc-07af-4fc6-9ef3-8aeba54e6438，Notarized Developer ID），上传 macOS arm64、Chrome 扩展与 SHA256SUMS.txt 三件资产（CodingRewind-v0.11.0-macos-arm64.zip SHA-256 56df7e78...77c6e7，CodingRewind-WebClipper-v0.11.0.zip 7c81966d...dc9e02）；已从公证包解压替换 /Applications/CodingRewind.app 并核验 spctl accepted、build 14、coding-rewind 0.11.0、plugin.json 0.11.0 及实时 MCP 2025-06-18（11 工具、无 delete）。</a></li>
+<li>note 2026-12-15 VPS rewind-enricher 线上同步: 同步 PR #80 的 enricher_prompt.py（SHA-256 281325cd...2dfa24cd0）与 test_enricher.py 至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher_prompt.py.prev）；目标机 36/36 单测通过（3.730s）；docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 4 days healthy），新容器 healthy 且 /app/enricher_prompt.py 哈希一致、/healthz 返回 HTTP 200。</li>
+</ul><p>Next: 无</p></article>
 </section>
 <section id="active-reading-workbench"><h2>主动式阅读与轻量化知识连接（PR #78）</h2>
 <article id="v0-10-0-notarized-release"><h3>v0.10.0 公证打包、GitHub Release 与本机安装</h3><span class="badge">done</span><p>合入 PR #79（54b8d9a），完成 v0.10.0（build 13）Developer ID 签名、Apple 公证、staple 与 Gatekeeper 校验，发布 GitHub Release v0.10.0 并已安装至本机 /Applications/CodingRewind.app。</p><ul>
@@ -788,6 +788,7 @@
 </section>
 <section><h2>Open pull requests</h2><ul>
 </ul><h2>Recent releases</h2><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.0">v0.11.0</a> 2026-12-15T07:47:57Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.10.0">v0.10.0</a> 2026-12-10T03:59:56Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.9.0">v0.9.0</a> 2026-12-06T16:47:58Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.8.0">v0.8.0</a> 2026-11-23T04:43:39Z (draft: False, prerelease: False)</li>

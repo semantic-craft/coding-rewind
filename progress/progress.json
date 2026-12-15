@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "590b15cb5fbbe00e165c04e6047f3a3e418f7968",
+    "main": "e2bed6747e91700c9fd5b5ce639a7aa1b1f7584b",
     "open_pulls": [],
     "pulls": [
       {
@@ -675,9 +675,24 @@
         "merged": true,
         "number": 85,
         "state": "closed"
+      },
+      {
+        "base": "12705599b647b8e218c2a3445bafaecfa6d127ed",
+        "head": "25e541b62cc5ec61aade5dabe916b43c2b0f9f0f",
+        "merge_commit": "e2bed6747e91700c9fd5b5ce639a7aa1b1f7584b",
+        "merged": true,
+        "number": 86,
+        "state": "closed"
       }
     ],
     "releases": [
+      {
+        "draft": false,
+        "id": 482845205,
+        "prerelease": false,
+        "published_at": "2026-12-15T07:47:57Z",
+        "tag": "v0.11.0"
+      },
       {
         "draft": false,
         "id": 476152549,
@@ -768,7 +783,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-15T01:43:35.568173Z",
+  "observed_at": "2026-12-15T07:50:54.965741Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -845,26 +860,26 @@
         {
           "evidence": [
             {
-              "kind": "release",
-              "note": "当前本机 /Applications/CodingRewind.app 仍保留 v0.10.0 公证安装版",
-              "ref": "v0.10.0"
-            },
-            {
               "kind": "pull",
-              "note": "含 deploy/vps/enricher/enricher_prompt.py 消毒加固，尚未同步至 aliyun-research 生产容器",
-              "ref": 80
+              "note": "版本号与 22 处跨端常量升级至 v0.11.0（build 14 / 扩展 0.11.0.0），本地 7/7 门禁与 Linux 32s / macOS 13m33s 双端 CI 通过（合并提交 e2bed67）",
+              "ref": 86
             },
             {
-              "kind": "commit",
-              "note": "main 已包含 PR #80 至 #85 全部代码改动",
-              "ref": "590b15c"
+              "kind": "release",
+              "note": "Apple 公证通过（submission_id 7cd39edc-07af-4fc6-9ef3-8aeba54e6438，Notarized Developer ID），上传 macOS arm64、Chrome 扩展与 SHA256SUMS.txt 三件资产（CodingRewind-v0.11.0-macos-arm64.zip SHA-256 56df7e78...77c6e7，CodingRewind-WebClipper-v0.11.0.zip 7c81966d...dc9e02）；已从公证包解压替换 /Applications/CodingRewind.app 并核验 spctl accepted、build 14、coding-rewind 0.11.0、plugin.json 0.11.0 及实时 MCP 2025-06-18（11 工具、无 delete）。",
+              "ref": "v0.11.0"
+            },
+            {
+              "kind": "note",
+              "note": "同步 PR #80 的 enricher_prompt.py（SHA-256 281325cd...2dfa24cd0）与 test_enricher.py 至 aliyun-research:/srv/data/apps/coding-rewind/enricher/（root:root 0644，旧版备份至 ~/enricher_prompt.py.prev）；目标机 36/36 单测通过（3.730s）；docker compose up -d --build --no-deps rewind-enricher 原位重建，coding-rewind-memos-1 零重启（Up 4 days healthy），新容器 healthy 且 /app/enricher_prompt.py 哈希一致、/healthz 返回 HTTP 200。",
+              "ref": "2026-12-15 VPS rewind-enricher 线上同步"
             }
           ],
           "id": "agent-friendly-release-and-daily-install",
-          "next": "按需择机同步 enricher_prompt.py 至 aliyun-research，并打包公证下一版本替换 /Applications/CodingRewind.app。",
-          "status": "planned",
-          "summary": "PR #80 至 #85 已全部合入 main 并在隔离 QA 环境完成 4/4 实机 E2E；日常 /Applications/CodingRewind.app 升级、公证发版与 aliyun-research VPS 增强器同步保持独立待执行状态。",
-          "title": "日常应用升级、公证发版与 VPS 增强器同步"
+          "next": "无",
+          "status": "done",
+          "summary": "合入 PR #86（e2bed67），完成 v0.11.0（build 14）Developer ID 签名、Apple 公证、GitHub Release 发布、本机 /Applications/CodingRewind.app 替换验收，以及 aliyun-research 线上 rewind-enricher 无感同步与全部开发残留清理。",
+          "title": "v0.11.0 公证发版、本机安装与 VPS 增强器同步"
         }
       ],
       "title": "全面 Agent 友好化改造与 4/4 实机验收（PR #80 至 #85）"
@@ -4436,7 +4451,8 @@
       82,
       83,
       84,
-      85
+      85,
+      86
     ]
   }
 }
