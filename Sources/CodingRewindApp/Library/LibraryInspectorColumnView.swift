@@ -4,6 +4,14 @@ import CodingRewindCore
 import SwiftUI
 
 @MainActor
+struct LibraryInspectorActions {
+    let host: ClipHostActions
+    let copyExcerpt: @MainActor (String) -> Void
+    let retryDetail: @MainActor (String) -> Void
+    let dispatchIntent: @MainActor (LibraryUserIntent) -> Void
+}
+
+@MainActor
 struct LibraryInspectorColumnView: View {
     let item: LibraryClipItem?
     let detailState: CardDetailLoadState
@@ -12,26 +20,14 @@ struct LibraryInspectorColumnView: View {
     let isLocked: Bool
     let placeTitle: (PlaceRef) -> String
     let language: AppLanguage
-    let onCopyExcerpt: @MainActor (String) -> Void
-    let onCopySessionID: @MainActor (String) -> Void
-    let onWakeAntigravity: @MainActor () -> Void
-    let onWakeDSH: @MainActor () -> Void
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
+    let actions: LibraryInspectorActions
 
     @State private var draftNoteText = ""
     @State private var isTurnsExpanded = true
     @State private var isEditingMetadata = false
 
-    private var resolvedDetail: CardDetail? {
-        switch detailState {
-        case .idle: return nil
-        case .loading(let partial): return partial
-        case .loaded(let detail): return detail
-        case .failed(let partial, _): return partial
-        }
-    }
-
     var body: some View {
+        let resolvedDetail = detailState.resolvedDetail
         Group {
             if let item {
                 ScrollView {
@@ -42,10 +38,7 @@ struct LibraryInspectorColumnView: View {
                             isEditingMetadata: $isEditingMetadata,
                             placeTitle: placeTitle,
                             language: language,
-                            onCopySessionID: onCopySessionID,
-                            onWakeAntigravity: onWakeAntigravity,
-                            onWakeDSH: onWakeDSH,
-                            onIntent: onIntent
+                            actions: actions
                         )
                         if let supersededBy = item.supersededBy, let peerTitle = supersededBy.peerTitle {
                             LibraryInspectorSupersededBanner(
@@ -56,7 +49,7 @@ struct LibraryInspectorColumnView: View {
                                 isArchived: item.status == .synthesized,
                                 isLocked: isLocked,
                                 language: language,
-                                onIntent: onIntent
+                                onIntent: actions.dispatchIntent
                             )
                         }
                         Divider()
@@ -64,7 +57,7 @@ struct LibraryInspectorColumnView: View {
                             HStack {
                                 Text(AppStrings.libraryVerbatimExcerptLabel(in: language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                                 Spacer()
-                                Button(AppStrings.libraryCopyExcerptButton(in: language)) { onCopyExcerpt(item.verbatimMarkdown) }
+                                Button(AppStrings.libraryCopyExcerptButton(in: language)) { actions.copyExcerpt(item.verbatimMarkdown) }
                                     .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11))
                                     .accessibilityIdentifier(AXID.Library.Inspector.copyExcerpt)
                             }
@@ -72,29 +65,40 @@ struct LibraryInspectorColumnView: View {
                                 .font(item.isCodeDominant ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
                                 .lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10).librarySurface(borderOpacity: 0.08)
                         }
-                        LibraryInspectorProvenanceSection(item: item, detailState: detailState, detail: resolvedDetail, isTurnsExpanded: $isTurnsExpanded, language: language, onCopySessionID: onCopySessionID)
-                        LibraryInspectorNotesSection(itemID: item.id, notes: resolvedDetail?.notes ?? [], isLocked: isLocked, draftNoteText: $draftNoteText, language: language, onIntent: onIntent)
+                        ClipProvenanceSectionView(
+                            detailState: detailState,
+                            sessionID: item.sourceLocator?.sessionID ?? resolvedDetail?.context?.sessionID,
+                            fallbackPrompt: item.precedingPromptEyebrow,
+                            fullExcerptText: nil,
+                            isTurnsExpanded: $isTurnsExpanded,
+                            language: language,
+                            namespace: .libraryInspector,
+                            style: .libraryBoxed,
+                            onCopySessionID: actions.host.copySessionID,
+                            onRetry: { actions.retryDetail(item.id) }
+                        )
+                        LibraryInspectorNotesSection(itemID: item.id, notes: resolvedDetail?.notes ?? [], isLocked: isLocked, draftNoteText: $draftNoteText, language: language, onIntent: actions.dispatchIntent)
                         if !item.resolvedLinks.isEmpty {
                             LibraryInspectorKnowledgeLinksSection(
                                 itemID: item.id,
                                 links: item.resolvedLinks,
                                 isLocked: isLocked,
                                 language: language,
-                                onIntent: onIntent
+                                onIntent: actions.dispatchIntent
                             )
                         }
                         if !relatedItems.isEmpty {
-                            LibraryInspectorRelatedSection(itemID: item.id, relatedItems: relatedItems, checkedIDs: checkedIDs, language: language, onIntent: onIntent)
+                            LibraryInspectorRelatedSection(itemID: item.id, relatedItems: relatedItems, checkedIDs: checkedIDs, language: language, onIntent: actions.dispatchIntent)
                         }
                         Divider()
                         HStack(spacing: 8) {
                             Button(item.status == .synthesized ? AppStrings.libraryUnarchiveButton(in: language) : AppStrings.libraryArchiveButton(in: language)) {
-                                onIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
+                                actions.dispatchIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
                             }
                             .rewindButtonRole(.secondary).disabled(isLocked)
                             .accessibilityIdentifier(AXID.Library.Inspector.archive)
                             Spacer()
-                            Button(AppStrings.libraryDeleteButton(in: language), role: .destructive) { onIntent(.requestDelete([item.id], immediate: false)) }
+                            Button(AppStrings.libraryDeleteButton(in: language), role: .destructive) { actions.dispatchIntent(.requestDelete([item.id], immediate: false)) }
                                 .rewindButtonRole(.secondary).disabled(isLocked)
                                 .accessibilityIdentifier(AXID.Library.Inspector.delete)
                         }
@@ -128,10 +132,7 @@ private struct LibraryInspectorHeaderSection: View {
     @Binding var isEditingMetadata: Bool
     let placeTitle: (PlaceRef) -> String
     let language: AppLanguage
-    let onCopySessionID: @MainActor (String) -> Void
-    let onWakeAntigravity: @MainActor () -> Void
-    let onWakeDSH: @MainActor () -> Void
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
+    let actions: LibraryInspectorActions
 
     private var hasMetadataLines: Bool {
         (item.sessionTopic?.isEmpty == false)
@@ -163,7 +164,7 @@ private struct LibraryInspectorHeaderSection: View {
                     language: language,
                     namespace: .libraryInspector,
                     onSave: { patch in
-                        onIntent(.updateMetadata(clipID: item.id, patch: patch))
+                        actions.dispatchIntent(.updateMetadata(clipID: item.id, patch: patch))
                         isEditingMetadata = false
                     },
                     onCancel: {
@@ -239,31 +240,31 @@ private struct LibraryInspectorHeaderSection: View {
                     title: placeTitle,
                     language: language
                 ) { ref in
-                    onIntent(.removePlace(clipID: item.id, ref: ref))
+                    actions.dispatchIntent(.removePlace(clipID: item.id, ref: ref))
                 }
                 Spacer(minLength: 4)
-                Button(AppStrings.libraryChoosePlaceButton(in: language)) { onIntent(.openPlacePicker(clipIDs: [item.id])) }
+                Button(AppStrings.libraryChoosePlaceButton(in: language)) { actions.dispatchIntent(.openPlacePicker(clipIDs: [item.id])) }
                     .rewindButtonRole(.secondary)
                     .accessibilityIdentifier(AXID.Library.Inspector.choosePlace)
             }
             if item.hasOriginal {
-                Button(AppStrings.exportOriginal(in: language)) { onIntent(.exportOriginal(clipID: item.id)) }
+                Button(AppStrings.exportOriginal(in: language)) { actions.dispatchIntent(.exportOriginal(clipID: item.id)) }
                     .rewindButtonRole(.secondary)
                     .accessibilityIdentifier(AXID.Library.Inspector.exportOriginal)
             }
             if let locator = item.sourceLocator {
                 HStack(spacing: 6) {
-                    Button(AppStrings.sourceActionButton(for: locator, in: language)) { onIntent(.triggerSourceAction(item)) }
+                    Button(AppStrings.sourceActionButton(for: locator, in: language)) { actions.dispatchIntent(.triggerSourceAction(item)) }
                         .rewindButtonRole(.secondary).accessibilityIdentifier(AXID.Library.Inspector.sourceAction)
                     if case .antigravitySession = locator {
-                        Button(AppStrings.wakeAntigravityButton(in: language), action: onWakeAntigravity)
+                        Button(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity)
                             .rewindButtonRole(.secondary)
                             .accessibilityIdentifier(AXID.Library.Inspector.wakeAntigravity)
                     } else if case .dshSession(let sid) = locator {
-                        Button(AppStrings.wakeDSHButton(in: language), action: onWakeDSH)
+                        Button(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH)
                             .rewindButtonRole(.secondary)
                             .accessibilityIdentifier(AXID.Library.Inspector.wakeDSH)
-                        Button(AppStrings.copySessionIDButton(in: language)) { onCopySessionID(sid) }
+                        Button(AppStrings.copySessionIDButton(in: language)) { actions.host.copySessionID(sid) }
                             .rewindButtonRole(.toolbar).focusEffectDisabled()
                             .accessibilityIdentifier(AXID.Library.Inspector.copySessionID)
                     }
@@ -283,74 +284,6 @@ private struct LibraryInspectorHeaderSection: View {
                 .font(.system(size: 11))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-@MainActor
-private struct LibraryInspectorProvenanceSection: View {
-    let item: LibraryClipItem
-    let detailState: CardDetailLoadState
-    let detail: CardDetail?
-    @Binding var isTurnsExpanded: Bool
-    let language: AppLanguage
-    let onCopySessionID: @MainActor (String) -> Void
-
-    var body: some View {
-        let context = detail?.context
-        let sessionID = item.sourceLocator?.sessionID ?? context?.sessionID
-        let prompt = (context?.prompt.isEmpty == false ? context?.prompt : nil) ?? item.precedingPromptEyebrow
-        VStack(alignment: .leading, spacing: 8) {
-            if case .loading = detailState {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text(AppStrings.inspectorLoadingText(in: language)).font(.system(size: 11)).foregroundStyle(.secondary) }
-            } else if case .failed(_, let message) = detailState {
-                HStack(spacing: 6) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange); Text(message).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2) }
-            }
-            if let sessionID, !sessionID.isEmpty {
-                HStack(spacing: 6) {
-                    Text(AppStrings.inspectorSessionIDLabel(in: language)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-                    Text(sessionID).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    Button(AppStrings.inspectorCopySessionIDButton(in: language)) { onCopySessionID(sessionID) }
-                        .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 10.5))
-                        .accessibilityIdentifier(AXID.Library.Inspector.provenanceCopySessionID)
-                }
-            }
-            if let lead = context?.lead {
-                switch lead {
-                case .sessionOpening(let opening) where !HUDCardInspectorView.shouldSuppressSessionOpening(opening, context: context):
-                    inspectorBox(title: AppStrings.librarySessionOpeningLabel(in: language), body: opening)
-                case .pageLead(let pageLead):
-                    inspectorBox(title: AppStrings.inspectorPageLeadHeading(in: language), body: pageLead)
-                default: EmptyView()
-                }
-            }
-            if let prompt, !prompt.isEmpty { inspectorBox(title: AppStrings.libraryPrecedingPromptLabel(in: language), body: prompt) }
-            if let turns = context?.recentTurns, !turns.isEmpty {
-                Button { isTurnsExpanded.toggle() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isTurnsExpanded ? "chevron.down" : "chevron.right").font(.system(size: 9.5, weight: .semibold))
-                        Text(AppStrings.libraryRecentTurnsLabel(turns.count, in: language)).font(.system(size: 11, weight: .semibold))
-                    }.foregroundStyle(.secondary)
-                }
-                .rewindButtonRole(.toolbar).focusEffectDisabled()
-                .accessibilityIdentifier(AXID.Library.Inspector.toggleTurns)
-                if isTurnsExpanded {
-                    ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(turn.role).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                            Text(turn.text).font(.system(size: 11.5)).textSelection(.enabled)
-                        }.padding(7).frame(maxWidth: .infinity, alignment: .leading).librarySurface(cornerRadius: 6, fillOpacity: 0.04)
-                    }
-                }
-            }
-        }
-    }
-
-    private func inspectorBox(title: String, body: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            Text(body).font(.system(size: 11.5)).lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8).librarySurface(cornerRadius: 7, fillOpacity: 0.04)
         }
     }
 }

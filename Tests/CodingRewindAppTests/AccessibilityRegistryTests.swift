@@ -218,6 +218,15 @@ struct AccessibilityRegistryTests {
 
         let editorContainers = AXID.MetadataEditor.allCases.map(\.container)
         #expect(editorContainers.count == Set(editorContainers).count)
+
+        let provenanceIDs = AXID.ProvenanceNamespace.allCases.flatMap { ns in
+            [ns.loading, ns.retry, ns.copySessionID, ns.toggleTurns]
+        }
+        #expect(provenanceIDs.count == Set(provenanceIDs).count)
+        #expect(all.contains(AXID.Library.Inspector.loading))
+        #expect(all.contains(AXID.Library.Inspector.retry))
+        #expect(AXID.Library.Inspector.retry == "library.inspector.retry")
+        #expect(AXID.Library.Inspector.copySessionID != AXID.Library.Inspector.provenanceCopySessionID)
     }
 
     @Test("Rendered Library and Inspector tree has zero duplicate AX IDs and exposes handoff dock, delete bar, and locale-invariant root value")

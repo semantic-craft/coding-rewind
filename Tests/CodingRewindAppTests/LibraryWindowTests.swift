@@ -77,12 +77,30 @@ private final class LibraryWindowMockServer: @unchecked Sendable {
     private let lock = NSLock()
     private var memos: [String: MemoWireDTO]
     private var comments: [String: [MemoWireDTO]]
+    private var failingCommentMemoIDs: Set<String> = []
+    private var commentFetchCounts: [String: Int] = [:]
     private let isoNow: String
 
     init(memos: [String: MemoWireDTO], comments: [String: [MemoWireDTO]] = [:], isoNow: String) {
         self.memos = memos
         self.comments = comments
         self.isoNow = isoNow
+    }
+
+    func setFailComments(_ shouldFail: Bool, for memoID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if shouldFail {
+            failingCommentMemoIDs.insert(memoID)
+        } else {
+            failingCommentMemoIDs.remove(memoID)
+        }
+    }
+
+    func commentFetchCount(for memoID: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return commentFetchCounts[memoID] ?? 0
     }
 
     func memoContent(id: String) -> String? {
@@ -125,6 +143,10 @@ private final class LibraryWindowMockServer: @unchecked Sendable {
                 let dto = MemoWireDTO(name: "memos/\(cid)", content: obj["content"] as? String ?? "", createTime: isoNow)
                 comments[mid, default: []].append(dto)
                 return (200, (try? enc.encode(dto)) ?? Data())
+            }
+            commentFetchCounts[mid, default: 0] += 1
+            if failingCommentMemoIDs.contains(mid) {
+                return (503, Data("Service Unavailable".utf8))
             }
             return (200, (try? enc.encode(["memos": comments[mid] ?? []])) ?? Data())
         }
@@ -1510,6 +1532,78 @@ extension AppShortcutsTests {
             #expect(try await waitForLibraryCondition {
                 !harness.coordinator.libraryProjection.compareBench.isActive
             })
+        }
+
+        @Test("Library inspector exposes centralized retry AXID on .failed detail load and reloads provenance via reloadCardDetail")
+        func inspectorFailedDetailShowsRetryButtonAndReloadsProvenance() async throws {
+            let now = Date()
+            let nowISO = MemosWireFormat.formatISO8601UTC(now)
+            let clipID = "clip-retry-1"
+            let rawMemo = try MemosWireFormat.formatRawMemoContent(
+                verbatimText: "Library inspector retry excerpt",
+                sourcePlatform: "chatgpt",
+                sourceTitle: "Retry Session",
+                sourceURL: "https://chatgpt.com/c/retry-sess-1",
+                capturedAt: now,
+                hasContext: true
+            )
+            let context = CaptureContext(
+                sessionTitle: "Retry Session",
+                sessionID: "retry-sess-1",
+                lead: .sessionOpening("Opening topic before retry"),
+                prompt: "Why did Library inspector miss retry?",
+                recentTurns: [
+                    ConversationTurn(role: "User", text: "Why did Library inspector miss retry?"),
+                    ConversationTurn(role: "Assistant", text: "Now shared via ClipProvenanceSectionView.")
+                ]
+            )
+            let server = LibraryWindowMockServer(
+                memos: [clipID: MemoWireDTO(name: "memos/\(clipID)", content: rawMemo, createTime: nowISO)],
+                comments: [
+                    clipID: [
+                        MemoWireDTO(
+                            name: "memos/c-retry-1",
+                            content: context.formattedCommentMarkdown(),
+                            createTime: nowISO
+                        )
+                    ]
+                ],
+                isoNow: nowISO
+            )
+            server.setFailComments(true, for: clipID)
+
+            let harness = try makeHarness(server: server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            await harness.coordinator.handleLibraryIntent(.focusClip(clipID))
+
+            #expect(try await waitForLibraryCondition {
+                if case .failed = harness.coordinator.libraryProjection.inspectedDetailState {
+                    return true
+                }
+                return false
+            })
+            let window = try #require(harness.controller.window)
+            #expect(try await waitForLibraryCondition {
+                hasLibraryAXIdentifier(AXID.Library.Inspector.retry, in: window)
+            })
+            let fetchesBeforeRetry = server.commentFetchCount(for: clipID)
+            #expect(fetchesBeforeRetry >= 1)
+
+            server.setFailComments(false, for: clipID)
+            #expect(pressLibraryAXElement(identifier: AXID.Library.Inspector.retry, in: window))
+            #expect(try await waitForLibraryCondition {
+                if case .loaded = harness.coordinator.libraryProjection.inspectedDetailState {
+                    return server.commentFetchCount(for: clipID) > fetchesBeforeRetry
+                }
+                return false
+            })
+            try await settleLibraryLoop()
+            #expect(!hasLibraryAXIdentifier(AXID.Library.Inspector.retry, in: window))
+            #expect(hasLibraryAXText("Why did Library inspector miss retry?", in: window))
+            #expect(hasLibraryAXText("Now shared via ClipProvenanceSectionView.", in: window))
         }
     }
 }

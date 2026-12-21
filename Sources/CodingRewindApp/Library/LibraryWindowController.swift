@@ -216,20 +216,13 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
 
     public func focusDraftEditorIfPresent() {
         mountContentIfNeeded()
-        guard let contentView = window?.contentView else { return }
+        guard let window, let contentView = window.contentView else { return }
         contentView.layoutSubtreeIfNeeded()
-        guard let editor = Self.findDraftTextView(in: contentView) else { return }
-        _ = window?.makeFirstResponder(editor)
+        WorkspaceKeyInput.focusDraftTextView(in: window, container: contentView)
     }
 
     public func commitDraftEditorIfPresent() {
-        guard let contentView = window?.contentView,
-              let editor = Self.findDraftTextView(in: contentView),
-              editor.hasMarkedText() else {
-            return
-        }
-        editor.unmarkText()
-        coordinator.updateConversationDraftText(editor.string)
+        WorkspaceKeyInput.commitDraftTextViewIfMarked(in: window?.contentView, coordinator: coordinator)
     }
 
     public func windowWillClose(_ notification: Notification) {
@@ -246,204 +239,153 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    private static func findDraftTextView(in view: NSView) -> DraftPromptTextView? {
-        if let draft = view as? DraftPromptTextView {
-            return draft
-        }
-        for child in view.subviews {
-            if let found = findDraftTextView(in: child) {
-                return found
-            }
-        }
-        return nil
-    }
-
     private var isEditingTextInput: Bool {
-        guard let responder = window?.firstResponder else { return false }
-        return (responder is NSTextView) || (responder is NSText) || ((responder as? NSTextField)?.isEditable == true)
+        WorkspaceKeyInput.isEditingTextInput(responder: window?.firstResponder)
     }
 
-    private var hasMarkedTextInput: Bool {
-        (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-    }
-
-    private func relevantModifiers(for event: NSEvent) -> NSEvent.ModifierFlags {
-        event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad, .function])
+    private var keyState: WorkspaceKeyState {
+        WorkspaceKeyState(
+            hasMarkedText: WorkspaceKeyInput.hasMarkedTextInput(responder: window?.firstResponder),
+            isEditingTextInput: isEditingTextInput,
+            hasPlacePicker: coordinator.placePicker != nil,
+            hasPendingDeleteConfirmation: coordinator.pendingDeleteConfirmation != nil,
+            hasConversationDraft: coordinator.conversationDraft != nil,
+            isLaunchingConversation: coordinator.isLaunchingConversation,
+            prefersDirectDraftAction: coordinator.effectiveConversationHost.prefersDirectDraftAction,
+            hasCompareBench: !coordinator.libraryCompareBenchClipIDs.isEmpty
+        )
     }
 
     private func resignTextInputIfNeeded() {
-        guard isEditingTextInput, let window else { return }
-        if !window.makeFirstResponder(nil) {
-            window.endEditing(for: nil)
-        }
+        guard let window else { return }
+        WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
     }
 
     private func resignHostedFirstResponderIfNeeded() {
-        guard let window,
-              let hosting = hostingView,
-              let responder = window.firstResponder as? NSView,
-              responder.isDescendant(of: hosting) else {
-            return
-        }
-        if !window.makeFirstResponder(nil) {
-            window.endEditing(for: nil)
-        }
+        guard let window else { return }
+        WorkspaceKeyInput.resignHostedFirstResponderIfNeeded(in: window, hostingView: hostingView)
     }
 
     private func handleEscapeKey() -> Bool {
-        guard !hasMarkedTextInput else { return false }
-        if coordinator.placePicker != nil {
-            resignTextInputIfNeeded()
-            coordinator.closePlacePicker()
-            return true
-        }
-        if coordinator.pendingDeleteConfirmation != nil {
-            coordinator.cancelDeleteConfirmation()
-            return true
-        }
-        if coordinator.conversationDraft != nil {
-            if !coordinator.isLaunchingConversation {
-                resignTextInputIfNeeded()
-                coordinator.dismissConversationDraft()
-            }
-            return true
-        }
-        if !coordinator.libraryCompareBenchClipIDs.isEmpty {
-            resignTextInputIfNeeded()
-            dispatchIntent(.closeCompareBench)
-            return true
-        }
-        if isEditingTextInput {
-            resignTextInputIfNeeded()
-            return true
-        }
-        return false
+        executeEscapeAction(WorkspaceKeyDecision.decideEscape(surface: .library, state: keyState))
     }
 
     private func handlePerformKeyEquivalent(_ event: NSEvent) -> Bool {
         guard window?.isVisible == true, event.type == .keyDown else { return false }
-        let modifiers = relevantModifiers(for: event)
-        if hasMarkedTextInput {
-            return false
+        let keyEvent = WorkspaceKeyEvent(event: event)
+        let state = keyState
+        guard !state.hasMarkedText else { return false }
+        if keyEvent.isEscape, keyEvent.modifiers.isEmpty {
+            return executeEscapeAction(WorkspaceKeyDecision.decideEscape(surface: .library, state: state))
         }
-        if event.keyCode == 53, modifiers.isEmpty {
-            return handleEscapeKey()
+        if let shared = WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(
+            surface: .library,
+            event: keyEvent,
+            state: state
+        ) {
+            return executeSharedShortcut(shared)
         }
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if modifiers == [.command], key == "f" {
+        let key = keyEvent.normalizedCharacter
+        if keyEvent.modifiers == [.command], key == "f" {
             focusModel.requestSearchFocus()
             return true
         }
-        if modifiers == [.option] {
-            if key == "1" || event.keyCode == 18 {
-                dispatchIntent(.setLayoutMode(.bentoCards))
-                return true
-            }
-            if key == "2" || event.keyCode == 19 {
-                dispatchIntent(.setLayoutMode(.sessionTimeline))
-                return true
-            }
-            if key == "3" || event.keyCode == 20 {
-                dispatchIntent(.setLayoutMode(.readingStrip))
-                return true
-            }
-            if key == "d" || event.keyCode == 2 {
-                guard coordinator.conversationDraft == nil else { return false }
-                if !coordinator.libraryCompareBenchClipIDs.isEmpty {
-                    resignTextInputIfNeeded()
-                    dispatchIntent(.closeCompareBench)
-                    return true
-                }
-                guard !isEditingTextInput else { return false }
-                return triggerCompareBenchShortcut()
-            }
-        }
-        if modifiers == [.command], key == "i" {
+        if keyEvent.modifiers == [.command], key == "i" {
             coordinator.isLibraryInspectorPresented.toggle()
             return true
         }
-        if (event.keyCode == 36 || event.keyCode == 76), modifiers == [.command] {
-            if coordinator.conversationDraft != nil {
-                guard !coordinator.isLaunchingConversation else { return true }
-                commitDraftEditorIfPresent()
-                resignTextInputIfNeeded()
-                let command: AppCommand = coordinator.effectiveConversationHost.prefersDirectDraftAction
-                    ? .sendConversationDraft
-                    : .copyDraftAndWakeHost
-                onCommand(command)
-                return true
-            }
-            onCommand(.launchConversation)
-            return true
-        }
-        guard !isEditingTextInput, coordinator.conversationDraft == nil else { return false }
-        if modifiers == [.command], key == "p" {
-            return triggerPlacePickerShortcut()
-        }
-        if modifiers == [.command], key == "e" {
-            return triggerArchiveShortcut()
-        }
-        if event.keyCode == 51 || event.keyCode == 117 {
-            if modifiers == [.command] {
-                return triggerDeleteShortcut(immediate: false)
-            }
-            if modifiers == [.command, .option] {
-                return triggerDeleteShortcut(immediate: true)
+        if keyEvent.modifiers == [.option] {
+            if key == "1" || keyEvent.keyCode == 18 { dispatchIntent(.setLayoutMode(.bentoCards)); return true }
+            if key == "2" || keyEvent.keyCode == 19 { dispatchIntent(.setLayoutMode(.sessionTimeline)); return true }
+            if key == "3" || keyEvent.keyCode == 20 { dispatchIntent(.setLayoutMode(.readingStrip)); return true }
+            if key == "d" || keyEvent.keyCode == 2 {
+                guard !state.hasConversationDraft else { return false }
+                if state.hasCompareBench { return executeEscapeAction(.closeCompareBench) }
+                return state.isEditingTextInput ? false : triggerCompareBenchShortcut()
             }
         }
         return false
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let state = keyState
         guard window?.isVisible == true,
-              !isEditingTextInput,
-              !hasMarkedTextInput,
-              coordinator.conversationDraft == nil,
-              coordinator.placePicker == nil else {
+              !state.isEditingTextInput,
+              !state.hasMarkedText,
+              !state.hasConversationDraft,
+              !state.hasPlacePicker else {
             return false
         }
-        let modifiers = relevantModifiers(for: event)
-        guard modifiers.isEmpty else { return false }
-        let key = event.charactersIgnoringModifiers?.lowercased()
-
-        if event.keyCode == 53 {
-            return handleEscapeKey()
+        let keyEvent = WorkspaceKeyEvent(event: event)
+        guard keyEvent.modifiers.isEmpty else { return false }
+        if keyEvent.isEscape { return handleEscapeKey() }
+        if let shared = WorkspaceKeyDecision.decideSharedUnmodifiedReturn(event: keyEvent, state: state) {
+            return executeSharedShortcut(shared)
         }
-        if key == "j" || event.keyCode == 125 {
-            dispatchIntent(.stepFocus(delta: 1))
-            return true
+        let key = keyEvent.normalizedCharacter
+        if key == "j" || keyEvent.keyCode == 125 { dispatchIntent(.stepFocus(delta: 1)); return true }
+        if key == "k" || keyEvent.keyCode == 126 { dispatchIntent(.stepFocus(delta: -1)); return true }
+        if key == "1" { return triggerSuggestionShortcut(index: 0, advanceFocus: false) }
+        if key == "2" { return triggerSuggestionShortcut(index: 1, advanceFocus: false) }
+        if keyEvent.isReturn, coordinator.libraryScope == .unplacedInbox {
+            return triggerSuggestionShortcut(index: 0, advanceFocus: true)
         }
-        if key == "k" || event.keyCode == 126 {
-            dispatchIntent(.stepFocus(delta: -1))
-            return true
-        }
-        if key == "1" {
-            return triggerSuggestionShortcut(index: 0, advanceFocus: false)
-        }
-        if key == "2" {
-            return triggerSuggestionShortcut(index: 1, advanceFocus: false)
-        }
-        if event.keyCode == 36 || event.keyCode == 76 {
-            if coordinator.pendingDeleteConfirmation != nil {
-                Task { @MainActor [weak coordinator] in
-                    await coordinator?.confirmPendingDelete()
-                }
-                return true
-            }
-            if coordinator.libraryScope == .unplacedInbox {
-                return triggerSuggestionShortcut(index: 0, advanceFocus: true)
-            }
-            return false
-        }
-        if key == "p" {
-            return triggerPlacePickerShortcut()
-        }
-        if key == "e" {
-            return triggerArchiveShortcut()
-        }
+        if key == "p" { return triggerPlacePickerShortcut() }
+        if key == "e" { return triggerArchiveShortcut() }
         return false
+    }
+
+    private func executeEscapeAction(_ action: WorkspaceEscapeAction) -> Bool {
+        switch action {
+        case .closePlacePicker:
+            resignTextInputIfNeeded()
+            coordinator.closePlacePicker()
+            return true
+        case .cancelDeleteConfirmation:
+            coordinator.cancelDeleteConfirmation()
+            return true
+        case .dismissConversationDraft:
+            resignTextInputIfNeeded()
+            coordinator.dismissConversationDraft()
+            return true
+        case .blockWhileLaunchingDraft:
+            return true
+        case .closeCompareBench:
+            resignTextInputIfNeeded()
+            dispatchIntent(.closeCompareBench)
+            return true
+        case .resignTextInput:
+            resignTextInputIfNeeded()
+            return true
+        case .passThroughForMarkedText, .closeHUDPanel, .closeCardPreview, .unhandled:
+            return false
+        }
+    }
+
+    private func executeSharedShortcut(_ shortcut: WorkspaceSharedShortcut) -> Bool {
+        switch shortcut {
+        case .consumeNoOp:
+            return true
+        case .openPlacePicker:
+            return triggerPlacePickerShortcut()
+        case .submitConversationDraft(let command):
+            commitDraftEditorIfPresent()
+            resignTextInputIfNeeded()
+            onCommand(command)
+            return true
+        case .launchConversation:
+            onCommand(.launchConversation)
+            return true
+        case .requestDelete(let immediate):
+            return triggerDeleteShortcut(immediate: immediate)
+        case .archive:
+            return triggerArchiveShortcut()
+        case .confirmPendingDelete:
+            Task { @MainActor [weak coordinator] in
+                await coordinator?.confirmPendingDelete()
+            }
+            return true
+        }
     }
 
     private func dispatchIntent(_ intent: LibraryUserIntent) {

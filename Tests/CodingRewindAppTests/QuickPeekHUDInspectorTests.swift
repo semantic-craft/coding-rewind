@@ -773,7 +773,7 @@ extension AppShortcutsTests {
             prompt: fencedLongPrompt,
             recentTurns: [ConversationTurn(role: "User", text: fencedLongPrompt)]
         )
-        #expect(HUDCardInspectorView.shouldSuppressSessionOpening(fencedTruncatedOpening, context: fencedSingleCtx))
+        #expect(ClipProvenance.shouldSuppressSessionOpening(fencedTruncatedOpening, context: fencedSingleCtx))
 
         let multiTurnSamePrefixCtx = CaptureContext(
             sessionTitle: "Multi Turn",
