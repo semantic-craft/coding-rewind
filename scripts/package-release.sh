@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
+
+stage_web_clipper() {
+    local src="$1" stage="$2" runtime_file
+    mkdir -p "${stage}"
+    for runtime_file in manifest.json i18n.js clipper_policy.js extractors.mjs memos_payload.mjs content.js background.js options.html options.js; do
+        install -m 0644 "${src}/${runtime_file}" "${stage}/${runtime_file}"
+    done
+    cp -R "${src}/_locales" "${stage}/_locales"
+    cp -R "${src}/icons" "${stage}/icons"
+    find "${stage}" \( -name 'test_*.mjs' -o -name '.DS_Store' \) -delete
+}
+
+# Tests source the staging function without building or signing the macOS app.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -216,16 +230,8 @@ CLIPPER_ZIP="CodingRewind-WebClipper-v${VERSION}.zip"
 rm -f "${RESOLVED_OUT_DIR}/${MACOS_ZIP}" "${RESOLVED_OUT_DIR}/${CLIPPER_ZIP}" "${RESOLVED_OUT_DIR}/SHA256SUMS.txt"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "${STAGED_APP}" "${RESOLVED_OUT_DIR}/${MACOS_ZIP}"
 
-CLIPPER_SRC="${REPO_ROOT}/extensions/web-clipper"
 CLIPPER_STAGE="${STAGE_DIR}/web-clipper-stage"
-mkdir -p "${CLIPPER_STAGE}"
-
-for runtime_file in manifest.json i18n.js extractors.mjs memos_payload.mjs content.js background.js options.html options.js; do
-    install -m 0644 "${CLIPPER_SRC}/${runtime_file}" "${CLIPPER_STAGE}/${runtime_file}"
-done
-cp -R "${CLIPPER_SRC}/_locales" "${CLIPPER_STAGE}/_locales"
-cp -R "${CLIPPER_SRC}/icons" "${CLIPPER_STAGE}/icons"
-find "${CLIPPER_STAGE}" \( -name 'test_*.mjs' -o -name '.DS_Store' \) -delete
+stage_web_clipper "${REPO_ROOT}/extensions/web-clipper" "${CLIPPER_STAGE}"
 
 /usr/bin/ditto -c -k --norsrc "${CLIPPER_STAGE}" "${RESOLVED_OUT_DIR}/${CLIPPER_ZIP}"
 

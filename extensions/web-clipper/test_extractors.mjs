@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1044,7 +1045,7 @@ test("options testMemosConnection calls GET /api/memos?pageSize=1 and manifest.j
   }
   assert.deepEqual(manifest.host_permissions, ["https://*/*", "http://*/*"]);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://*/*", "http://*/*"]);
-  assert.deepEqual(manifest.web_accessible_resources[0].resources, ["extractors.mjs"]);
+  assert.deepEqual(manifest.web_accessible_resources[0].resources, ["extractors.mjs", "clipper_policy.js"]);
   for (const matchPattern of ["https://*/*", "http://*/*", "file:///*"]) {
     assert.ok(
       manifest.web_accessible_resources[0].matches.includes(matchPattern),
@@ -1124,6 +1125,24 @@ test("content.js Hyper+S shortcut accepts only non-repeating Hyper+S and rejects
   assert.equal(harness.sentMessages[0].type, "REWIND_SAVE_CLIP");
 });
 
+const contentScriptFiles = JSON.parse(fs.readFileSync(new URL("./manifest.json", import.meta.url), "utf8"))
+  .content_scripts[0].js;
+
+test("release staging copies all manifest content scripts and extractor dependencies", (t) => {
+  const src = path.dirname(fileURLToPath(import.meta.url));
+  const stage = fs.mkdtempSync(path.join(src, ".qa-clipper-"));
+  t.after(() => fs.rmSync(stage, { recursive: true, force: true }));
+  execFileSync("bash", [
+    "-euc", 'source "$1"; stage_web_clipper "$2" "$3"', "bash",
+    path.resolve(src, "../../scripts/package-release.sh"), src, stage
+  ]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(stage, "manifest.json"), "utf8"));
+  assert.deepEqual(manifest.content_scripts[0].js, contentScriptFiles);
+  for (const file of new Set([...contentScriptFiles, ...manifest.web_accessible_resources[0].resources])) {
+    assert.deepEqual(fs.readFileSync(path.join(stage, file)), fs.readFileSync(path.join(src, file)), file);
+  }
+});
+
 function createContentScriptHarness({
   extractorsUrl,
   sendMessageImpl,
@@ -1141,10 +1160,6 @@ function createContentScriptHarness({
   browserLanguage = undefined
 } = {}) {
   const extensionDir = path.dirname(fileURLToPath(import.meta.url));
-  const i18nScriptPath = path.join(extensionDir, "i18n.js");
-  const i18nCode = fs.readFileSync(i18nScriptPath, "utf8");
-  const contentScriptPath = path.join(extensionDir, "content.js");
-  const contentCode = fs.readFileSync(contentScriptPath, "utf8");
   const resolvedExtractorsUrl = extractorsUrl || pathToFileURL(path.join(extensionDir, "extractors.mjs")).href;
 
   let nowMs = 1_000_000;
@@ -1547,10 +1562,13 @@ function createContentScriptHarness({
   sandbox.globalThis = sandbox;
 
   function executeContentScript() {
-    vm.runInNewContext(i18nCode + "\n;" + contentCode, sandbox, {
-      filename: contentScriptPath,
-      importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
-    });
+    for (const file of contentScriptFiles) {
+      const filename = path.join(extensionDir, file);
+      vm.runInNewContext(fs.readFileSync(filename, "utf8"), sandbox, {
+        filename,
+        importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
+      });
+    }
   }
 
   executeContentScript();
@@ -2202,6 +2220,7 @@ test("content.js allows readonly inputs while suppressing pill inside editable i
       <textarea id="rw-ta">Editable textarea draft</textarea>
       <div id="ce" contenteditable="true"><p id="ce-p">Editable rich text</p></div>
       <div id="ce-ro" contenteditable="true" aria-readonly="true"><p id="ce-ro-p">Readonly rich view</p></div>
+      <div class="terminal xterm"><span id="terminal-line">echo hello</span></div>
       <div class="monaco-editor"><div id="monaco-line">const live = true;</div></div>
       <div class="cm-editor"><div contenteditable="true"><span id="cm-live">let x = 1;</span></div></div>
       <div class="cm-editor"><div class="cm-content"><span id="cm-readonly">let y = 2;</span></div></div>
@@ -2234,7 +2253,7 @@ test("content.js allows readonly inputs while suppressing pill inside editable i
   triggerDragSelect();
   assert.equal(harness.getPill()?.getAttribute("data-state"), "ready", "read-only .cm-editor without contenteditable allows pill");
 
-  for (const blockedSelector of ["#rw-ta", "#ce-p", "#monaco-line", "#cm-live"]) {
+  for (const blockedSelector of ["#rw-ta", "#ce-p", "#monaco-line", "#cm-live", "#terminal-line"]) {
     harness.document.dispatch("keydown", { key: "Escape", code: "Escape" });
     harness.setPickedElement(harness.parsedDoc.querySelector(blockedSelector));
     triggerDragSelect();
@@ -2245,20 +2264,24 @@ test("content.js allows readonly inputs while suppressing pill inside editable i
     );
   }
 
-  const hyperSave = harness.document.dispatch("keydown", {
-    key: "s",
-    code: "KeyS",
-    ctrlKey: true,
-    altKey: true,
-    shiftKey: true,
-    metaKey: true,
-    repeat: false
-  });
-  assert.equal(hyperSave.defaultPrevented, true);
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
-  assert.equal(harness.sentMessages.length, 1);
-  assert.equal(harness.sentMessages[0].clip.selectedMarkdown, "let x = 1;");
+  for (const [selector, expected] of [["#cm-live", "let x = 1;"], ["#terminal-line", "echo hello"]]) {
+    harness.setPickedElement(harness.parsedDoc.querySelector(selector));
+    const hyperSave = harness.document.dispatch("keydown", {
+      key: "s",
+      code: "KeyS",
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: true,
+      metaKey: true,
+      repeat: false
+    });
+    assert.equal(hyperSave.defaultPrevented, true);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(harness.sentMessages.length, 1);
+    assert.equal(harness.sentMessages.shift().clip.selectedMarkdown, expected);
+    harness.advanceTime(1000);
+  }
 });
 
 test("content.js multi-line getClientRects anchors below forward end, flips above near bottom, and anchors above backward start", () => {
@@ -2458,9 +2481,9 @@ test("background.js injectContentScriptIntoOpenTabs injects open http(s) tabs on
   assert.deepEqual(
     executions.map((e) => ({ tabId: e.target.tabId, files: e.files })),
     [
-      { tabId: 101, files: ["i18n.js", "content.js"] },
-      { tabId: 102, files: ["i18n.js", "content.js"] },
-      { tabId: 103, files: ["i18n.js", "content.js"] }
+      { tabId: 101, files: contentScriptFiles },
+      { tabId: 102, files: contentScriptFiles },
+      { tabId: 103, files: contentScriptFiles }
     ]
   );
   assert.deepEqual(summary, { attempted: 3, injected: 2 });
@@ -2992,7 +3015,7 @@ test("extractors.mjs preserves multi-line code across hljs-ln inside pre, token-
   );
 });
 
-test("options.html, options.js, and content.js normalize URL/IPv6 domains and persist pill preferences without requiring Memos URL", async () => {
+test("options.html, options.js, and content.js normalize URL/IPv6 domains and persist pill preferences without requiring Memos URL", async (t) => {
   const extensionDir = path.dirname(fileURLToPath(import.meta.url));
   const optionsHtml = fs.readFileSync(path.join(extensionDir, "options.html"), "utf8");
   const memosUrlTag = optionsHtml.match(/<input[^>]*id="memos-url"[^>]*>/)?.[0] || "";
@@ -3065,7 +3088,7 @@ test("options.html, options.js, and content.js normalize URL/IPv6 domains and pe
       "settings-form": makeControl(),
       "memos-url": makeControl(""),
       "memos-token": makeControl(""),
-      "pill-scope": makeControl("all"),
+      "pill-scope": makeControl(""),
       "excluded-domains": makeControl(""),
       "test-btn": makeControl(),
       "flush-btn": makeControl(),
@@ -3077,11 +3100,17 @@ test("options.html, options.js, and content.js normalize URL/IPv6 domains and pe
       memosUrl: "",
       memosToken: "",
       selectionPillScope: "all",
-      showSelectionPill: true,
+      showSelectionPill: false,
       excludedDomains: DEFAULT_EXCLUDED_DOMAINS.slice(),
       outbox: []
     };
 
+    const page = createContentScriptHarness({ url: "https://example.org/", storageData: stored });
+    const selectText = () => {
+      page.document.dispatch("mouseup", { path: [] });
+      page.advanceTime(20);
+      return page.getPill()?.getAttribute("data-state");
+    };
     globalThis.document = {
       documentElement: { lang: "zh-CN" },
       getElementById(id) {
@@ -3099,9 +3128,16 @@ test("options.html, options.js, and content.js normalize URL/IPv6 domains and pe
           },
           async set(patch) {
             Object.assign(stored, patch);
+            const changes = Object.entries(patch).map(([key, newValue]) => [key, { newValue }]);
+            page.emitStorageChanged(Object.fromEntries(changes));
           },
           async remove(keys) {
-            for (const k of keys) delete stored[k];
+            for (const key of keys) {
+              if (!(key in stored)) continue;
+              const oldValue = stored[key];
+              delete stored[key];
+              page.emitStorageChanged({ [key]: { oldValue } });
+            }
           }
         },
         onChanged: { addListener() {} }
@@ -3123,6 +3159,19 @@ test("options.html, options.js, and content.js normalize URL/IPv6 domains and pe
 
     await import("./options.js?independent-prefs-check");
     await new Promise((r) => setImmediate(r));
+
+    await t.test("explicit all overrides legacy false on both options and content initial load", () => {
+      assert.equal(controls["pill-scope"].value, "all");
+      assert.equal(selectText(), "ready");
+    });
+
+    await t.test("saving off then removing the legacy key keeps the live pill disabled", async () => {
+      controls["pill-scope"].value = "off";
+      await controls["pill-scope"].trigger("change");
+      assert.equal(stored.selectionPillScope, "off");
+      assert.ok(!("showSelectionPill" in stored));
+      assert.equal(selectText(), "hidden");
+    });
 
     controls["excluded-domains"].value = "https://user:pw@internal.corp.com/a\n[::1]:8080";
     await controls["excluded-domains"].trigger("change");
@@ -3172,7 +3221,7 @@ test("MV3 _locales catalogs, manifest __MSG__ bindings, and CodingRewindI18n dic
   assert.equal(manifest.description, "__MSG_extDescription__");
   assert.equal(manifest.action.default_title, "__MSG_actionTitle__");
   assert.equal(manifest.commands["save-selection"].description, "__MSG_saveSelectionCommand__");
-  assert.deepEqual(manifest.content_scripts[0].js, ["i18n.js", "content.js"]);
+  assert.deepEqual(manifest.content_scripts[0].js, ["i18n.js", "clipper_policy.js", "content.js"]);
 
   const expectedLocaleKeys = [
     "actionTitle",
@@ -4947,6 +4996,7 @@ test("security: background context menu blocks fallbackSelectionText when conten
   const previousSelf = globalThis.self;
   const previousFetch = globalThis.fetch;
   let menuClickListener = null;
+  const injections = [];
   let extractResponder = async () => ({ clip: null, blocked: true });
   const savedOutboxes = [];
   try {
@@ -4971,7 +5021,7 @@ test("security: background context menu blocks fallbackSelectionText when conten
           return { ok: true };
         }
       },
-      scripting: { async executeScript() {} },
+      scripting: { async executeScript({ files }) { injections.push(files); } },
       storage: {
         local: {
           async get() { return { memosUrl: "https://127.0.0.1:9", memosToken: "tok", outbox: [] }; },
@@ -5003,6 +5053,7 @@ test("security: background context menu blocks fallbackSelectionText when conten
       { id: 12, url: "https://example.com/login", title: "Login" }
     );
     await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(injections, [contentScriptFiles]);
     assert.equal(savedOutboxes.length, 0, "retry path blocked password selection must not save fallbackSelectionText");
 
     extractResponder = async () => ({ clip: null });

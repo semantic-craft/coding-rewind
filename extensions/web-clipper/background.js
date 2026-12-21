@@ -5,6 +5,7 @@ import "./i18n.js";
 import { buildFallbackClip, isPageReadingURL } from "./extractors.mjs";
 import { flushOutbox, normalizeCapturePreferences, saveClipWithOutbox } from "./memos_payload.mjs";
 
+const CONTENT_SCRIPT_FILES = ["i18n.js", "clipper_policy.js", "content.js"];
 const SELECTION_MENU_ID = "save-to-coding-rewind";
 const PAGE_LINK_MENU_ID = "save-page-link-to-coding-rewind";
 const PAGE_READING_MENU_ID = "save-page-reading-to-coding-rewind";
@@ -116,7 +117,7 @@ async function sendCaptureRequest(tabId, message, options) {
   } catch {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ["i18n.js", "content.js"]
+      files: CONTENT_SCRIPT_FILES
     });
     return chrome.tabs.sendMessage(tabId, message, options);
   }
@@ -143,7 +144,7 @@ export async function injectContentScriptIntoOpenTabs({
       if (!tab || typeof tab.id !== "number") return;
       attempted += 1;
       await scriptingApi
-        .executeScript({ target: { tabId: tab.id }, files: ["i18n.js", "content.js"] })
+        .executeScript({ target: { tabId: tab.id }, files: CONTENT_SCRIPT_FILES })
         .then(() => {
           injected += 1;
         })
