@@ -34,7 +34,7 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
 
     func invalidate(_ token: String, for key: Key) {
         lock.withLock {
-            if self.key == key, self.token == token {
+            if self.key == key, self.token == nil || self.token == token {
                 self.token = nil
                 snapshots.withLock { $0 = nil }
             }
@@ -63,6 +63,32 @@ public enum CLIRunner {
         repositoryFactory: (@Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying)? = nil,
         executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
     ) async -> Int32 {
+        await run(
+            arguments: arguments,
+            environment: environment,
+            now: now,
+            inputFD: inputFD,
+            writeStdout: writeStdout,
+            writeStderr: writeStderr,
+            mcpOutputFD: mcpOutputFD,
+            repositoryFactory: repositoryFactory,
+            executableValidator: executableValidator,
+            keychainTokenReader: KeychainTokenStore.resolveToken
+        )
+    }
+
+    package static func run(
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        now: @escaping @Sendable () -> Date = Date.init,
+        inputFD: Int32 = STDIN_FILENO,
+        writeStdout: (String) -> Void = { _ = writeUTF8($0, to: STDOUT_FILENO) },
+        writeStderr: (String) -> Void = { _ = writeUTF8($0, to: STDERR_FILENO) },
+        mcpOutputFD: Int32 = STDOUT_FILENO,
+        repositoryFactory: (@Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying)? = nil,
+        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI,
+        keychainTokenReader: @escaping MemosCredentialProvider.KeychainTokenReader
+    ) async -> Int32 {
         let redactedSecrets: [String] = [
             environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
         ].compactMap { $0 }.filter { !$0.isEmpty }
@@ -82,7 +108,8 @@ public enum CLIRunner {
         let factory: @Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying =
             repositoryFactory ?? { paths, env, bundledURL in
                 SnippetRepository(provider: MemosCredentialProvider(
-                    paths: paths, environment: env, bundledURL: bundledURL, executableValidator: executableValidator
+                    paths: paths, environment: env, bundledURL: bundledURL,
+                    executableValidator: executableValidator, keychainTokenReader: keychainTokenReader
                 ))
             }
 
@@ -477,21 +504,52 @@ public enum CLIRunner {
                     )
                     let provider = MemosCredentialProvider(
                         paths: context.paths, environment: context.environment,
-                        bundledURL: context.bundledCredentialsURL, executableValidator: executableValidator
+                        bundledURL: context.bundledCredentialsURL,
+                        executableValidator: executableValidator,
+                        keychainTokenReader: keychainTokenReader
                     )
                     let baseURL = provider.baseURL
-                    let key = baseURL.map {
-                        MCPSessionTokenBox.Key(normalizedBaseURL: $0.absoluteString, credentialFingerprint: provider.fingerprint)
+                    let key: MCPSessionTokenBox.Key?
+                    let snapshots: LibrarySnapshotCache?
+                    let request: MemosCredentialContext?
+                    let shouldCacheToken: Bool
+                    if let baseURL {
+                        if provider.usesKeychain {
+                            let liveRequest = provider.request(for: baseURL, cachedToken: nil)
+                            let liveKey = MCPSessionTokenBox.Key(
+                                normalizedBaseURL: baseURL.absoluteString,
+                                credentialFingerprint: provider.keychainSessionFingerprint(for: liveRequest.resolution)
+                            )
+                            key = liveKey
+                            snapshots = sessionTokenBox.get(for: liveKey).snapshots
+                            request = liveRequest
+                            shouldCacheToken = false
+                        } else {
+                            let cachedKey = MCPSessionTokenBox.Key(
+                                normalizedBaseURL: baseURL.absoluteString,
+                                credentialFingerprint: provider.fingerprint
+                            )
+                            key = cachedKey
+                            let cached = sessionTokenBox.get(for: cachedKey)
+                            snapshots = cached.snapshots
+                            request = provider.request(for: baseURL, cachedToken: cached.token)
+                            shouldCacheToken = true
+                        }
+                    } else {
+                        key = nil
+                        snapshots = sessionTokenBox.get(for: nil).snapshots
+                        request = nil
+                        shouldCacheToken = false
                     }
-                    let cached = sessionTokenBox.get(for: key)
-                    let request = baseURL.map { provider.request(for: $0, cachedToken: cached.token) }
                     var client = MemosClient()
                     if let key, case .resolved(let token) = request?.resolution {
-                        sessionTokenBox.set(token, for: key)
+                        if shouldCacheToken {
+                            sessionTokenBox.set(token, for: key)
+                        }
                         client = MemosClient(onUnauthorized: { sessionTokenBox.invalidate(token, for: key) })
                     }
                     return SnippetRepository(
-                        provider: provider.fixed(request), client: client, snapshotCache: cached.snapshots
+                        provider: provider.fixed(request), client: client, snapshotCache: snapshots
                     )
                 },
                 accessModeProvider: {

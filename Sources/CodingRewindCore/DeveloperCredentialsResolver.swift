@@ -296,6 +296,24 @@ public enum DeveloperCredentialsResolver {
         timeoutSeconds: TimeInterval = 10.0,
         executableValidator: ExecutableValidator = isTrustedOnePasswordCLI
     ) -> TokenResolution {
+        resolveToken(
+            paths: paths,
+            environment: environment,
+            bundledDeveloperCredentialsURL: bundledDeveloperCredentialsURL,
+            timeoutSeconds: timeoutSeconds,
+            executableValidator: executableValidator,
+            keychainTokenReader: KeychainTokenStore.resolveToken
+        )
+    }
+
+    static func resolveToken(
+        paths: StoragePaths,
+        environment: [String: String],
+        bundledDeveloperCredentialsURL: URL?,
+        timeoutSeconds: TimeInterval,
+        executableValidator: ExecutableValidator,
+        keychainTokenReader: MemosCredentialProvider.KeychainTokenReader
+    ) -> TokenResolution {
         if let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !envToken.isEmpty {
             return .resolved(envToken)
@@ -335,7 +353,8 @@ public enum DeveloperCredentialsResolver {
             }
         }
 
-        if let keychainToken = KeychainTokenStore.resolveToken(environment: environment) {
+        if let keychainToken = keychainTokenReader(environment)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !keychainToken.isEmpty {
             return .resolved(keychainToken)
         }
         return .missing
@@ -461,11 +480,14 @@ package struct MemosCredentialContext: Sendable {
 }
 
 package struct MemosCredentialProvider: Sendable {
+    package typealias KeychainTokenReader = @Sendable ([String: String]) -> String?
+
     let paths: StoragePaths
     let environment: [String: String]
     let bundledURL: URL?
     let timeoutSeconds: TimeInterval
     private let executableValidator: DeveloperCredentialsResolver.ExecutableValidator
+    private let keychainTokenReader: KeychainTokenReader
     private enum Source: Sendable {
         case live
         case fixed(MemosCredentialContext?)
@@ -478,17 +500,30 @@ package struct MemosCredentialProvider: Sendable {
         environment: [String: String],
         bundledURL: URL? = nil,
         timeoutSeconds: TimeInterval = 10,
-        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
+        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI,
+        keychainTokenReader: @escaping KeychainTokenReader = KeychainTokenStore.resolveToken
     ) {
         self.paths = paths
         self.environment = environment
         self.bundledURL = bundledURL
         self.timeoutSeconds = timeoutSeconds
         self.executableValidator = executableValidator
+        self.keychainTokenReader = keychainTokenReader
         self.source = .live
     }
 
     package var baseURL: URL? { paths.resolveMemosBaseURL(environment: environment) }
+
+    package var usesKeychain: Bool {
+        let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !envToken.isEmpty { return false }
+        if environment[StoragePaths.qaEnvironmentKey] == "1" { return true }
+        if bundledURL != nil { return false }
+        let url = paths.developerCredentialsFileURL
+        var metadata = stat()
+        return lstat(url.path, &metadata) != 0 && !FileManager.default.fileExists(atPath: url.path)
+    }
 
     package func fixed(_ context: MemosCredentialContext?) -> Self {
         var copy = self
@@ -507,14 +542,29 @@ package struct MemosCredentialProvider: Sendable {
         let resolution = cachedToken.map(DeveloperCredentialsResolver.TokenResolution.resolved)
             ?? DeveloperCredentialsResolver.resolveToken(
                 paths: paths, environment: environment, bundledDeveloperCredentialsURL: bundledURL,
-                timeoutSeconds: timeoutSeconds, executableValidator: executableValidator
+                timeoutSeconds: timeoutSeconds, executableValidator: executableValidator,
+                keychainTokenReader: keychainTokenReader
             )
         return MemosCredentialContext(baseURL: url, resolution: resolution)
     }
 
+    package func keychainSessionFingerprint(for resolution: DeveloperCredentialsResolver.TokenResolution) -> String {
+        let suffix: String
+        if case .resolved(let token) = resolution {
+            suffix = SHA256.hash(data: Data(token.utf8)).description
+        } else {
+            suffix = "missing"
+        }
+        return "\(fingerprint):\(suffix)"
+    }
+
     // The GUI already handled developer credentials at bootstrap. Never retry op here.
     func guiRequest() -> MemosCredentialContext? {
-        let resolution = KeychainTokenStore.resolveToken(environment: environment)
+        let resolution = keychainTokenReader(environment)
+            .flatMap { token in
+                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
             .map(DeveloperCredentialsResolver.TokenResolution.resolved) ?? .missing
         return baseURL.map { MemosCredentialContext(baseURL: $0, resolution: resolution) }
     }

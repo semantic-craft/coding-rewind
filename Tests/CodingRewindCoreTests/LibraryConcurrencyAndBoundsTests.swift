@@ -804,4 +804,110 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.placeRecords.map(\.id) == ["clip-keep"])
         #expect(!coord.placeRecords.contains(where: { $0.id == "clip-deleted" }))
     }
+
+    @Test("B3: Synced delete serializes behind in-flight metadata edit remoteComments so deleted card cannot resurrect in HotCache", .timeLimit(.minutes(1)))
+    func syncedDeleteSerializesBehindMetadataEditPreventingHotCacheResurrection() async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let clipID = "clip-b3-del"
+        let rawContent = "#rewind/ready #source/chatgpt\n\n> **Title:** Original Title\n> **Source:** [Chat](https://chatgpt.com/c/b3) · \(nowISO)\n\nVerbatim B3 body."
+        let store = MockMemoStore(memos: [
+            clipID: MemoWireDTO(name: "memos/\(clipID)", content: rawContent, createTime: nowISO)
+        ])
+
+        let commentsGate = ListSuspensionGate()
+        await commentsGate.arm(expectedCalls: 1)
+
+        let commentsReleased = OSAllocatedUnfairLock(initialState: false)
+        let deleteArrivedWhileCommentsBlocked = OSAllocatedUnfairLock(initialState: false)
+        let patchEntered = OSAllocatedUnfairLock(initialState: false)
+
+        ConcurrencyMockURLProtocol.register(suiteID: suiteID) { req, body in
+            let path = req.url?.path ?? ""
+            let method = req.httpMethod ?? "GET"
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.withoutEscapingSlashes]
+            if method == "GET", path == "/api/memos/\(clipID)/comments" {
+                await commentsGate.suspendIfArmed()
+                return (200, Data(#"{"memos":[],"nextPageToken":""}"#.utf8))
+            }
+            if method == "GET", path == "/api/memos/\(clipID)" {
+                if let dto = await store.memo(id: clipID) {
+                    return (200, (try? enc.encode(dto)) ?? Data())
+                }
+                return (404, Data())
+            }
+            if method == "PATCH", path == "/api/memos/\(clipID)",
+               let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let content = obj["content"] as? String {
+                patchEntered.withLock { $0 = true }
+                if let updated = await store.update(id: clipID, content: content) {
+                    return (200, (try? enc.encode(updated)) ?? Data())
+                }
+                return (404, Data())
+            }
+            if method == "DELETE", path == "/api/memos/\(clipID)" {
+                if !commentsReleased.withLock({ $0 }) {
+                    deleteArrivedWhileCommentsBlocked.withLock { $0 = true }
+                }
+                let existed = await store.delete(id: clipID)
+                return (existed ? 200 : 404, Data("{}".utf8))
+            }
+            return (404, Data())
+        }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let hotCache = HotCache(fileURL: paths.hotCacheFileURL)
+        let seededCard = try #require(MemosWireFormat.parseMemo(id: clipID, rawContent: rawContent, createdAt: now, now: now))
+        try hotCache.saveCards([seededCard], now: now)
+
+        let env = [
+            StoragePaths.qaEnvironmentKey: "1",
+            KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1",
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).concurrency.mock.local",
+            StoragePaths.memosTokenEnvironmentKey: "qa-b3-token"
+        ]
+        let editRepo = SnippetRepository(paths: paths, environment: env, client: makeClient())
+        let deleteRepo = SnippetRepository(paths: paths, environment: env, client: makeClient())
+
+        let editTask = Task {
+            try await editRepo.updateSnippetMetadata(id: "memos/\(clipID)", patch: .init(title: "Stale Title"), now: now)
+        }
+        await commentsGate.waitUntilEntered()
+        let patchDeadline = ContinuousClock.now + .seconds(5)
+        while !patchEntered.withLock({ $0 }) && ContinuousClock.now < patchDeadline {
+            await Task.yield()
+        }
+        #expect(patchEntered.withLock { $0 })
+
+        // Start synced delete while edit is suspended awaiting remoteComments right before hotCache.upsertCard.
+        let deleteTask = Task {
+            try await deleteRepo.deleteSnippet(id: clipID)
+        }
+
+        // Give deleteTask a deterministic chance to attempt entry into SnippetMutationQueue.
+        for _ in 0..<10 {
+            await Task.yield()
+        }
+        #expect(!deleteArrivedWhileCommentsBlocked.withLock { $0 })
+
+        commentsReleased.withLock { $0 = true }
+        await commentsGate.release()
+
+        _ = try await editTask.value
+        let deleteResult = try await deleteTask.value
+
+        #expect(!deleteArrivedWhileCommentsBlocked.withLock { $0 })
+        #expect(deleteResult == SnippetDeletionResult(id: clipID, deleted: true, disposition: .remoteAndLocal))
+        #expect(await store.memo(id: clipID) == nil)
+        #expect(!hotCache.loadCards(now: now).contains(where: { $0.id == clipID }))
+    }
 }

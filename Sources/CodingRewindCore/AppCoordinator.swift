@@ -2,6 +2,7 @@
 
 import Foundation
 import Observation
+import os
 
 public protocol SelectionCapturing: Sendable {
     func captureFrontmostSelection() async throws -> CapturedSelection
@@ -260,6 +261,7 @@ public final class AppCoordinator {
     public private(set) var lockedConversationCardIDs: Set<String> = []
     var deletedClipIDs: Set<String> = []
     var archivedClipIDs: Set<String> = []
+    private var inFlightDeleteCreatedRemoteIDs: [String: Set<String>] = [:]
     private var inFlightCaptureEntries: [String: OutboxEntry] = [:]
     private let pendingRemoteDeletes: PendingRemoteDeleteStore
     private let antigravityContext: AntigravityCaptureContext
@@ -958,6 +960,7 @@ public final class AppCoordinator {
                 return .queuedOffline(cardID: clientClipId)
             }
 
+            let createdRemoteIDBox = OSAllocatedUnfairLock<String?>(initialState: nil)
             do {
                 if original == nil,
                    let flushed = (try? await outbox.flush(using: memosClient, baseURL: baseURL, token: token))?.flushed,
@@ -985,7 +988,10 @@ public final class AppCoordinator {
                     sending = entry
                 }
                 let delivered = try await outbox.deliver(
-                    sending, using: memosClient, baseURL: baseURL, token: token, originalLease: originalLease
+                    sending, using: memosClient, baseURL: baseURL, token: token, originalLease: originalLease,
+                    onRemoteMemoCreated: { serverID in
+                        createdRemoteIDBox.withLock { $0 = serverID }
+                    }
                 )
                 let saved = delivered.card
                 if original != nil { try outbox.removeEntry(matching: delivered.entry) }
@@ -996,6 +1002,9 @@ public final class AppCoordinator {
                     removeSupersededProvisionalCard(clientClipId: clientClipId, savedID: saved.id)
                     await deleteMemoOrQueuePending(id: saved.id, baseURL: baseURL, token: token)
                     return .failed(.emptySelection)
+                }
+                if inFlightDeleteCreatedRemoteIDs[clientClipId] != nil {
+                    inFlightDeleteCreatedRemoteIDs[clientClipId]?.insert(saved.id)
                 }
                 let archivedDuringCreate = archivedClipIDs.contains(clientClipId)
                     || (!archivedBeforeCreate.contains(saved.id) && archivedClipIDs.contains(saved.id))
@@ -1023,13 +1032,25 @@ public final class AppCoordinator {
                 setBanner(.savedClip(sourceTitle: sourceTitle), isError: false)
                 return .saved(cardID: saved.id, sourceTitle: sourceTitle)
             } catch {
+                let createdRemoteID = createdRemoteIDBox.withLock { $0 }
                 if deletedClipIDs.contains(clientClipId) {
+                    if let createdRemoteID {
+                        deletedClipIDs.insert(createdRemoteID)
+                        removeSupersededProvisionalCard(clientClipId: clientClipId, savedID: createdRemoteID)
+                        await deleteMemoOrQueuePending(id: createdRemoteID, baseURL: baseURL, token: token)
+                    }
                     return .failed(.emptySelection)
                 }
                 if archivedClipIDs.contains(clientClipId) {
                     return .saved(cardID: clientClipId, sourceTitle: sourceTitle)
                 }
-                if original == nil { try outbox.enqueue(entry) }
+                if let createdRemoteID, inFlightDeleteCreatedRemoteIDs[clientClipId] != nil {
+                    inFlightDeleteCreatedRemoteIDs[clientClipId]?.insert(createdRemoteID)
+                }
+                if original == nil {
+                    let failedEntry = createdRemoteID.map { entry.markingRemoteMemoCreated(id: $0) } ?? entry
+                    try outbox.enqueue(failedEntry)
+                }
                 setBanner(.savedOfflineTemporaryFailure, isError: false)
                 return .queuedOffline(cardID: clientClipId)
             }
@@ -1208,6 +1229,9 @@ public final class AppCoordinator {
         }
         let flushedTargetIDs = Set(activeFlushed.map(\.card.id))
         for item in activeFlushed {
+            if inFlightDeleteCreatedRemoteIDs[item.clientClipId] != nil {
+                inFlightDeleteCreatedRemoteIDs[item.clientClipId]?.insert(item.card.id)
+            }
             reconcileIDRemap(from: item.clientClipId, to: item.card.id)
             removeObsoleteLocalRecordID(item.clientClipId, replacedBy: item.card.id)
         }
@@ -1680,14 +1704,43 @@ public final class AppCoordinator {
         var lastError: (any Error)?
 
         for card in targets {
+            inFlightDeleteCreatedRemoteIDs[card.id] = []
             do {
                 _ = try await repository.deleteSnippet(id: card.id, isOfflinePending: card.isOfflinePending)
-                deletedClipIDs.insert(card.id)
-                removeCardsFromCoordinatorState([card.id])
+                var lateRemoteIDs = inFlightDeleteCreatedRemoteIDs.removeValue(forKey: card.id) ?? []
+                let baseRemovedIDs: Set<String> = [card.id, canonicalSnippetID(for: card.id)]
+                for entry in outbox.loadEntries() where baseRemovedIDs.contains(entry.clientClipId) {
+                    if let remoteMemoID = entry.remoteMemoID {
+                        lateRemoteIDs.insert(remoteMemoID)
+                    }
+                }
+                let removedIDs = baseRemovedIDs.union(lateRemoteIDs)
+                deletedClipIDs.formUnion(removedIDs)
+                let localNotes = LocalNotesStore(fileURL: paths.localNotesFileURL)
+                for removedID in removedIDs {
+                    _ = try? outbox.removeEntry(clientClipId: removedID)
+                    _ = try? hotCache.removeCard(id: removedID)
+                    _ = try? localNotes.removeNotes(for: removedID)
+                }
+                removeCardsFromCoordinatorState(removedIDs)
+                if !lateRemoteIDs.isEmpty {
+                    if let baseURL = paths.resolveMemosBaseURL(environment: environment),
+                       let token = KeychainTokenStore.resolveToken(environment: environment) {
+                        for remoteID in lateRemoteIDs.sorted() {
+                            await deleteMemoOrQueuePending(id: remoteID, baseURL: baseURL, token: token)
+                        }
+                    } else {
+                        for remoteID in lateRemoteIDs.sorted() {
+                            try? pendingRemoteDeletes.record(remoteID)
+                        }
+                    }
+                }
                 deletedCount += 1
             } catch RewindError.missingCredentials where !card.isOfflinePending {
+                inFlightDeleteCreatedRemoteIDs.removeValue(forKey: card.id)
                 failedCount += 1
             } catch {
+                inFlightDeleteCreatedRemoteIDs.removeValue(forKey: card.id)
                 lastError = error
                 failedCount += 1
             }

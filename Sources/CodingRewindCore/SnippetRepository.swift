@@ -962,6 +962,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             )
         }
 
+        let createdRemoteIDBox = OSAllocatedUnfairLock<String?>(initialState: nil)
         do {
             let savedCard = try await client.createClip(
                 clientClipId: clientClipId,
@@ -969,7 +970,10 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 contextComment: contextComment,
                 baseURL: baseURL,
                 token: token,
-                fallbackCreatedAt: now
+                fallbackCreatedAt: now,
+                onRemoteMemoCreated: { serverID in
+                    createdRemoteIDBox.withLock { $0 = serverID }
+                }
             )
             if let hotCard = MemosWireFormat.parseMemo(
                 id: savedCard.id,
@@ -996,6 +1000,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 rawContent: rawContent,
                 conversationContext: effectiveContext,
                 contextComment: contextComment,
+                remoteMemoID: createdRemoteIDBox.withLock { $0 },
                 now: now
             )
         } catch RewindError.networkFailure {
@@ -1004,6 +1009,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 rawContent: rawContent,
                 conversationContext: effectiveContext,
                 contextComment: contextComment,
+                remoteMemoID: createdRemoteIDBox.withLock { $0 },
                 now: now
             )
         }
@@ -1293,45 +1299,79 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     func deleteSnippet(id: String, isOfflinePending: Bool) async throws -> SnippetDeletionResult {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
+        // A provisional capture can be visible before it has an outbox entry; keep fast delete outside the mutation queue.
+        if isOfflinePending || outbox.loadEntries().contains(where: { $0.clientClipId == normalizedID }) {
+            if let pendingResult = try await deletePendingSnippetIfPresent(
+                normalizedID: normalizedID,
+                allowMissingOutboxEntry: isOfflinePending
+            ) {
+                return pendingResult
+            }
+        }
+
+        return try await mutate(id: normalizedID) { targetID in
+            let lease = try outbox.beginOriginalOperation(clipID: targetID)
+            defer { lease.release() }
+            try Task.checkCancellation()
+            if let entry = outbox.loadEntries().first(where: { $0.clientClipId == targetID }) {
+                return try await deletePendingSnippet(normalizedID: targetID, entry: entry)
+            }
+            return try await deleteSyncedSnippet(normalizedID: targetID)
+        }
+    }
+
+    private func deletePendingSnippetIfPresent(
+        normalizedID: String,
+        allowMissingOutboxEntry: Bool
+    ) async throws -> SnippetDeletionResult? {
         let lease = try outbox.beginOriginalOperation(clipID: normalizedID)
         defer { lease.release() }
         try Task.checkCancellation()
         let entry = outbox.loadEntries().first { $0.clientClipId == normalizedID }
-        // A provisional capture can be visible before it has an outbox entry.
-        if isOfflinePending || entry != nil {
-            let requiresRemoteDelete = entry?.originalUploadAttempted == true
-            guard let request = provider.request() else {
-                if requiresRemoteDelete { throw RewindError.missingCredentials }
-                return try finalizePendingDeletion(id: normalizedID)
-            }
+        guard allowMissingOutboxEntry || entry != nil else { return nil }
+        return try await deletePendingSnippet(normalizedID: normalizedID, entry: entry)
+    }
 
-            let baseURL = request.baseURL
-            let token: String
-            switch request.resolution {
-            case .resolved(let resolvedToken):
-                token = resolvedToken
-            case .developerCredentialsFailed(let failure):
-                throw failure
-            case .missing:
-                if requiresRemoteDelete || isQAMode {
-                    throw RewindError.missingCredentials
-                }
-                return try finalizePendingDeletion(id: normalizedID)
-            }
-
-            do {
-                let existedRemote = try await client.deleteMemo(id: normalizedID, baseURL: baseURL, token: token)
-                return try finalizePendingDeletion(
-                    id: normalizedID,
-                    disposition: existedRemote ? .remoteAndLocal : .localPendingOnly
-                )
-            } catch let error as RewindError {
-                guard case .networkFailure = error, !requiresRemoteDelete else { throw error }
-                try Task.checkCancellation()
-                return try finalizePendingDeletion(id: normalizedID)
-            }
+    private func deletePendingSnippet(
+        normalizedID: String,
+        entry: OutboxEntry?
+    ) async throws -> SnippetDeletionResult {
+        let requiresRemoteDelete = entry?.originalUploadAttempted == true || entry?.remoteMemoCreated == true
+        let remoteDeleteID = entry?.remoteMemoID ?? normalizedID
+        guard let request = provider.request() else {
+            if requiresRemoteDelete { throw RewindError.missingCredentials }
+            return try finalizePendingDeletion(id: normalizedID)
         }
 
+        let baseURL = request.baseURL
+        let token: String
+        switch request.resolution {
+        case .resolved(let resolvedToken):
+            token = resolvedToken
+        case .developerCredentialsFailed(let failure):
+            throw failure
+        case .missing:
+            if requiresRemoteDelete || isQAMode {
+                throw RewindError.missingCredentials
+            }
+            return try finalizePendingDeletion(id: normalizedID)
+        }
+
+        do {
+            let existedRemote = try await client.deleteMemo(id: remoteDeleteID, baseURL: baseURL, token: token)
+            return try finalizePendingDeletion(
+                id: normalizedID,
+                remoteID: remoteDeleteID,
+                disposition: existedRemote ? .remoteAndLocal : .localPendingOnly
+            )
+        } catch let error as RewindError {
+            guard case .networkFailure = error, !requiresRemoteDelete else { throw error }
+            try Task.checkCancellation()
+            return try finalizePendingDeletion(id: normalizedID)
+        }
+    }
+
+    private func deleteSyncedSnippet(normalizedID: String) async throws -> SnippetDeletionResult {
         guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }
@@ -1517,12 +1557,17 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     private func finalizePendingDeletion(
         id normalizedID: String,
+        remoteID: String? = nil,
         disposition: SnippetDeletionDisposition = .localPendingOnly
     ) throws -> SnippetDeletionResult {
         try outbox.removeEntry(clientClipId: normalizedID)
         invalidateSnapshotCache()
         _ = try? hotCache.removeCard(id: normalizedID)
         _ = try? localNotesStore.removeNotes(for: normalizedID)
+        if let remoteID, remoteID != normalizedID {
+            _ = try? hotCache.removeCard(id: remoteID)
+            _ = try? localNotesStore.removeNotes(for: remoteID)
+        }
         return SnippetDeletionResult(id: normalizedID, deleted: true, disposition: disposition)
     }
 
@@ -1531,14 +1576,16 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         rawContent: String,
         conversationContext: CaptureContext?,
         contextComment: String?,
+        remoteMemoID: String? = nil,
         now: Date
     ) throws -> SnippetRecord {
-        let entry = OutboxEntry(
+        let baseEntry = OutboxEntry(
             clientClipId: clientClipId,
             memoContent: rawContent,
             commentContent: contextComment,
             createdAt: now
         )
+        let entry = remoteMemoID.map { baseEntry.markingRemoteMemoCreated(id: $0) } ?? baseEntry
         try outbox.enqueue(entry)
         if let hotCard = MemosWireFormat.parseMemo(
             id: clientClipId,

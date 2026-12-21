@@ -460,6 +460,9 @@ public struct OutboxEntry: Codable, Equatable, Sendable {
     public let createdAt: Date
     public let original: ClipOriginal?
     public private(set) var originalUploadAttempted: Bool?
+    public private(set) var remoteMemoID: String?
+
+    public var remoteMemoCreated: Bool { remoteMemoID != nil }
 
     public init(
         clientClipId: String, memoContent: String, commentContent: String?,
@@ -478,12 +481,30 @@ public struct OutboxEntry: Codable, Equatable, Sendable {
         return entry
     }
 
+    func markingRemoteMemoCreated(id: String) -> Self {
+        var entry = self
+        entry.remoteMemoID = id
+        return entry
+    }
+
+    fileprivate func matchesExcludingConcurrentDeliveryFlags(_ expected: Self) -> Bool {
+        clientClipId == expected.clientClipId &&
+        createdAt == expected.createdAt &&
+        original == expected.original &&
+        memoContent.utf8.elementsEqual(expected.memoContent.utf8) &&
+        commentContent.map { Data($0.utf8) } == expected.commentContent.map { Data($0.utf8) } &&
+        (originalUploadAttempted == expected.originalUploadAttempted
+            || (expected.original != nil && expected.originalUploadAttempted == nil && originalUploadAttempted == true)) &&
+        (remoteMemoID == expected.remoteMemoID || (expected.remoteMemoID == nil && remoteMemoID != nil))
+    }
+
     fileprivate var persistedSnapshot: Self {
         var entry = Self(
             clientClipId: clientClipId, memoContent: memoContent, commentContent: commentContent,
             createdAt: Date(timeIntervalSince1970: floor(createdAt.timeIntervalSince1970)), original: original
         )
         entry.originalUploadAttempted = originalUploadAttempted
+        entry.remoteMemoID = remoteMemoID
         return entry
     }
 
@@ -492,6 +513,7 @@ public struct OutboxEntry: Codable, Equatable, Sendable {
         lhs.createdAt == rhs.createdAt &&
         lhs.original == rhs.original &&
         lhs.originalUploadAttempted == rhs.originalUploadAttempted &&
+        lhs.remoteMemoID == rhs.remoteMemoID &&
         lhs.memoContent.utf8.elementsEqual(rhs.memoContent.utf8) &&
         lhs.commentContent.map { Data($0.utf8) } == rhs.commentContent.map { Data($0.utf8) }
     }
@@ -686,9 +708,13 @@ public struct OfflineOutbox: Sendable {
             var existing = try readEntries()
             if let idx = existing.firstIndex(where: { $0.clientClipId == entry.clientClipId }) {
                 let previous = existing[idx]
-                existing[idx] = previous.originalUploadAttempted == true && previous.original == entry.original
+                var merged = previous.originalUploadAttempted == true && previous.original == entry.original
                     ? entry.markingOriginalUploadAttempt()
                     : entry
+                if merged.remoteMemoID == nil, let prevRemoteID = previous.remoteMemoID {
+                    merged = merged.markingRemoteMemoCreated(id: prevRemoteID)
+                }
+                existing[idx] = merged
             } else {
                 existing.append(entry)
             }
@@ -716,12 +742,16 @@ public struct OfflineOutbox: Sendable {
         try SidecarFileLock.withFileLock(at: fileURL) {
             var entries = try readEntries()
             guard let index = entries.firstIndex(where: {
-                $0 == original || (original.original != nil && $0 == original.markingOriginalUploadAttempt())
+                $0 == original || $0.matchesExcludingConcurrentDeliveryFlags(original)
             }) else {
                 throw RewindError.snippetNotFound(original.clientClipId)
             }
-            entries[index] = entries[index].originalUploadAttempted == true
+            var merged = entries[index].originalUploadAttempted == true
                 ? updated.markingOriginalUploadAttempt() : updated
+            if let remoteID = entries[index].remoteMemoID ?? updated.remoteMemoID {
+                merged = merged.markingRemoteMemoCreated(id: remoteID)
+            }
+            entries[index] = merged
             try writeEntries(entries)
         }
     }
@@ -730,7 +760,11 @@ public struct OfflineOutbox: Sendable {
         let snapshot = entry.persistedSnapshot
         try SidecarFileLock.withFileLock(at: fileURL) {
             let current = try readEntries()
-            let remaining = current.filter { $0 != snapshot }
+            let remaining = current.filter {
+                !($0 == snapshot
+                    || $0.matchesExcludingConcurrentDeliveryFlags(snapshot)
+                    || snapshot.matchesExcludingConcurrentDeliveryFlags($0))
+            }
             if remaining.count != current.count {
                 try writeEntries(remaining)
             }
@@ -753,9 +787,22 @@ public struct OfflineOutbox: Sendable {
         return OriginalOperationLease(fd: fd, clipID: clipID)
     }
 
+    private func markRemoteMemoCreated(matching entry: OutboxEntry, remoteMemoID: String) throws {
+        let snapshot = entry.persistedSnapshot
+        let marked = snapshot.markingRemoteMemoCreated(id: remoteMemoID)
+        guard snapshot != marked else { return }
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var current = try readEntries()
+            guard let index = current.firstIndex(where: { $0 == snapshot }) else { return }
+            current[index] = marked
+            try writeEntries(current)
+        }
+    }
+
     func deliver(
         _ entry: OutboxEntry, using client: MemosClient, baseURL: URL, token: String,
-        originalLease: OriginalOperationLease? = nil
+        originalLease: OriginalOperationLease? = nil,
+        onRemoteMemoCreated: (@Sendable (String) -> Void)? = nil
     ) async throws -> (entry: OutboxEntry, card: RewindCard) {
         let ownedLease = (entry.original != nil && originalLease?.clipID != entry.clientClipId)
             ? try beginOriginalOperation(clipID: entry.clientClipId)
@@ -777,6 +824,7 @@ public struct OfflineOutbox: Sendable {
         } else {
             entry
         }
+        let createdRemoteIDBox = OSAllocatedUnfairLock<String?>(initialState: sending.remoteMemoID)
         let card = try await client.createClip(
             clientClipId: sending.clientClipId,
             content: sending.memoContent,
@@ -784,9 +832,15 @@ public struct OfflineOutbox: Sendable {
             baseURL: baseURL,
             token: token,
             fallbackCreatedAt: sending.createdAt,
-            original: sending.original
+            original: sending.original,
+            onRemoteMemoCreated: { serverID in
+                createdRemoteIDBox.withLock { $0 = serverID }
+                onRemoteMemoCreated?(serverID)
+                _ = try? self.markRemoteMemoCreated(matching: sending, remoteMemoID: serverID)
+            }
         )
-        return (sending, card)
+        let finalEntry = createdRemoteIDBox.withLock { $0 }.map { sending.markingRemoteMemoCreated(id: $0) } ?? sending
+        return (finalEntry, card)
     }
 
     @discardableResult
@@ -813,7 +867,12 @@ public struct OfflineOutbox: Sendable {
 
         let remaining = try SidecarFileLock.withFileLock(at: fileURL) {
             let current = try readEntries()
-            let remaining = current.filter { sentEntries[$0.clientClipId] != $0 }
+            let remaining = current.filter { entry in
+                guard let sent = sentEntries[entry.clientClipId]?.persistedSnapshot else { return true }
+                return !(entry == sent
+                    || entry.matchesExcludingConcurrentDeliveryFlags(sent)
+                    || sent.matchesExcludingConcurrentDeliveryFlags(entry))
+            }
             if remaining.count != current.count {
                 try writeEntries(remaining)
             }

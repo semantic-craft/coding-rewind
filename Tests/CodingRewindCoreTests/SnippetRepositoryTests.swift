@@ -3,6 +3,7 @@
 @testable import CodingRewindCore
 import Darwin
 import Foundation
+import os
 import Testing
 
 private struct SnippetProtocolBox<T>: @unchecked Sendable {
@@ -975,6 +976,77 @@ struct SnippetRepositoryTests {
                 _ = try await onlineRepo.deleteSnippet(id: badID)
             }
         }
+    }
+
+    @Test("B2: createSnippet with memo 200 and failing context comment marks remoteMemoID and rejects offline delete")
+    func createSnippetPartialContextFailureRequiresRemoteDeleteConfirmation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let suiteID = UUID().uuidString.lowercased()
+        defer { SnippetMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date(timeIntervalSince1970: 1_763_900_000)
+        let isoNow = MemosWireFormat.formatISO8601UTC(now)
+        let offline = OSAllocatedUnfairLock(initialState: false)
+        let deletedPaths = OSAllocatedUnfairLock(initialState: [String]())
+
+        SnippetMockURLProtocol.register(suiteID: suiteID) { req, bodyData in
+            let path = req.url?.path ?? ""
+            if req.httpMethod == "POST", path == "/api/memos" {
+                let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let content = obj["content"] as? String ?? ""
+                let dto = MemoWireDTO(name: "memos/srv-repo-b2", content: content, createTime: isoNow)
+                return (200, encodeJSON(dto))
+            }
+            if req.httpMethod == "POST", path == "/api/memos/srv-repo-b2/comments" {
+                return (-1, Data())
+            }
+            if req.httpMethod == "DELETE", path.hasPrefix("/api/memos/") {
+                if offline.withLock({ $0 }) { return (-1, Data()) }
+                deletedPaths.withLock { $0.append(path) }
+                return (200, Data("{}".utf8))
+            }
+            return (404, Data())
+        }
+
+        let env = [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).snippet.mock.local",
+            StoragePaths.memosTokenEnvironmentKey: "token",
+            StoragePaths.qaEnvironmentKey: "1"
+        ]
+        let repo = SnippetRepository(paths: paths, environment: env, client: makeMockClient())
+        let created = try await repo.createSnippet(
+            SnippetCreateInput(
+                text: "Repo B2 body",
+                conversationContext: CaptureContext(
+                    sessionTitle: "B2 Session",
+                    prompt: "Why failed?",
+                    recentTurns: [ConversationTurn(role: "User", text: "Why failed?")]
+                )
+            ),
+            now: now
+        )
+        #expect(created.dataOrigin == .offlinePending)
+        let outbox = OfflineOutbox(fileURL: paths.outboxFileURL)
+        let entry = try #require(outbox.loadEntries().first { $0.clientClipId == created.id })
+        #expect(entry.remoteMemoCreated)
+        #expect(entry.remoteMemoID == "srv-repo-b2")
+
+        offline.withLock { $0 = true }
+        await #expect(throws: RewindError.self) {
+            _ = try await repo.deleteSnippet(id: created.id)
+        }
+        #expect(outbox.loadEntries().contains { $0.clientClipId == created.id })
+
+        offline.withLock { $0 = false }
+        let deleted = try await repo.deleteSnippet(id: created.id)
+        #expect(deleted == SnippetDeletionResult(id: created.id, deleted: true, disposition: .remoteAndLocal))
+        #expect(deletedPaths.withLock { $0 == ["/api/memos/srv-repo-b2"] })
+        #expect(outbox.loadEntries().isEmpty)
     }
 }
 
