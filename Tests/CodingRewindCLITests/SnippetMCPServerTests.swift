@@ -5,6 +5,7 @@ import CodingRewindCore
 import Darwin
 import Foundation
 import Testing
+import os
 
 @Suite("CodingRewind Embedded MCP Server Suite")
 struct SnippetMCPServerTests {
@@ -414,7 +415,7 @@ struct SnippetMCPServerTests {
     }
 
     @Test("MCP refreshes credentials after a URL change, credential file change or removal, or HTTP 401", arguments: ["url", "changed", "removed", "unauthorized"])
-    func mcpInvalidatesCachedCredentials(change: String) async throws {
+    func testBackendConsolidationMCPInvalidatesCachedCredentials(change: String) async throws {
         let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let paths = try StoragePaths(dataDirectoryURL: dir)
@@ -429,13 +430,24 @@ struct SnippetMCPServerTests {
         let memo = MemoWireDTO(name: "memos/memo", content: "#rewind/ready #source/macos\n\nClip")
         let memoData = try JSONEncoder().encode(memo)
         let commentsData = Data(#"{"memos":[]}"#.utf8)
+        let listRequests = OSAllocatedUnfairLock(initialState: [String]())
+        let page = Data(#"{"memos":[],"nextPageToken":""}"#.utf8)
         let newHost = try LoopbackMemosHTTPServer { req in
             #expect(req.authorization == "Bearer new-token")
             guard req.authorization == "Bearer new-token" else { return (401, Data()) }
+            if req.target.hasPrefix("/api/memos?") {
+                listRequests.withLock { $0.append("new") }
+                return (200, page)
+            }
             return (200, req.target.hasPrefix("/api/memos/memo/comments?") ? commentsData : memoData)
         }
         defer { newHost.shutdown() }
         let oldHost = try LoopbackMemosHTTPServer { req in
+            if req.target.hasPrefix("/api/memos?") {
+                #expect(req.authorization == "Bearer old-token" || req.authorization == "Bearer new-token")
+                listRequests.withLock { $0.append(req.authorization == "Bearer old-token" ? "old" : "new") }
+                return (200, page)
+            }
             if req.target.hasPrefix("/api/memos/memo/comments?") { return (200, commentsData) }
             if (try? String(contentsOf: tokenFile, encoding: .utf8)) == "old-token" {
                 #expect(req.authorization == "Bearer old-token")
@@ -464,7 +476,9 @@ struct SnippetMCPServerTests {
         let input = Pipe()
         let output = Pipe()
         let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_snippet","arguments":{"id":"memo"}}}"# + "\n"
-        try input.fileHandleForWriting.write(contentsOf: Data((request + request).utf8))
+        let list = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_snippets","arguments":{}}}"# + "\n"
+        let requests = change == "removed" ? request + request : list + list + request + request + list
+        try input.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
         try input.fileHandleForWriting.close()
         let exit = await CLIRunner.run(
             arguments: ["coding-rewind", "mcp", "--data-dir", dir.path],
@@ -485,7 +499,12 @@ struct SnippetMCPServerTests {
             }
             return isError
         }
-        #expect(errors == [change == "unauthorized", change == "removed"])
+        if change == "removed" {
+            #expect(errors == [false, true])
+        } else {
+            #expect(errors == [false, false, change == "unauthorized", false, false])
+            #expect(listRequests.withLock { $0 } == ["old", "new"])
+        }
     }
 
     @Test("Real coding-rewind CLI and MCP subprocesses integrate with live SnippetRepository pagination, >72h/synthesized queries, verbatim archive, and credential isolation")

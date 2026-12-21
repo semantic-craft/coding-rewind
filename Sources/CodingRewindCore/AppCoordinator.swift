@@ -222,11 +222,14 @@ public final class AppCoordinator {
     private let hostChannels: [ConversationHost: ConversationHostChannel]
     public var conversationHost: ConversationHost = .antigravity {
         didSet {
-            do { try AtomicFile.writeData(JSONEncoder().encode(conversationHost), to: conversationHostURL) }
-            catch { setErrorBanner(error) }
+            do {
+                try SidecarFileLock.withFileLock(at: conversationHostURL) {
+                    try SidecarFile.write(JSONEncoder().encode(conversationHost), to: conversationHostURL)
+                }
+            } catch { setErrorBanner(error) }
         }
     }
-    private var conversationHostURL: URL { paths.dataDirectoryURL.appendingPathComponent("conversation-host.json") }
+    private let conversationHostURL: URL
     public private(set) var activeConversationHost: ConversationHost?
     public private(set) var confirmedConversation: ConversationReference?
     public private(set) var conversationDraft: ConversationDraft?
@@ -258,9 +261,7 @@ public final class AppCoordinator {
     var deletedClipIDs: Set<String> = []
     var archivedClipIDs: Set<String> = []
     private var inFlightCaptureEntries: [String: OutboxEntry] = [:]
-    private var pendingRemoteDeletesURL: URL {
-        paths.dataDirectoryURL.appendingPathComponent("pending-remote-deletes.json", isDirectory: false)
-    }
+    private let pendingRemoteDeletes: PendingRemoteDeleteStore
     private var pendingRemoteDeleteIDs: Set<String> = []
     private let antigravityContext: AntigravityCaptureContext
     private let capturePreferences: @MainActor () -> CapturePreferences
@@ -378,6 +379,17 @@ public final class AppCoordinator {
         antigravityDiagnosticsProvider: (@Sendable ([String: String]) -> AntigravityRuntimeDiagnostics)? = nil,
         capturePreferences: @escaping @MainActor () -> CapturePreferences = { CapturePreferences() }
     ) throws {
+        let hostURL = paths.dataDirectoryURL.appendingPathComponent("conversation-host.json")
+        self.conversationHostURL = hostURL
+        self.conversationHost = try SidecarFileLock.withFileLock(at: hostURL) {
+            guard let data = try SidecarFile.read(at: hostURL, maxBytes: 64 * 1024) else { return .antigravity }
+            let host = try JSONDecoder().decode(ConversationHost.self, from: data)
+            if (try? JSONDecoder().decode(String.self, from: data)) == "codex" {
+                try SidecarFile.write(JSONEncoder().encode(host), to: hostURL)
+            }
+            return host
+        }
+        self.pendingRemoteDeletes = PendingRemoteDeleteStore(paths: paths)
         self.paths = paths
         self.environment = environment
         self.memosClient = memosClient
@@ -443,27 +455,14 @@ public final class AppCoordinator {
         self.antigravityContext = antigravityContext
         self.capturePreferences = capturePreferences
         self.capturer = capturer
-        if FileManager.default.fileExists(atPath: pendingRemoteDeletesURL.path),
-           let pendingData = try? Data(contentsOf: pendingRemoteDeletesURL),
-           let pendingIDs = try? JSONDecoder().decode([String].self, from: pendingData) {
-            pendingRemoteDeleteIDs = Set(pendingIDs)
-            deletedClipIDs.formUnion(pendingRemoteDeleteIDs)
-        }
+        pendingRemoteDeleteIDs = (try? pendingRemoteDeletes.load()) ?? []
+        deletedClipIDs.formUnion(pendingRemoteDeleteIDs)
         self.cards = Self.mergeCards(
             cached: hotCache.loadCards().filter { !deletedClipIDs.contains($0.id) },
             pendingOutbox: activeOutboxEntries()
         )
         self.focusedCardID = self.cards.first?.id
         self.places = PlacesCache(fileURL: paths.placesCacheFileURL).load()
-        if FileManager.default.fileExists(atPath: conversationHostURL.path) {
-            let hostData = try Data(contentsOf: conversationHostURL)
-            let rawHostString = try? JSONDecoder().decode(String.self, from: hostData)
-            let decodedHost = try JSONDecoder().decode(ConversationHost.self, from: hostData)
-            conversationHost = decodedHost
-            if rawHostString == "codex" {
-                try AtomicFile.writeData(JSONEncoder().encode(decodedHost), to: conversationHostURL)
-            }
-        }
         if let (host, _, current, receipt) = try activeConversation(clearingTerminalFailures: true) {
             activeConversationHost = host
             checkedCardIDs = Set(current.cardIDs)
@@ -1101,8 +1100,9 @@ public final class AppCoordinator {
             let fetchedCards: [RewindCard]
             if includeLibrary {
                 let repository = SnippetRepository(
-                    paths: paths, environment: environment, client: memosClient,
-                    preResolvedBaseURL: baseURL, preResolvedToken: .resolved(token)
+                    provider: MemosCredentialProvider(paths: paths, environment: environment)
+                        .fixed(MemosCredentialContext(baseURL: baseURL, resolution: .resolved(token))),
+                    client: memosClient
                 )
                 guard let snapshot = try await refreshLibrarySnapshot(using: repository) else { return }
                 if case .offlineFallback(let reason) = snapshot.resolution {
@@ -1151,25 +1151,16 @@ public final class AppCoordinator {
 
     private func recordPendingRemoteDelete(_ id: String) {
         deletedClipIDs.insert(id)
-        guard pendingRemoteDeleteIDs.insert(id).inserted else { return }
-        persistPendingRemoteDeletes()
+        pendingRemoteDeleteIDs.insert(id)
+        do { try pendingRemoteDeletes.record(id) }
+        catch { setErrorBanner(error) }
     }
 
     private func clearPendingRemoteDelete(_ id: String) {
+        // A late create response must not cancel another instance's newly queued delete.
         guard pendingRemoteDeleteIDs.remove(id) != nil else { return }
-        persistPendingRemoteDeletes()
-    }
-
-    private func persistPendingRemoteDeletes() {
-        if pendingRemoteDeleteIDs.isEmpty {
-            if FileManager.default.fileExists(atPath: pendingRemoteDeletesURL.path) {
-                try? FileManager.default.removeItem(at: pendingRemoteDeletesURL)
-            }
-            return
-        }
-        if let data = try? JSONEncoder().encode(pendingRemoteDeleteIDs.sorted()) {
-            try? AtomicFile.writeData(data, to: pendingRemoteDeletesURL, permissions: 0o600)
-        }
+        do { try pendingRemoteDeletes.clear(id) }
+        catch { setErrorBanner(error) }
     }
 
     private func removeSupersededProvisionalCard(clientClipId: String, savedID: String) {

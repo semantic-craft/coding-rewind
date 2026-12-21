@@ -604,15 +604,13 @@ public protocol SnippetQuerying: Sendable {
 }
 
 public struct SnippetRepository: SnippetQuerying, Sendable {
-    public let paths: StoragePaths
-    public let environment: [String: String]
-    public let bundledDeveloperCredentialsURL: URL?
-    public let client: MemosClient
-    public let credentialTimeoutSeconds: TimeInterval
-    private let preResolvedBaseURL: URL?
-    private let preResolvedToken: DeveloperCredentialsResolver.TokenResolution?
+    private let provider: MemosCredentialProvider
     private let snapshotCache: LibrarySnapshotCache?
-    private let executableValidator: DeveloperCredentialsResolver.ExecutableValidator
+    public var paths: StoragePaths { provider.paths }
+    public var environment: [String: String] { provider.environment }
+    public var bundledDeveloperCredentialsURL: URL? { provider.bundledURL }
+    public var credentialTimeoutSeconds: TimeInterval { provider.timeoutSeconds }
+    public let client: MemosClient
 
     private var outbox: OfflineOutbox {
         OfflineOutbox(fileURL: paths.outboxFileURL)
@@ -630,10 +628,6 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         PlacesCache(fileURL: paths.placesCacheFileURL)
     }
 
-    private var memosBaseURL: URL? {
-        preResolvedBaseURL ?? paths.resolveMemosBaseURL(environment: environment)
-    }
-
     private var isQAMode: Bool {
         environment[StoragePaths.qaEnvironmentKey] == "1"
     }
@@ -645,54 +639,43 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         client: MemosClient = MemosClient()
     ) {
         self.init(
-            paths: paths,
-            environment: environment,
-            bundledDeveloperCredentialsURL: bundledDeveloperCredentialsURL,
-            client: client,
-            credentialTimeoutSeconds: 10.0,
-            preResolvedToken: nil
+            provider: MemosCredentialProvider(
+                paths: paths, environment: environment, bundledURL: bundledDeveloperCredentialsURL
+            ),
+            client: client
+        )
+    }
+
+    init(
+        paths: StoragePaths,
+        environment: [String: String],
+        bundledDeveloperCredentialsURL: URL? = nil,
+        client: MemosClient,
+        credentialTimeoutSeconds: TimeInterval = 10,
+        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator
+    ) {
+        self.init(
+            provider: MemosCredentialProvider(
+                paths: paths, environment: environment, bundledURL: bundledDeveloperCredentialsURL,
+                timeoutSeconds: credentialTimeoutSeconds, executableValidator: executableValidator
+            ),
+            client: client
         )
     }
 
     package init(
-        paths: StoragePaths,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        bundledDeveloperCredentialsURL: URL? = nil,
+        provider: MemosCredentialProvider,
         client: MemosClient = MemosClient(),
-        credentialTimeoutSeconds: TimeInterval = 10.0,
-        preResolvedBaseURL: URL? = nil,
-        preResolvedToken: DeveloperCredentialsResolver.TokenResolution? = nil,
-        snapshotCache: LibrarySnapshotCache? = nil,
-        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI
+        snapshotCache: LibrarySnapshotCache? = nil
     ) {
-        self.paths = paths
-        self.environment = environment
-        self.bundledDeveloperCredentialsURL = bundledDeveloperCredentialsURL
+        self.provider = provider
         self.client = client
-        self.credentialTimeoutSeconds = credentialTimeoutSeconds
-        self.preResolvedBaseURL = preResolvedBaseURL
-        self.preResolvedToken = preResolvedToken
         self.snapshotCache = snapshotCache
-        self.executableValidator = executableValidator
     }
 
     var hasRemoteCredentials: Bool {
-        guard memosBaseURL != nil,
-              case .resolved = resolveToken() else { return false }
+        guard case .resolved = provider.request()?.resolution else { return false }
         return true
-    }
-
-    private func resolveToken() -> DeveloperCredentialsResolver.TokenResolution {
-        if let preResolvedToken {
-            return preResolvedToken
-        }
-        return DeveloperCredentialsResolver.resolveToken(
-            paths: paths,
-            environment: environment,
-            bundledDeveloperCredentialsURL: bundledDeveloperCredentialsURL,
-            timeoutSeconds: credentialTimeoutSeconds,
-            executableValidator: executableValidator
-        )
     }
 
     public func listSnippets(_ query: SnippetQuery = SnippetQuery(), now: Date = Date()) async throws -> SnippetQueryResult {
@@ -714,11 +697,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     private func loadLibrarySnapshot(now: Date, updateHotCache: Bool = false) async throws -> LibrarySnapshot {
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             return buildLibrarySnapshot(now: now, resolution: .localOnly)
         }
+        let baseURL = request.baseURL
         let token: String
-        switch resolveToken() {
+        switch request.resolution {
         case .resolved(let resolvedToken):
             token = resolvedToken
         case .developerCredentialsFailed(let failure):
@@ -733,8 +717,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         if !updateHotCache, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
             return cached.snapshot
         }
-        let previousPlaces = try? Data(contentsOf: paths.placesCacheFileURL)
-        let previousCards = updateHotCache ? (try? Data(contentsOf: paths.hotCacheFileURL)) : nil
+        let previousPlaces = try? SidecarFile.read(at: paths.placesCacheFileURL)
+        let previousCards = updateHotCache ? (try? SidecarFile.read(at: paths.hotCacheFileURL)) : nil
         do {
             let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
             let snapshot = buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
@@ -752,12 +736,13 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public func getSnippet(id: String, includeContext: Bool = true, now: Date = Date()) async throws -> SnippetRecord {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             return try loadLocalSnippet(id: normalizedID, includeContext: includeContext, now: now)
         }
 
+        let baseURL = request.baseURL
         let token: String
-        switch resolveToken() {
+        switch request.resolution {
         case .resolved(let resolvedToken):
             token = resolvedToken
         case .developerCredentialsFailed(let failure):
@@ -871,7 +856,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
         invalidateSnapshotCache()
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             return try enqueueLocalCreatedClip(
                 clientClipId: clientClipId,
                 rawContent: rawContent,
@@ -881,8 +866,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             )
         }
 
+        let baseURL = request.baseURL
         let token: String
-        switch resolveToken() {
+        switch request.resolution {
         case .resolved(let resolvedToken):
             token = resolvedToken
         case .developerCredentialsFailed(let failure):
@@ -992,19 +978,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
         invalidateSnapshotCache()
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             return try updateLocalSnippetMetadata(id: normalizedID, patch: effectivePatch, now: now)
         }
 
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            throw failure
-        case .missing:
-            throw RewindError.missingCredentials
-        }
+        let baseURL = request.baseURL
+        let token = try request.requiredToken()
 
         let (targetID, content, record, _) = try await loadSnippetForMutation(
             id: normalizedID, baseURL: baseURL, token: token, now: now
@@ -1087,7 +1066,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
         let commentID = MemosWireFormat.makeNoteCommentID(snippetID: normalizedID, now: now)
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             _ = try loadLocalSnippet(id: normalizedID, includeContext: true, now: now)
             guard let localNote = MemosWireFormat.parseNoteComment(
                 id: commentID,
@@ -1100,15 +1079,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             return try loadLocalSnippet(id: normalizedID, includeContext: true, now: now)
         }
 
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            throw failure
-        case .missing:
-            throw RewindError.missingCredentials
-        }
+        let baseURL = request.baseURL
+        let token = try request.requiredToken()
 
         let (targetID, _, record, _) = try await loadSnippetForMutation(
             id: normalizedID, baseURL: baseURL, token: token, now: now
@@ -1141,19 +1113,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     ) async throws -> (record: SnippetRecord, deliveredCapture: OutboxEntry?) {
         let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }
 
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            throw failure
-        case .missing:
-            throw RewindError.missingCredentials
-        }
+        let baseURL = request.baseURL
+        let token = try request.requiredToken()
 
         let (targetID, content, record, deliveredCapture) = try await loadSnippetForMutation(
             id: normalizedID, baseURL: baseURL, token: token, now: Date(), pendingCapture: pendingCapture
@@ -1217,13 +1182,14 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         defer { lease.release() }
         if let entry = outbox.loadEntries().first(where: { $0.clientClipId == normalizedID }) {
             let requiresRemoteDelete = entry.originalUploadAttempted == true
-            guard let baseURL = memosBaseURL else {
+            guard let request = provider.request() else {
                 if requiresRemoteDelete { throw RewindError.missingCredentials }
                 return try finalizePendingDeletion(id: normalizedID)
             }
 
+            let baseURL = request.baseURL
             let token: String
-            switch resolveToken() {
+            switch request.resolution {
             case .resolved(let resolvedToken):
                 token = resolvedToken
             case .developerCredentialsFailed(let failure):
@@ -1247,19 +1213,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             }
         }
 
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }
 
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            throw failure
-        case .missing:
-            throw RewindError.missingCredentials
-        }
+        let baseURL = request.baseURL
+        let token = try request.requiredToken()
 
         let existedRemote = try await client.deleteMemo(id: normalizedID, baseURL: baseURL, token: token)
         _ = try? outbox.removeEntry(clientClipId: normalizedID)
@@ -1281,18 +1240,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func upsertPlace(_ place: PlaceRecord) async throws -> PlaceRecord {
-        guard let baseURL = memosBaseURL else {
+        guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }
-        let token: String
-        switch resolveToken() {
-        case .resolved(let resolvedToken):
-            token = resolvedToken
-        case .developerCredentialsFailed(let failure):
-            throw failure
-        case .missing:
-            throw RewindError.missingCredentials
-        }
+        let baseURL = request.baseURL
+        let token = try request.requiredToken()
 
         let memoID = place.ref.memoID
         let savedContent: String

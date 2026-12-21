@@ -205,7 +205,7 @@ public struct StoragePaths: Equatable, Sendable {
     }
 
     private func updateDiskConfig(_ mutate: (inout DiskConfig) -> Void) throws {
-        try OfflineOutbox.withFileLock(at: configFileURL) {
+        try SidecarFileLock.withFileLock(at: configFileURL) {
             var disk = readDiskConfig().config
             mutate(&disk)
             let encoder = JSONEncoder()
@@ -521,6 +521,97 @@ final class OriginalOperationLease: Sendable {
     }
 }
 
+enum SidecarFileLock {
+    static func withFileLock<T>(at fileURL: URL, _ operation: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lockURL = fileURL.appendingPathExtension("lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid() else {
+            throw RewindError.ioError("unsafe lock file(\(lockURL.lastPathComponent))")
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw RewindError.ioError("flock errno=\(errno)")
+        }
+        defer { _ = flock(fd, LOCK_UN) }
+        return try operation()
+    }
+}
+
+enum SidecarFile {
+    // The outbox can contain 64 MiB of originals before Base64 and JSON escaping.
+    static let maxBytes = 256 * 1024 * 1024
+
+    /// Only absence is nil. Mutating callers must propagate unsafe or oversized reads.
+    static func read(at url: URL, maxBytes: Int = SidecarFile.maxBytes) throws -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw RewindError.ioError("open(\(url.lastPathComponent)) errno=\(errno)")
+        }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(),
+              st.st_size <= maxBytes,
+              let data = StoragePaths.readRegularFileDescriptor(fd, maxBytes: maxBytes) else {
+            throw RewindError.ioError("Unsafe or unreadable sidecar: \(url.lastPathComponent)")
+        }
+        return data
+    }
+
+    static func write(_ data: Data, to url: URL) throws {
+        guard data.count <= maxBytes else {
+            throw RewindError.ioError("Sidecar exceeds size limit: \(url.lastPathComponent)")
+        }
+        try AtomicFile.writeData(data, to: url, permissions: 0o600)
+    }
+}
+
+struct PendingRemoteDeleteStore: Sendable {
+    private let fileURL: URL
+
+    init(paths: StoragePaths) {
+        fileURL = paths.dataDirectoryURL.appendingPathComponent("pending-remote-deletes.json")
+    }
+
+    func load() throws -> Set<String> {
+        try SidecarFileLock.withFileLock(at: fileURL) { try readLocked() }
+    }
+
+    func record(_ id: String) throws {
+        try update { $0.insert(id).inserted }
+    }
+
+    func clear(_ id: String) throws {
+        try update { $0.remove(id) != nil }
+    }
+
+    private func readLocked() throws -> Set<String> {
+        guard let data = try SidecarFile.read(at: fileURL) else { return [] }
+        return try JSONDecoder().decode(Set<String>.self, from: data)
+    }
+
+    private func update(_ mutate: (inout Set<String>) -> Bool) throws {
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var ids = try readLocked()
+            guard mutate(&ids) else { return }
+            if ids.isEmpty {
+                try FileManager.default.removeItem(at: fileURL)
+            } else {
+                try SidecarFile.write(JSONEncoder().encode(ids.sorted()), to: fileURL)
+            }
+        }
+    }
+}
+
 public struct OfflineOutbox: Sendable {
     public let fileURL: URL
 
@@ -529,7 +620,11 @@ public struct OfflineOutbox: Sendable {
     }
 
     public func loadEntries() -> [OutboxEntry] {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+        (try? readEntries()) ?? []
+    }
+
+    private func readEntries() throws -> [OutboxEntry] {
+        guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
             return []
         }
         let decoder = JSONDecoder()
@@ -542,8 +637,8 @@ public struct OfflineOutbox: Sendable {
     }
 
     public func enqueue(_ entry: OutboxEntry) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            var existing = loadEntries()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var existing = try readEntries()
             if let idx = existing.firstIndex(where: { $0.clientClipId == entry.clientClipId }) {
                 let previous = existing[idx]
                 existing[idx] = previous.originalUploadAttempted == true && previous.original == entry.original
@@ -561,8 +656,8 @@ public struct OfflineOutbox: Sendable {
 
     @discardableResult
     public func removeEntry(clientClipId: String) throws -> Bool {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let current = loadEntries()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let current = try readEntries()
             let remaining = current.filter { $0.clientClipId != clientClipId }
             let removed = remaining.count != current.count
             if removed {
@@ -573,8 +668,8 @@ public struct OfflineOutbox: Sendable {
     }
 
     func replaceEntry(_ original: OutboxEntry, with updated: OutboxEntry) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            var entries = loadEntries()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var entries = try readEntries()
             guard let index = entries.firstIndex(where: {
                 $0 == original || (original.original != nil && $0 == original.markingOriginalUploadAttempt())
             }) else {
@@ -588,8 +683,8 @@ public struct OfflineOutbox: Sendable {
 
     func removeEntry(matching entry: OutboxEntry) throws {
         let snapshot = entry.persistedSnapshot
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let current = loadEntries()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let current = try readEntries()
             let remaining = current.filter { $0 != snapshot }
             if remaining.count != current.count {
                 try writeEntries(remaining)
@@ -622,8 +717,8 @@ public struct OfflineOutbox: Sendable {
             : nil
         defer { ownedLease?.release() }
         let sending = if entry.original != nil {
-            try OfflineOutbox.withFileLock(at: fileURL) {
-                var current = loadEntries()
+            try SidecarFileLock.withFileLock(at: fileURL) {
+                var current = try readEntries()
                 let marked = entry.markingOriginalUploadAttempt()
                 guard let index = current.firstIndex(where: { $0 == entry || $0 == marked }) else {
                     throw RewindError.snippetNotFound(entry.clientClipId)
@@ -655,7 +750,7 @@ public struct OfflineOutbox: Sendable {
         baseURL: URL,
         token: String
     ) async throws -> (flushed: [(clientClipId: String, card: RewindCard)], remaining: [OutboxEntry]) {
-        let entries = loadEntries()
+        let entries = try readEntries()
         guard !entries.isEmpty else { return ([], []) }
 
         var flushed: [(clientClipId: String, card: RewindCard)] = []
@@ -671,8 +766,8 @@ public struct OfflineOutbox: Sendable {
             }
         }
 
-        let remaining = try OfflineOutbox.withFileLock(at: fileURL) {
-            let current = loadEntries()
+        let remaining = try SidecarFileLock.withFileLock(at: fileURL) {
+            let current = try readEntries()
             let remaining = current.filter { sentEntries[$0.clientClipId] != $0 }
             if remaining.count != current.count {
                 try writeEntries(remaining)
@@ -680,28 +775,6 @@ public struct OfflineOutbox: Sendable {
             return remaining
         }
         return (flushed, remaining)
-    }
-
-    fileprivate static func withFileLock<T>(at fileURL: URL, _ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let lockURL = fileURL.appendingPathExtension("lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else {
-            throw RewindError.ioError("open(\(lockURL.lastPathComponent)) errno=\(errno)")
-        }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == getuid() else {
-            throw RewindError.ioError("unsafe lock file(\(lockURL.lastPathComponent))")
-        }
-        while flock(fd, LOCK_EX) != 0 {
-            if errno == EINTR { continue }
-            throw RewindError.ioError("flock errno=\(errno)")
-        }
-        defer { _ = flock(fd, LOCK_UN) }
-        return try operation()
     }
 
     private func writeEntries(_ entries: [OutboxEntry]) throws {
@@ -717,7 +790,7 @@ public struct OfflineOutbox: Sendable {
             let lineData = try encoder.encode(entry)
             return String(decoding: lineData, as: UTF8.self)
         }
-        try AtomicFile.writeUTF8(lines.joined(separator: "\n") + "\n", to: fileURL, permissions: 0o600)
+        try SidecarFile.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: fileURL)
     }
 }
 
@@ -739,23 +812,23 @@ public struct HotCache: Sendable {
     }
 
     public func loadCards(now: Date = Date()) -> [RewindCard] {
-        hotCards(readCards(), now: now)
+        hotCards((try? readCards()) ?? [], now: now)
     }
 
     public func loadSnapshot(now: Date = Date()) -> Snapshot {
-        let data = try? Data(contentsOf: fileURL)
+        let data = try? SidecarFile.read(at: fileURL)
         return Snapshot(rawData: data, cards: hotCards(decodeCards(from: data), now: now))
     }
 
     public func saveCards(_ cards: [RewindCard], now: Date = Date()) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
+        try SidecarFileLock.withFileLock(at: fileURL) {
             try writeCards(hotCards(cards, now: now))
         }
     }
 
     func saveSnapshot(_ cards: [RewindCard], replacing previous: Data?) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            guard (try? Data(contentsOf: fileURL)) == previous else { return }
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            guard (try SidecarFile.read(at: fileURL)) == previous else { return }
             try writeCards(cards)
         }
     }
@@ -768,8 +841,8 @@ public struct HotCache: Sendable {
         preferIncomingOnConflict: Bool = false,
         now: Date = Date()
     ) throws -> [RewindCard] {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let currentData = try? Data(contentsOf: fileURL)
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let currentData = try SidecarFile.read(at: fileURL)
             if currentData == previous.rawData {
                 let filtered = hotCards(incomingCards.filter { !removedIDs.contains($0.id) }, now: now)
                 try writeCards(filtered)
@@ -796,8 +869,8 @@ public struct HotCache: Sendable {
         preferIncomingOnConflict: Bool = true,
         now: Date = Date()
     ) throws -> [RewindCard] {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let currentData = try? Data(contentsOf: fileURL)
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let currentData = try SidecarFile.read(at: fileURL)
             let merged = Self.threeWayMerge(
                 incoming: incomingCards,
                 disk: decodeCards(from: currentData),
@@ -812,16 +885,16 @@ public struct HotCache: Sendable {
     }
 
     public func upsertCard(_ card: RewindCard, now: Date = Date()) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let existing = readCards().filter { $0.id != card.id }
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let existing = try readCards().filter { $0.id != card.id }
             try writeCards(hotCards([card] + existing, now: now))
         }
     }
 
     @discardableResult
     public func removeCard(id: String) throws -> Bool {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            let cards = readCards()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            let cards = try readCards()
             let remaining = cards.filter { $0.id != id }
             guard remaining.count != cards.count else { return false }
             try writeCards(remaining)
@@ -906,15 +979,15 @@ public struct HotCache: Sendable {
         return (try? decoder.decode([RewindCard].self, from: data)) ?? []
     }
 
-    private func readCards() -> [RewindCard] {
-        decodeCards(from: try? Data(contentsOf: fileURL))
+    private func readCards() throws -> [RewindCard] {
+        decodeCards(from: try SidecarFile.read(at: fileURL))
     }
 
     private func writeCards(_ cards: [RewindCard]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        try AtomicFile.writeData(encoder.encode(cards), to: fileURL, permissions: 0o600)
+        try SidecarFile.write(encoder.encode(cards), to: fileURL)
     }
 
     private func hotCards(_ cards: [RewindCard], now: Date) -> [RewindCard] {
@@ -940,28 +1013,32 @@ public struct PlacesCache: Sendable {
     }
 
     public func load() -> [PlaceRecord] {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+        (try? readPlaces()) ?? []
+    }
+
+    private func readPlaces() throws -> [PlaceRecord] {
+        guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
             return []
         }
         return (try? JSONDecoder().decode([PlaceRecord].self, from: data)) ?? []
     }
 
     public func save(_ places: [PlaceRecord]) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
+        try SidecarFileLock.withFileLock(at: fileURL) {
             try writePlaces(places)
         }
     }
 
     func saveSnapshot(_ places: [PlaceRecord], replacing previous: Data?) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            guard (try? Data(contentsOf: fileURL)) == previous else { return }
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            guard (try SidecarFile.read(at: fileURL)) == previous else { return }
             try writePlaces(places)
         }
     }
 
     public func upsert(_ place: PlaceRecord) throws {
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            try writePlaces(load().filter { $0.ref != place.ref } + [place])
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            try writePlaces(readPlaces().filter { $0.ref != place.ref } + [place])
         }
     }
 
@@ -969,7 +1046,7 @@ public struct PlacesCache: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(places.sorted { $0.ref < $1.ref })
-        try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
+        try SidecarFile.write(data, to: fileURL)
     }
 }
 
@@ -984,14 +1061,14 @@ public struct LocalNotesStore: Sendable {
         guard let normalized = try? MemosWireFormat.normalizeSnippetID(snippetID) else {
             return []
         }
-        let all = loadAll()
+        let all = (try? loadAll()) ?? [:]
         return Self.sortAndDeduplicate(all[normalized] ?? [])
     }
 
     public func appendNote(_ note: SnippetNote, for snippetID: String) throws {
         let normalized = try MemosWireFormat.normalizeSnippetID(snippetID)
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            var all = loadAll()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var all = try loadAll()
             var list = all[normalized] ?? []
             if let idx = list.firstIndex(where: { $0.id == note.id }) {
                 list[idx] = note
@@ -1006,8 +1083,8 @@ public struct LocalNotesStore: Sendable {
     @discardableResult
     public func removeNotes(for snippetID: String) throws -> Bool {
         let normalized = try MemosWireFormat.normalizeSnippetID(snippetID)
-        return try OfflineOutbox.withFileLock(at: fileURL) {
-            var all = loadAll()
+        return try SidecarFileLock.withFileLock(at: fileURL) {
+            var all = try loadAll()
             let removed = all.removeValue(forKey: normalized) != nil
             if removed {
                 try writeAll(all)
@@ -1020,8 +1097,8 @@ public struct LocalNotesStore: Sendable {
         let normalizedOld = try MemosWireFormat.normalizeSnippetID(oldID)
         let normalizedNew = try MemosWireFormat.normalizeSnippetID(newID)
         guard normalizedOld != normalizedNew else { return }
-        try OfflineOutbox.withFileLock(at: fileURL) {
-            var all = loadAll()
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            var all = try loadAll()
             guard let oldNotes = all.removeValue(forKey: normalizedOld) else { return }
             let existingNew = all[normalizedNew] ?? []
             all[normalizedNew] = Self.sortAndDeduplicate(existingNew + oldNotes)
@@ -1042,8 +1119,8 @@ public struct LocalNotesStore: Sendable {
         }
     }
 
-    private func loadAll() -> [String: [SnippetNote]] {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+    private func loadAll() throws -> [String: [SnippetNote]] {
+        guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
             return [:]
         }
         let decoder = JSONDecoder()
@@ -1062,7 +1139,7 @@ public struct LocalNotesStore: Sendable {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(map)
-        try AtomicFile.writeData(data, to: fileURL, permissions: 0o600)
+        try SidecarFile.write(data, to: fileURL)
     }
 }
 
@@ -1107,7 +1184,7 @@ public struct DeleteConfirmTokenStore: Sendable {
         let expiresAt = now.addingTimeInterval(TimeInterval(effectiveTTL))
         let nowUnix = now.timeIntervalSince1970
 
-        try OfflineOutbox.withFileLock(at: fileURL) {
+        try SidecarFileLock.withFileLock(at: fileURL) {
             var entries = try loadTokensLocked().filter { nowUnix < $0.expiresAtUnix }
             entries.append(StoredToken(id: normalizedID, token: token, expiresAtUnix: expiresAt.timeIntervalSince1970))
             if entries.count > Self.maxStoredTokens {
@@ -1129,7 +1206,7 @@ public struct DeleteConfirmTokenStore: Sendable {
         guard !candidate.isEmpty else { return false }
         let nowUnix = now.timeIntervalSince1970
 
-        return try OfflineOutbox.withFileLock(at: fileURL) {
+        return try SidecarFileLock.withFileLock(at: fileURL) {
             let loaded = try loadTokensLocked()
             var live = loaded.filter { nowUnix < $0.expiresAtUnix }
             let hadExpired = live.count != loaded.count
@@ -1154,20 +1231,7 @@ public struct DeleteConfirmTokenStore: Sendable {
     }
 
     private func loadTokensLocked() throws -> [StoredToken] {
-        let fd = open(fileURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        if fd < 0 {
-            if errno == ENOENT { return [] }
-            throw RewindError.ioError("open(\(fileURL.lastPathComponent)) errno=\(errno)")
-        }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == getuid(),
-              let data = StoragePaths.readRegularFileDescriptor(fd, maxBytes: 512 * 1024) else {
-            throw RewindError.ioError("unsafe delete confirm token file(\(fileURL.lastPathComponent))")
-        }
-        guard !data.isEmpty else { return [] }
+        guard let data = try SidecarFile.read(at: fileURL, maxBytes: 512 * 1024), !data.isEmpty else { return [] }
         return (try? JSONDecoder().decode([StoredToken].self, from: data)) ?? []
     }
 

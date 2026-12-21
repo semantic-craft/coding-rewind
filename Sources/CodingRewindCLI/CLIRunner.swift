@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
 import CodingRewindCore
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -45,15 +44,6 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
     func invalidateSnapshot() {
         lock.withLock { snapshots.withLock { $0 = nil } }
     }
-
-    static func fingerprint(paths: StoragePaths, bundledURL: URL?, isQAMode: Bool, envToken: String) -> String {
-        if !envToken.isEmpty { return SHA256.hash(data: Data(envToken.utf8)).description }
-        if isQAMode { return "qa:keychain" }
-        let url = bundledURL ?? paths.developerCredentialsFileURL
-        var metadata = stat()
-        guard lstat(url.path, &metadata) == 0 else { return "keychain" }
-        return "\(url.path):\(metadata.st_mtimespec.tv_sec):\(metadata.st_mtimespec.tv_nsec):\(metadata.st_size):\(metadata.st_ctimespec.tv_sec):\(metadata.st_ctimespec.tv_nsec)"
-    }
 }
 
 public enum CLIRunner {
@@ -91,12 +81,9 @@ public enum CLIRunner {
 
         let factory: @Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying =
             repositoryFactory ?? { paths, env, bundledURL in
-                SnippetRepository(
-                    paths: paths,
-                    environment: env,
-                    bundledDeveloperCredentialsURL: bundledURL,
-                    executableValidator: executableValidator
-                )
+                SnippetRepository(provider: MemosCredentialProvider(
+                    paths: paths, environment: env, bundledURL: bundledURL, executableValidator: executableValidator
+                ))
             }
 
         let executablePath = arguments.first
@@ -488,45 +475,23 @@ public enum CLIRunner {
                         environment: environment,
                         executablePath: executablePath
                     )
-                    let sessionEnv = context.environment
-                    let baseURL = context.paths.resolveMemosBaseURL(environment: sessionEnv)
-                    let envToken = sessionEnv[StoragePaths.memosTokenEnvironmentKey]?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let provider = MemosCredentialProvider(
+                        paths: context.paths, environment: context.environment,
+                        bundledURL: context.bundledCredentialsURL, executableValidator: executableValidator
+                    )
+                    let baseURL = provider.baseURL
                     let key = baseURL.map {
-                        MCPSessionTokenBox.Key(
-                            normalizedBaseURL: $0.absoluteString,
-                            credentialFingerprint: MCPSessionTokenBox.fingerprint(
-                                paths: context.paths,
-                                bundledURL: context.bundledCredentialsURL,
-                                isQAMode: sessionEnv[StoragePaths.qaEnvironmentKey] == "1",
-                                envToken: envToken
-                            )
-                        )
+                        MCPSessionTokenBox.Key(normalizedBaseURL: $0.absoluteString, credentialFingerprint: provider.fingerprint)
                     }
                     let cached = sessionTokenBox.get(for: key)
-                    let resolution = key.map { _ in
-                        cached.token.map(DeveloperCredentialsResolver.TokenResolution.resolved)
-                            ?? DeveloperCredentialsResolver.resolveToken(
-                                paths: context.paths,
-                                environment: sessionEnv,
-                                bundledDeveloperCredentialsURL: context.bundledCredentialsURL,
-                                executableValidator: executableValidator
-                            )
-                    }
+                    let request = baseURL.map { provider.request(for: $0, cachedToken: cached.token) }
                     var client = MemosClient()
-                    if let key, case .resolved(let token) = resolution {
+                    if let key, case .resolved(let token) = request?.resolution {
                         sessionTokenBox.set(token, for: key)
                         client = MemosClient(onUnauthorized: { sessionTokenBox.invalidate(token, for: key) })
                     }
                     return SnippetRepository(
-                        paths: context.paths,
-                        environment: sessionEnv,
-                        bundledDeveloperCredentialsURL: context.bundledCredentialsURL,
-                        client: client,
-                        preResolvedBaseURL: baseURL,
-                        preResolvedToken: resolution,
-                        snapshotCache: cached.snapshots,
-                        executableValidator: executableValidator
+                        provider: provider.fixed(request), client: client, snapshotCache: cached.snapshots
                     )
                 },
                 accessModeProvider: {

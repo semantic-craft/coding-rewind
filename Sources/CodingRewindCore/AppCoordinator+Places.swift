@@ -376,8 +376,7 @@ extension AppCoordinator {
     }
 
     func placeRepository() -> SnippetRepository {
-        let token: DeveloperCredentialsResolver.TokenResolution = KeychainTokenStore.resolveToken(environment: environment)
-            .map { .resolved($0) } ?? .missing
-        return SnippetRepository(paths: paths, environment: environment, client: memosClient, preResolvedToken: token)
+        let provider = MemosCredentialProvider(paths: paths, environment: environment)
+        return SnippetRepository(provider: provider.fixed(provider.guiRequest()), client: memosClient)
     }
 }
