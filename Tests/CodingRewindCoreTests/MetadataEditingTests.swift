@@ -817,4 +817,73 @@ struct MetadataEditingTests {
         #expect(clearedItem.places == [projectRef])
         #expect(clearedItem.customTags == ["swift"])
     }
+
+    @Test("W2-C: Unified user custom tag classification excludes reserved/place/color/role namespaces while sanitizeCustomTag keeps metadata updates working")
+    func unifiedUserCustomTagClassifierAndRoleColorMetadataUpdates() throws {
+        let excludedTags = [
+            "#rewind", "#rewind/ready", "rewind/pending", "#rewind/original",
+            "#source", "#source/chatgpt", "source/macos",
+            "#color", "#color/rose", "color/unknown",
+            "#role", "#role/claim", "role/unknown",
+            "#project/alpha", "project/Invalid_Slug",
+            "#topic/swift", "topic/Bad_Slug",
+            "#person/ada", "person/Bad_Slug",
+            "", "#", "has space"
+        ]
+        for tag in excludedTags {
+            #expect(!MemosWireFormat.isUserCustomTag(tag), "Expected '\(tag)' to be excluded from user custom tags")
+            #expect(MemosWireFormat.sanitizeUserCustomTag(tag) == nil, "Expected nil for '\(tag)'")
+            #expect(CapturePreferences.normalizedTag(tag) == nil, "Expected CapturePreferences to exclude '\(tag)'")
+        }
+
+        let mixed = excludedTags + ["#Swift", "swift", "#Architecture", "colorful/tag", "roleplay"]
+        let extracted = MemosWireFormat.extractUserCustomTags(fromTags: mixed)
+        #expect(extracted == ["Swift", "Architecture", "colorful/tag", "roleplay"])
+
+        // LibraryProjector, SnippetMetadataDraft, and RewindCard all agree on user custom tags.
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let record = SnippetRecord(
+            id: "rw-tag-sync",
+            status: .ready,
+            sourcePlatform: "chatgpt",
+            sourceTitle: "ChatGPT",
+            verbatimText: "Exact body",
+            createdAt: now,
+            dataOrigin: .remote,
+            tags: ["project/alpha", "project/Invalid_Slug", "color/amber", "role/evidence", "Swift", "swift", "Architecture"]
+        )
+        let card = LibraryProjector.synthesizeRewindCard(from: record)
+        let projection = LibraryProjector.project(
+            hotCards: [card],
+            libraryRecords: [record],
+            activePlaces: [],
+            scope: .all,
+            now: now
+        )
+        let item = try #require(projection.visibleItems.first)
+        #expect(card.customTags == ["Swift", "Architecture"])
+        #expect(item.customTags == ["Swift", "Architecture"])
+        #expect(try SnippetMetadataDraft(card: card).parsedCustomTags() == ["Swift", "Architecture"])
+        #expect(try SnippetMetadataDraft(item: item).parsedCustomTags() == ["Swift", "Architecture"])
+
+        // Guardrail: sanitizeCustomTag still accepts structured color/role/place tags for wire metadata updates.
+        #expect(MemosWireFormat.sanitizeCustomTag("#color/blue") == "color/blue")
+        #expect(MemosWireFormat.sanitizeCustomTag("#role/decision") == "role/decision")
+        #expect(MemosWireFormat.sanitizeCustomTag("#project/alpha") == "project/alpha")
+
+        let baseRaw = "#rewind/ready #source/chatgpt #project/alpha #color/amber #role/claim #Swift\n\nExact body\n"
+        let updatedRaw = MemosWireFormat.updatingSnippetMetadata(
+            rawContent: baseRaw,
+            addTags: ["color/blue", "role/decision", "new-tag"],
+            removeTags: ["Swift"]
+        )
+        let updatedCard = try #require(
+            MemosWireFormat.parseMemo(id: "rw-tag-sync", rawContent: updatedRaw, createdAt: now, now: now)
+        )
+        #expect(updatedCard.color == .blue)
+        #expect(updatedCard.role == .decision)
+        #expect(updatedCard.places == [try #require(PlaceRef(tag: "project/alpha"))])
+        #expect(updatedCard.customTags == ["new-tag"])
+        #expect(updatedCard.verbatimText == "Exact body\n")
+    }
 }

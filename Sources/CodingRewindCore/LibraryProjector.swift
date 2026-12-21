@@ -128,7 +128,6 @@ public enum LibraryProjector {
     public static func project(
         hotCards: [RewindCard],
         libraryRecords: [SnippetRecord],
-        placeRecords: [SnippetRecord] = [],
         activePlaces: [PlaceRecord],
         cachedDetails: [String: CardDetail] = [:],
         detailStates: [String: CardDetailLoadState] = [:],
@@ -146,7 +145,6 @@ public enum LibraryProjector {
         let mergedEntries = mergeEntries(
             hotCards: hotCards,
             libraryRecords: libraryRecords,
-            placeRecords: placeRecords,
             archivedClipIDs: archivedClipIDs
         )
 
@@ -428,109 +426,18 @@ public enum LibraryProjector {
     }
 
     package static func synthesizeRewindCard(from record: SnippetRecord) -> RewindCard {
-        let resolvedAnchor = record.messageAnchor ?? record.conversationContext?.messageAnchor
-        let rawContent = buildSynthesizedRawContent(
-            status: record.status,
-            sourcePlatform: record.sourcePlatform,
-            places: record.places,
-            customTags: record.tags,
-            title: record.title,
-            sessionTopic: record.sessionTopic,
-            contextSummary: record.contextSummary,
-            keywords: record.keywords,
-            links: record.links,
-            sourceTitle: record.sourceTitle,
-            sourceURL: record.sourceURL,
-            verbatimText: record.verbatimText,
-            createdAt: record.createdAt,
-            hasOriginal: record.hasOriginal,
-            messageAnchor: resolvedAnchor
-        )
-        return RewindCard(
-            id: record.id,
-            rawContent: rawContent,
+        RewindCard(
+            from: record,
+            rawContent: "",
             status: record.status == .pending ? .pending : .ready,
-            sourcePlatform: record.sourcePlatform,
-            title: record.title,
-            sessionTopic: record.sessionTopic,
-            contextSummary: record.contextSummary,
-            keywords: record.keywords,
-            sourceTitle: record.sourceTitle,
-            sourceURL: record.sourceURL,
-            verbatimText: record.verbatimText,
-            createdAt: record.createdAt,
             isOfflinePending: record.dataOrigin == .offlinePending,
-            messageAnchor: resolvedAnchor
+            messageAnchor: record.messageAnchor ?? record.conversationContext?.messageAnchor
         )
-    }
-
-    private static func buildSynthesizedRawContent(
-        status: SnippetStatus,
-        sourcePlatform: String,
-        places: [PlaceRef],
-        customTags: [String],
-        title: String?,
-        sessionTopic: String?,
-        contextSummary: String?,
-        keywords: [String],
-        links: [SnippetLink] = [],
-        sourceTitle: String,
-        sourceURL: String?,
-        verbatimText: String,
-        createdAt: Date,
-        hasOriginal: Bool,
-        messageAnchor: MessageAnchor? = nil
-    ) -> String {
-        let safePlatform = MemosWireFormat.sanitizePlatformToken(sourcePlatform, fallback: "macos")
-        var tagTokens = ["#rewind/\(status.rawValue)", "#source/\(safePlatform)"]
-        if hasOriginal { tagTokens.append(MemosWireFormat.originalTag) }
-        var seenTags = Set(tagTokens.map { $0.lowercased() })
-        for ref in places {
-            let token = "#\(ref.tag)"
-            if seenTags.insert(token.lowercased()).inserted {
-                tagTokens.append(token)
-            }
-        }
-        for rawTag in customTags {
-            if let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag) {
-                let token = "#\(cleaned)"
-                if seenTags.insert(token.lowercased()).inserted {
-                    tagTokens.append(token)
-                }
-            }
-        }
-        var headerLines: [String] = []
-        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            headerLines.append("> **Title:** \(title)")
-        }
-        if let sessionTopic, !sessionTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            headerLines.append("> **Session:** \(sessionTopic)")
-        }
-        if let contextSummary, !contextSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            headerLines.append("> **Context:** \(contextSummary)")
-        }
-        if !keywords.isEmpty {
-            headerLines.append("> **Keywords:** \(keywords.joined(separator: ", "))")
-        }
-        for link in links {
-            headerLines.append(MemosWireFormat.formatLinkLine(link))
-        }
-        headerLines.append(
-            MemosWireFormat.formatSourceLine(
-                sourceTitle: sourceTitle,
-                sourcePlatform: safePlatform,
-                sourceURL: sourceURL,
-                capturedAt: createdAt,
-                messageAnchor: messageAnchor
-            )
-        )
-        return "\(tagTokens.joined(separator: " "))\n\n\(headerLines.joined(separator: "\n"))\n\n\(verbatimText)"
     }
 
     private static func mergeEntries(
         hotCards: [RewindCard],
         libraryRecords: [SnippetRecord],
-        placeRecords: [SnippetRecord],
         archivedClipIDs: Set<String>
     ) -> [RawClipEntry] {
         var entriesByID: [String: RawClipEntry] = [:]
@@ -539,17 +446,7 @@ public enum LibraryProjector {
             entriesByID[record.id] = entry(from: record)
         }
 
-        for record in placeRecords {
-            let incoming = entry(from: record)
-            if let existing = entriesByID[record.id] {
-                entriesByID[record.id] = mergeRecordEntry(existing: existing, newer: incoming)
-            } else {
-                entriesByID[record.id] = incoming
-            }
-        }
-
         for card in hotCards {
-            let cardCustomTags = extractCustomTags(from: card)
             if var existing = entriesByID[card.id] {
                 existing.isInHotCards = true
                 if card.isOfflinePending {
@@ -565,7 +462,7 @@ public enum LibraryProjector {
                     existing.color = card.color
                     existing.role = card.role
                     existing.links = card.links
-                    existing.customTags = cardCustomTags
+                    existing.customTags = card.customTags
                     existing.messageAnchor = card.messageAnchor ?? existing.messageAnchor
                 }
                 entriesByID[card.id] = existing
@@ -579,14 +476,14 @@ public enum LibraryProjector {
                     contextSummary: card.contextSummary,
                     keywords: card.keywords,
                     places: card.places,
-                    customTags: cardCustomTags,
+                    customTags: card.customTags,
                     color: card.color,
                     role: card.role,
                     links: card.links,
                     sourceTitle: card.sourceTitle,
                     sourceURL: card.sourceURL,
                     verbatimMarkdown: card.verbatimText,
-                    hasOriginal: MemosWireFormat.hasOriginal(in: card.rawContent),
+                    hasOriginal: card.hasOriginal,
                     createdAt: card.createdAt,
                     isQueuedOffline: card.isOfflinePending,
                     isInHotCards: true,
@@ -601,17 +498,7 @@ public enum LibraryProjector {
     }
 
     private static func entry(from record: SnippetRecord) -> RawClipEntry {
-        var customTags: [String] = []
-        var seen: Set<String> = []
-        for tag in record.tags
-            where PlaceRef(tag: tag) == nil
-                && !SnippetColor.isColorNamespaceTag(tag)
-                && !SnippetRole.isRoleNamespaceTag(tag) {
-            if seen.insert(tag.lowercased()).inserted {
-                customTags.append(tag)
-            }
-        }
-        return RawClipEntry(
+        RawClipEntry(
             id: record.id,
             status: record.status,
             sourcePlatform: record.sourcePlatform,
@@ -620,7 +507,7 @@ public enum LibraryProjector {
             contextSummary: record.contextSummary,
             keywords: record.keywords,
             places: record.places,
-            customTags: customTags,
+            customTags: MemosWireFormat.extractUserCustomTags(fromTags: record.tags),
             color: record.color,
             role: record.role,
             links: record.links,
@@ -635,44 +522,6 @@ public enum LibraryProjector {
             recordNotes: record.notes,
             messageAnchor: record.messageAnchor ?? record.conversationContext?.messageAnchor
         )
-    }
-
-    private static func mergeRecordEntry(existing: RawClipEntry, newer: RawClipEntry) -> RawClipEntry {
-        var merged = newer
-        if existing.status == .synthesized && newer.status != .synthesized {
-            merged.status = .synthesized
-        }
-        if merged.title == nil { merged.title = existing.title }
-        if merged.sessionTopic == nil { merged.sessionTopic = existing.sessionTopic }
-        if merged.contextSummary == nil { merged.contextSummary = existing.contextSummary }
-        if merged.keywords.isEmpty { merged.keywords = existing.keywords }
-        if merged.places.isEmpty { merged.places = existing.places }
-        if merged.customTags.isEmpty { merged.customTags = existing.customTags }
-        if merged.color == nil { merged.color = existing.color }
-        if merged.role == nil { merged.role = existing.role }
-        if merged.links.isEmpty { merged.links = existing.links }
-        if merged.recordContext == nil { merged.recordContext = existing.recordContext }
-        if merged.messageAnchor == nil { merged.messageAnchor = existing.messageAnchor }
-        merged.recordNotes = LocalNotesStore.sortAndDeduplicate(existing.recordNotes + newer.recordNotes)
-        return merged
-    }
-
-    private static func extractCustomTags(from card: RewindCard) -> [String] {
-        var result: [String] = []
-        var seen: Set<String> = []
-        for token in MemosWireFormat.headerTokens(card.rawContent) {
-            if token.hasPrefix("#"),
-               !token.hasPrefix("#rewind/"),
-               !token.hasPrefix("#source/"),
-               let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
-               PlaceRef(tag: cleaned) == nil,
-               !SnippetColor.isColorNamespaceTag(cleaned),
-               !SnippetRole.isRoleNamespaceTag(cleaned),
-               seen.insert(cleaned.lowercased()).inserted {
-                result.append(cleaned)
-            }
-        }
-        return result
     }
 
     private static func makeBaseClipItem(from entry: RawClipEntry, context: CaptureContext?) -> LibraryClipItem {

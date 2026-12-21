@@ -420,12 +420,24 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let sessionTopic: String?
     public let contextSummary: String?
     public let keywords: [String]
+    public let places: [PlaceRef]
+    public let customTags: [String]
+    public let color: SnippetColor?
+    public let role: SnippetRole?
+    public let links: [SnippetLink]
+    public let hasOriginal: Bool
     public let sourceTitle: String
     public let sourceURL: String?
     public let verbatimText: String
     public let createdAt: Date
     public var isOfflinePending: Bool
     public let messageAnchor: MessageAnchor?
+
+    enum CodingKeys: String, CodingKey {
+        case id, rawContent, status, sourcePlatform, title, sessionTopic, contextSummary, keywords
+        case places, customTags, color, role, links, hasOriginal
+        case sourceTitle, sourceURL, verbatimText, createdAt, isOfflinePending, messageAnchor
+    }
 
     public init(
         id: String,
@@ -436,6 +448,12 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         sessionTopic: String? = nil,
         contextSummary: String? = nil,
         keywords: [String] = [],
+        places: [PlaceRef]? = nil,
+        customTags: [String]? = nil,
+        color: SnippetColor? = nil,
+        role: SnippetRole? = nil,
+        links: [SnippetLink]? = nil,
+        hasOriginal: Bool? = nil,
         sourceTitle: String,
         sourceURL: String? = nil,
         verbatimText: String,
@@ -443,6 +461,10 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         isOfflinePending: Bool = false,
         messageAnchor: MessageAnchor? = nil
     ) {
+        let hasExplicitMetadata = places != nil && customTags != nil && links != nil && hasOriginal != nil
+        let parsed = (!hasExplicitMetadata && !rawContent.isEmpty)
+            ? MemosWireFormat.parseCardMetadata(from: rawContent)
+            : nil
         self.id = id
         self.rawContent = rawContent
         self.status = status
@@ -451,6 +473,12 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.sessionTopic = sessionTopic
         self.contextSummary = contextSummary
         self.keywords = keywords
+        self.places = places ?? parsed?.places ?? []
+        self.customTags = customTags ?? parsed?.customTags ?? []
+        self.color = color ?? parsed?.color
+        self.role = role ?? parsed?.role
+        self.links = links ?? parsed?.links ?? []
+        self.hasOriginal = hasOriginal ?? parsed?.hasOriginal ?? false
         self.sourceTitle = sourceTitle
         self.sourceURL = sourceURL
         self.verbatimText = verbatimText
@@ -459,24 +487,65 @@ public struct RewindCard: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.messageAnchor = messageAnchor.flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    init(
+        from record: SnippetRecord,
+        rawContent: String,
+        status: CardStatus,
+        isOfflinePending: Bool,
+        messageAnchor: MessageAnchor? = nil
+    ) {
+        self.init(
+            id: record.id,
+            rawContent: rawContent,
+            status: status,
+            sourcePlatform: record.sourcePlatform,
+            title: record.title,
+            sessionTopic: record.sessionTopic,
+            contextSummary: record.contextSummary,
+            keywords: record.keywords,
+            places: record.places,
+            customTags: MemosWireFormat.extractUserCustomTags(fromTags: record.tags),
+            color: record.color,
+            role: record.role,
+            links: record.links,
+            hasOriginal: record.hasOriginal,
+            sourceTitle: record.sourceTitle,
+            sourceURL: record.sourceURL,
+            verbatimText: record.verbatimText,
+            createdAt: record.createdAt,
+            isOfflinePending: isOfflinePending,
+            messageAnchor: messageAnchor ?? record.messageAnchor
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            rawContent: try c.decode(String.self, forKey: .rawContent),
+            status: try c.decode(CardStatus.self, forKey: .status),
+            sourcePlatform: try c.decode(String.self, forKey: .sourcePlatform),
+            title: try c.decodeIfPresent(String.self, forKey: .title),
+            sessionTopic: try c.decodeIfPresent(String.self, forKey: .sessionTopic),
+            contextSummary: try c.decodeIfPresent(String.self, forKey: .contextSummary),
+            keywords: try c.decodeIfPresent([String].self, forKey: .keywords) ?? [],
+            places: try c.decodeIfPresent([PlaceRef].self, forKey: .places),
+            customTags: try c.decodeIfPresent([String].self, forKey: .customTags),
+            color: try c.decodeIfPresent(SnippetColor.self, forKey: .color),
+            role: try c.decodeIfPresent(SnippetRole.self, forKey: .role),
+            links: try c.decodeIfPresent([SnippetLink].self, forKey: .links),
+            hasOriginal: try c.decodeIfPresent(Bool.self, forKey: .hasOriginal),
+            sourceTitle: try c.decode(String.self, forKey: .sourceTitle),
+            sourceURL: try c.decodeIfPresent(String.self, forKey: .sourceURL),
+            verbatimText: try c.decode(String.self, forKey: .verbatimText),
+            createdAt: try c.decode(Date.self, forKey: .createdAt),
+            isOfflinePending: try c.decodeIfPresent(Bool.self, forKey: .isOfflinePending) ?? false,
+            messageAnchor: try c.decodeIfPresent(MessageAnchor.self, forKey: .messageAnchor)
+        )
+    }
+
     public var sourceLocator: SourceLocator? {
         SourceLocator.parse(sourceURL: sourceURL)
-    }
-
-    public var places: [PlaceRef] {
-        PlaceRef.refs(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
-    }
-
-    public var color: SnippetColor? {
-        SnippetColor.first(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
-    }
-
-    public var role: SnippetRole? {
-        SnippetRole.first(inTags: MemosWireFormat.headerTokens(rawContent).map(String.init))
-    }
-
-    public var links: [SnippetLink] {
-        MemosWireFormat.parseLinks(in: rawContent)
     }
 
     public func effectiveSessionID(context: CaptureContext? = nil) -> String? {

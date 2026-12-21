@@ -125,6 +125,58 @@ public enum MemosWireFormat {
         return cleaned
     }
 
+    public static func isPlaceNamespaceTag(_ raw: String) -> Bool {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        let lowered = cleaned.lowercased()
+        return PlaceKind.allCases.contains { lowered.hasPrefix("\($0.rawValue)/") }
+    }
+
+    public static func sanitizeUserCustomTag(_ raw: String) -> String? {
+        guard let cleaned = sanitizeCustomTag(raw),
+              !isPlaceNamespaceTag(cleaned),
+              !SnippetColor.isColorNamespaceTag(cleaned),
+              !SnippetRole.isRoleNamespaceTag(cleaned) else {
+            return nil
+        }
+        return cleaned
+    }
+
+    public static func isUserCustomTag(_ raw: String) -> Bool {
+        sanitizeUserCustomTag(raw) != nil
+    }
+
+    public static func extractUserCustomTags(fromTags tags: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for rawTag in tags {
+            if let cleaned = sanitizeUserCustomTag(rawTag),
+               seen.insert(cleaned.lowercased()).inserted {
+                result.append(cleaned)
+            }
+        }
+        return result
+    }
+
+    static func parseCardMetadata(from rawContent: String) -> (
+        places: [PlaceRef], customTags: [String], color: SnippetColor?,
+        role: SnippetRole?, links: [SnippetLink], hasOriginal: Bool
+    ) {
+        let tokens = headerTokens(rawContent)
+        let hashTokens = tokens.filter { $0.hasPrefix("#") }.map(String.init)
+        let links = snippetStatus(tokens) != nil ? splitSnippetHeader(rawContent, tags: tokens).0.links : []
+        return (
+            PlaceRef.refs(inTags: hashTokens),
+            extractUserCustomTags(fromTags: hashTokens),
+            SnippetColor.first(inTags: hashTokens),
+            SnippetRole.first(inTags: hashTokens),
+            links,
+            tokens.contains(Substring(originalTag))
+        )
+    }
+
     public static func sanitizePlatformToken(_ raw: String, fallback: String) -> String {
         var cleaned = raw.replacingOccurrences(of: "\0", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -937,22 +989,7 @@ public enum MemosWireFormat {
         case .synthesized:
             return nil
         }
-        return RewindCard(
-            id: record.id,
-            rawContent: rawContent,
-            status: cardStatus,
-            sourcePlatform: record.sourcePlatform,
-            title: record.title,
-            sessionTopic: record.sessionTopic,
-            contextSummary: record.contextSummary,
-            keywords: record.keywords,
-            sourceTitle: record.sourceTitle,
-            sourceURL: record.sourceURL,
-            verbatimText: record.verbatimText,
-            createdAt: record.createdAt,
-            isOfflinePending: isOfflinePending,
-            messageAnchor: record.messageAnchor
-        )
+        return RewindCard(from: record, rawContent: rawContent, status: cardStatus, isOfflinePending: isOfflinePending)
     }
 
     public static func parseSnippetRecord(

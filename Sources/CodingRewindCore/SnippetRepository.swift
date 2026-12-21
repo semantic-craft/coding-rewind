@@ -299,40 +299,18 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
         self.sessionTopic = sessionTopic
         self.contextSummary = contextSummary
         self.keywordsText = Self.normalizeKeywords(keywords).joined(separator: ", ")
-        var filteredTags: [String] = []
-        var seenTags: Set<String> = []
-        for rawTag in customTags {
-            guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag),
-                  !Self.isPlaceNamespaceTag(cleaned),
-                  !SnippetColor.isColorNamespaceTag(cleaned),
-                  !SnippetRole.isRoleNamespaceTag(cleaned),
-                  seenTags.insert(cleaned.lowercased()).inserted else {
-                continue
-            }
-            filteredTags.append(cleaned)
-        }
-        self.customTagsText = filteredTags.joined(separator: " ")
+        self.customTagsText = MemosWireFormat.extractUserCustomTags(fromTags: customTags).joined(separator: " ")
         self.color = color
         self.role = role
     }
 
     public init(card: RewindCard) {
-        let customTags = MemosWireFormat.headerTokens(card.rawContent).compactMap { token -> String? in
-            guard token.hasPrefix("#"),
-                  let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
-                  !Self.isPlaceNamespaceTag(cleaned),
-                  !SnippetColor.isColorNamespaceTag(cleaned),
-                  !SnippetRole.isRoleNamespaceTag(cleaned) else {
-                return nil
-            }
-            return cleaned
-        }
         self.init(
             title: card.title ?? "",
             sessionTopic: card.sessionTopic ?? "",
             contextSummary: card.contextSummary ?? "",
             keywords: card.keywords,
-            customTags: customTags,
+            customTags: card.customTags,
             color: card.color,
             role: card.role
         )
@@ -365,7 +343,7 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             guard let cleaned = MemosWireFormat.sanitizeCustomTag(token) else {
                 throw RewindError.invalidMetadataUpdate("Invalid or reserved tag '\(token)'.")
             }
-            if Self.isPlaceNamespaceTag(cleaned) {
+            if MemosWireFormat.isPlaceNamespaceTag(cleaned) {
                 throw RewindError.invalidMetadataUpdate("Place tag '#\(cleaned)' must be managed via Places, not custom tags.")
             }
             if SnippetColor.isColorNamespaceTag(cleaned) {
@@ -418,14 +396,6 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             archived: nil
         )
         return patch.isEmpty ? nil : patch
-    }
-
-    private static func isPlaceNamespaceTag(_ cleanedTag: String) -> Bool {
-        if PlaceRef(tag: cleanedTag) != nil {
-            return true
-        }
-        let lowered = cleanedTag.lowercased()
-        return PlaceKind.allCases.contains { lowered.hasPrefix("\($0.rawValue)/") }
     }
 
     private static func normalizeSingleLine(_ raw: String) -> String {
@@ -1798,11 +1768,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             cards[record.id] = nil
             guard canBeHot, createdAt >= cutoff, record.status != .synthesized else { return }
             cards[record.id] = RewindCard(
-                id: record.id, rawContent: content, status: record.status == .ready ? .ready : .pending,
-                sourcePlatform: record.sourcePlatform, title: record.title, sessionTopic: record.sessionTopic,
-                contextSummary: record.contextSummary, keywords: record.keywords, sourceTitle: record.sourceTitle,
-                sourceURL: record.sourceURL, verbatimText: record.verbatimText, createdAt: record.createdAt,
-                isOfflinePending: origin == .offlinePending, messageAnchor: record.messageAnchor
+                from: record, rawContent: content,
+                status: record.status == .ready ? .ready : .pending,
+                isOfflinePending: origin == .offlinePending
             )
         }
         if let memos {

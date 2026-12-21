@@ -159,7 +159,6 @@ struct LibraryProjectorTests {
             let projection = LibraryProjector.project(
                 hotCards: [hotOffline],
                 libraryRecords: [staleServerCopyOfHot, olderPlaced, archivedPlaced],
-                placeRecords: [olderPlaced, archivedPlaced],
                 activePlaces: [place],
                 scope: scope,
                 now: now
@@ -707,5 +706,194 @@ struct LibraryProjectorTests {
         await coord.confirmPendingDelete()
         #expect(coord.pendingDeleteConfirmation == nil)
         #expect(coord.libraryProjection.visibleItems.isEmpty)
+    }
+
+    @Test("W2-C: Legacy hot_cache.json payload decodes into RewindCard with structured metadata and exact verbatimText")
+    func legacyHotCacheJSONDecodesStructuredRewindCardMetadata() throws {
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let iso = MemosWireFormat.formatISO8601UTC(now)
+        let projectRef = try #require(PlaceRef(tag: "project/rewind"))
+        let exactVerbatim = "  func legacyBytes() {\n\tlet accented = \"e\u{301}\"  \n}\n\n"
+        let rawContent = """
+        #rewind/ready #source/chatgpt #project/rewind #color/rose #role/claim #swift #Architecture #rewind/original
+
+        > **Title:** Legacy Cached Card
+        > **Link:** supports `rw-target-1` · verified in prod
+        > **Source:** [ChatGPT](https://chatgpt.com/c/legacy-1) · \(iso)
+
+        \(exactVerbatim)
+        """
+
+        // Legacy hot_cache.json schema omits places, customTags, color, role, links, and hasOriginal.
+        let legacyEntry: [String: Any] = [
+            "id": "rw-legacy-1",
+            "rawContent": rawContent,
+            "status": "ready",
+            "sourcePlatform": "chatgpt",
+            "title": "Legacy Cached Card",
+            "keywords": ["swift"],
+            "sourceTitle": "ChatGPT",
+            "sourceURL": "https://chatgpt.com/c/legacy-1",
+            "verbatimText": exactVerbatim,
+            "createdAt": iso,
+            "isOfflinePending": false
+        ]
+        let legacyData = try JSONSerialization.data(withJSONObject: [legacyEntry])
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decodedCards = try decoder.decode([RewindCard].self, from: legacyData)
+        let card = try #require(decodedCards.first)
+        #expect(card.id == "rw-legacy-1")
+        #expect(card.places == [projectRef])
+        #expect(card.customTags == ["swift", "Architecture"])
+        #expect(card.color == .rose)
+        #expect(card.role == .claim)
+        #expect(card.links == [SnippetLink(kind: .supports, targetID: "rw-target-1", rationale: "verified in prod")])
+        #expect(card.hasOriginal == true)
+        #expect(card.verbatimText.utf8.elementsEqual(exactVerbatim.utf8))
+
+        // Verify HotCache loads legacy disk file and round-trips cleanly.
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = HotCache(fileURL: dir.appendingPathComponent("hot_cache.json"))
+        try legacyData.write(to: cache.fileURL)
+        let loaded = try #require(cache.loadCards(now: now).first)
+        #expect(loaded.places == [projectRef])
+        #expect(loaded.customTags == ["swift", "Architecture"])
+        #expect(loaded.color == .rose)
+        #expect(loaded.role == .claim)
+        #expect(loaded.links == [SnippetLink(kind: .supports, targetID: "rw-target-1", rationale: "verified in prod")])
+        #expect(loaded.hasOriginal == true)
+        #expect(loaded.verbatimText.utf8.elementsEqual(exactVerbatim.utf8))
+
+        // Verify new schema round-trip with nil color/role preserves structured metadata without drift.
+        let plainCard = RewindCard(
+            id: "rw-plain",
+            rawContent: "#rewind/ready #source/macos\n\nPlain body",
+            status: .ready,
+            sourcePlatform: "macos",
+            places: [],
+            customTags: ["clean"],
+            color: nil,
+            role: nil,
+            links: [],
+            hasOriginal: false,
+            sourceTitle: "macOS",
+            verbatimText: "Plain body",
+            createdAt: now
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let roundTripped = try decoder.decode(RewindCard.self, from: encoder.encode(plainCard))
+        #expect(roundTripped == plainCard)
+    }
+
+    @Test("W2-C: Synthesized non-hot RewindCard preserves structured metadata, links, and byte-exact verbatimText")
+    func synthesizedNonHotCardPreservesStructuredMetadataAndHandoff() throws {
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let oldDate = now.addingTimeInterval(-10 * 86400)
+        let projectRef = try #require(PlaceRef(tag: "project/alpha"))
+        let topicRef = try #require(PlaceRef(tag: "topic/swift"))
+        let anchor = MessageAnchor(stepIndex: 4, turnIndex: 2, role: .assistant)
+        let link = SnippetLink(kind: .contradicts, targetID: "rw-other", rationale: "disagrees on lock scope")
+        let exactVerbatim = "  let raw = \"keep\\tspaces\"  \n\nline two\n"
+
+        let record = SnippetRecord(
+            id: "rw-nonhot-1",
+            status: .ready,
+            sourcePlatform: "antigravity",
+            title: "Non-Hot Graph Node",
+            sessionTopic: "Wave 2.2",
+            contextSummary: "Core refactor invariant",
+            keywords: ["swift", "graph"],
+            sourceTitle: "Antigravity",
+            sourceURL: "conversation://sess-nonhot",
+            verbatimText: exactVerbatim,
+            createdAt: oldDate,
+            dataOrigin: .remote,
+            tags: ["project/alpha", "topic/swift", "color/blue", "role/decision", "architecture", "project/Bad_Slug"],
+            links: [link],
+            hasOriginal: true,
+            messageAnchor: anchor
+        )
+
+        let card = LibraryProjector.synthesizeRewindCard(from: record)
+        #expect(card.rawContent.isEmpty)
+        #expect(card.places == [projectRef, topicRef])
+        #expect(card.customTags == ["architecture"])
+        #expect(card.color == .blue)
+        #expect(card.role == .decision)
+        #expect(card.links == [link])
+        #expect(card.hasOriginal == true)
+        #expect(card.messageAnchor == anchor)
+        #expect(card.verbatimText.utf8.elementsEqual(exactVerbatim.utf8))
+
+        let draft = SnippetMetadataDraft(card: card)
+        #expect(draft.color == .blue)
+        #expect(draft.role == .decision)
+        #expect(try draft.parsedCustomTags() == ["architecture"])
+
+        let prompt = ConversationPrompt.buildPrompt(
+            for: [card],
+            language: .en,
+            aiAccessMode: .readWrite,
+            mode: .activeReading
+        )
+        #expect(prompt.contains("#role/decision"))
+        #expect(prompt.contains("contradicts `rw-other` (disagrees on lock scope)"))
+        #expect(prompt.contains("let raw = \"keep\\tspaces\""))
+    }
+
+    @Test("W2-C: AppCoordinator.placeRecords derives live from libraryRecords and active place scope")
+    @MainActor
+    func coordinatorPlaceRecordsDerivedFromLibraryRecordsAndActivePlace() throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true),
+            dshHomeDirectoryURL: dir.appendingPathComponent("DSH", isDirectory: true)
+        )
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: [StoragePaths.qaEnvironmentKey: "1"],
+            capturer: LibraryFixedCapturer(selection: CapturedSelection(text: "x", bundleIdentifier: "com.apple.Notes", appName: "Notes")),
+            language: .en
+        )
+        let alpha = try #require(PlaceRef(tag: "project/alpha"))
+        let beta = try #require(PlaceRef(tag: "topic/beta"))
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let r1 = SnippetRecord(
+            id: "clip-1", status: .ready, sourcePlatform: "macos",
+            sourceTitle: "macOS", verbatimText: "One", createdAt: now,
+            dataOrigin: .remote, tags: [alpha.tag]
+        )
+        let r2 = SnippetRecord(
+            id: "clip-2", status: .ready, sourcePlatform: "macos",
+            sourceTitle: "macOS", verbatimText: "Two", createdAt: now.addingTimeInterval(-10),
+            dataOrigin: .remote, tags: [beta.tag]
+        )
+        let r3 = SnippetRecord(
+            id: "clip-3", status: .ready, sourcePlatform: "macos",
+            sourceTitle: "macOS", verbatimText: "Three", createdAt: now.addingTimeInterval(-20),
+            dataOrigin: .remote, tags: [alpha.tag, beta.tag]
+        )
+
+        #expect(coord.placeRecords.isEmpty)
+        coord.libraryRecords = [r1, r2, r3]
+        #expect(coord.placeRecords.isEmpty)
+
+        coord.hudSection = .place(beta)
+        #expect(coord.placeRecords.map(\.id) == ["clip-2", "clip-3"])
+
+        coord.libraryScope = .place(alpha)
+        #expect(coord.placeRecords.map(\.id) == ["clip-1", "clip-3"])
+
+        coord.libraryScope = .all
+        #expect(coord.placeRecords.map(\.id) == ["clip-2", "clip-3"])
+
+        coord.hudSection = .hot
+        #expect(coord.placeRecords.isEmpty)
     }
 }

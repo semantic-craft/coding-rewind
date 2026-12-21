@@ -101,7 +101,7 @@ struct HUDCardInspectorView: View {
                 .accessibilityIdentifier(AXID.HUD.Inspector.copyText)
                 .help(AppStrings.inspectorCopyTextHelp(in: language))
 
-                if MemosWireFormat.hasOriginal(in: card.rawContent) {
+                if card.hasOriginal {
                     Button(AppStrings.exportOriginal(in: language), action: onExportOriginal)
                         .rewindButtonRole(.toolbar)
                         .accessibilityIdentifier(AXID.HUD.Inspector.exportOriginal)

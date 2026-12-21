@@ -309,7 +309,6 @@ public final class AppCoordinator {
     }
     public internal(set) var places: [PlaceRecord] = []
     public internal(set) var libraryRecords: [SnippetRecord]?
-    public internal(set) var placeRecords: [SnippetRecord] = []
     public internal(set) var placePicker: PlacePickerState?
     public var focusedRecordID: String?
     @ObservationIgnored var libraryRevision = 0
@@ -561,7 +560,7 @@ public final class AppCoordinator {
     func resolvableCardsForHandoff() -> [RewindCard] {
         var result = cards
         var seen = Set(cards.map(\.id))
-        for record in (libraryRecords ?? []) + placeRecords {
+        for record in libraryRecords ?? [] {
             guard !deletedClipIDs.contains(record.id),
                   seen.insert(record.id).inserted else {
                 continue
@@ -596,7 +595,7 @@ public final class AppCoordinator {
     func reconcilePendingDeleteConfirmation() {
         guard let current = pendingDeleteConfirmation else { return }
         var visibleByID = Dictionary(uniqueKeysWithValues: filteredCards.map { ($0.id, $0) })
-        if libraryRecords != nil || !placeRecords.isEmpty {
+        if libraryRecords != nil {
             let libraryVisibleIDs = Set(libraryProjection.visibleItems.map(\.id))
             let hotIDs = Set(cards.map(\.id))
             for card in resolvableCardsForHandoff() where libraryVisibleIDs.contains(card.id) {
@@ -1805,7 +1804,7 @@ public final class AppCoordinator {
 
         for card in targets {
             do {
-                let pendingCapture = inFlightCaptureEntries[card.id] ?? (card.isOfflinePending ? OutboxEntry(
+                let pendingCapture = inFlightCaptureEntries[card.id] ?? (card.isOfflinePending && !card.rawContent.isEmpty ? OutboxEntry(
                     clientClipId: card.id, memoContent: card.rawContent, commentContent: nil, createdAt: card.createdAt
                 ) : nil)
                 let archived = try await archiveRemoteCard(id: card.id, using: repository, pendingCapture: pendingCapture)
@@ -1881,9 +1880,8 @@ public final class AppCoordinator {
                 return record
             }
         }
-        mutateLibrarySnapshots { library, place in
+        mutateLibrarySnapshots { library in
             library = library.map(updateRecords)
-            place = updateRecords(place)
         }
         updateLocalCards { $0.removeAll { removedIDs.contains($0.id) } }
         focusedCardID = nextFocusedCardID(afterRemoving: removedIDs, previousFilteredIDs: previousFilteredIDs)
@@ -2122,7 +2120,6 @@ public final class AppCoordinator {
         repository: inout SnippetRepository?
     ) -> (repository: SnippetRepository, plan: SnippetRepository.CardDetailPlan)? {
         let matchedRecord = (libraryRecords ?? []).first(where: { $0.id == id })
-            ?? placeRecords.first(where: { $0.id == id })
         let isOfflinePending: Bool
         if let card = cards.first(where: { $0.id == id }) {
             isOfflinePending = card.isOfflinePending
@@ -2302,7 +2299,6 @@ public final class AppCoordinator {
     private func pruneRemovedCardDetails() {
         var validIDs = Set(cards.map(\.id))
         validIDs.formUnion((libraryRecords ?? []).map(\.id))
-        validIDs.formUnion(placeRecords.map(\.id))
         for key in Array(cachedCardDetails.keys) where !validIDs.contains(key) {
             cachedCardDetails.removeValue(forKey: key)
         }
@@ -2666,9 +2662,9 @@ public final class AppCoordinator {
         return title.isEmpty ? nil : title
     }
 
-    func mutateLibrarySnapshots(_ transform: (inout [SnippetRecord]?, inout [SnippetRecord]) -> Void) {
+    func mutateLibrarySnapshots(_ transform: (inout [SnippetRecord]?) -> Void) {
         libraryRevision += 1
-        transform(&libraryRecords, &placeRecords)
+        transform(&libraryRecords)
     }
 
     func canonicalSnippetID(for snippetID: String) -> String {
