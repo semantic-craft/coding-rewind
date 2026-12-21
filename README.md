@@ -2,11 +2,11 @@
 
 本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [MIT License](LICENSE)。
 
-当前发布版本为 `v0.11.0`，围绕 Coding Agent 友好化与系统健壮性完成跨端升级：单二进制 `coding-rewind` 补齐确定性退出码与结构化 `--json` 错误信封、60 秒两步 `delete --prepare/--confirm-token` 防误删门禁、`install-path` 及设置页一键安装到 `~/.local/bin/coding-rewind`；嵌入式 11 工具 MCP 升级至 `2025-06-18` 直接 JSON 帧化（同时输出 `structuredContent`、`openWorldHint`、`dataTrust` 标注与 `max_excerpt_chars` / `1.5 MiB` 预算软上限），修复侧栏画布经 MCP 收藏丢失 Antigravity 会话上下文的问题，并加入非信任内容提示词围栏、`config.json.lock` 与 `HotCache` 三路并发合并；macOS 桌面端建立集中式强类型 `AXID` 注册表、跨语言语义 `accessibilityValue` 与静态防回归门禁，同时引入零依赖 SIMD16 文本预检、侧栏 ARIA 标签及云端 `rewind-enricher` 输出消毒与连接复用。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
+当前发布版本为 `v0.11.1`，围绕全栈架构深化与跨端缺陷修复完成四波升级：Chrome 剪藏扩展抽离共享策略模块 `clipper_policy.js` 并修复划词浮标范围迁移问题；CLI 与嵌入式 MCP 统一 `SnippetOperation` 穷尽式只读/写删门控与参数校验，Antigravity 侧栏改用单向请求编码、统一私有文件读写并修复 JSON 导入导出丢失认识论角色标签的问题；核心存储层统一 `SidecarFileLock` 有界锁读写、按请求实时解析 Keychain 凭据、修复归档丢边与极速删除/并发写删竞态，并收敛详情加载、`HotCache` 持久化、结构化 `RewindCard` 元数据与自定义标签过滤；macOS 桌面端抽离只读无障碍树接口以解除 5 文件循环引用、收敛浮窗与资料库按键判定与共享出处视图，并为资料库详情加载失败补齐「重试」按钮。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.11.0，build 14；Chrome 扩展显示版本为 0.11.0，内部版本为 0.11.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
+桌面应用版本为 0.11.1，build 15；Chrome 扩展显示版本为 0.11.1，内部版本为 0.11.1.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
 
 ## 这是什么
 
