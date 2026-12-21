@@ -930,13 +930,6 @@ public struct HotCache: Sendable {
         }
     }
 
-    func saveSnapshot(_ cards: [RewindCard], replacing previous: Data?) throws {
-        try SidecarFileLock.withFileLock(at: fileURL) {
-            guard (try SidecarFile.read(at: fileURL)) == previous else { return }
-            try writeCards(cards)
-        }
-    }
-
     @discardableResult
     public func mergeSnapshot(
         _ incomingCards: [RewindCard],
@@ -945,24 +938,10 @@ public struct HotCache: Sendable {
         preferIncomingOnConflict: Bool = false,
         now: Date = Date()
     ) throws -> [RewindCard] {
-        try SidecarFileLock.withFileLock(at: fileURL) {
-            let currentData = try SidecarFile.read(at: fileURL)
-            if currentData == previous.rawData {
-                let filtered = hotCards(incomingCards.filter { !removedIDs.contains($0.id) }, now: now)
-                try writeCards(filtered)
-                return filtered
-            }
-            let merged = Self.threeWayMerge(
-                incoming: incomingCards,
-                disk: decodeCards(from: currentData),
-                baseline: previous.cards,
-                removedIDs: removedIDs,
-                preferIncomingOnConflict: preferIncomingOnConflict
-            )
-            let result = hotCards(merged, now: now)
-            try writeCards(result)
-            return result
-        }
+        try commitMergedSnapshot(
+            incomingCards, baselineCards: previous.cards, fastPathBaselineData: .some(previous.rawData),
+            removing: removedIDs, preferIncomingOnConflict: preferIncomingOnConflict, now: now
+        )
     }
 
     @discardableResult
@@ -973,16 +952,32 @@ public struct HotCache: Sendable {
         preferIncomingOnConflict: Bool = true,
         now: Date = Date()
     ) throws -> [RewindCard] {
+        try commitMergedSnapshot(
+            incomingCards, baselineCards: previousCards,
+            removing: removedIDs, preferIncomingOnConflict: preferIncomingOnConflict, now: now
+        )
+    }
+
+    private func commitMergedSnapshot(
+        _ incomingCards: [RewindCard],
+        baselineCards: [RewindCard],
+        fastPathBaselineData: Data?? = nil,
+        removing removedIDs: Set<String>,
+        preferIncomingOnConflict: Bool,
+        now: Date
+    ) throws -> [RewindCard] {
         try SidecarFileLock.withFileLock(at: fileURL) {
             let currentData = try SidecarFile.read(at: fileURL)
-            let merged = Self.threeWayMerge(
-                incoming: incomingCards,
-                disk: decodeCards(from: currentData),
-                baseline: previousCards,
-                removedIDs: removedIDs,
-                preferIncomingOnConflict: preferIncomingOnConflict
-            )
-            let result = hotCards(merged, now: now)
+            let nextCards: [RewindCard]
+            if let expectedData = fastPathBaselineData, currentData == expectedData {
+                nextCards = incomingCards.filter { !removedIDs.contains($0.id) }
+            } else {
+                nextCards = Self.threeWayMerge(
+                    incoming: incomingCards, disk: decodeCards(from: currentData), baseline: baselineCards,
+                    removedIDs: removedIDs, preferIncomingOnConflict: preferIncomingOnConflict
+                )
+            }
+            let result = hotCards(nextCards, now: now)
             try writeCards(result)
             return result
         }

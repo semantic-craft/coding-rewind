@@ -760,7 +760,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func fetchLibrarySnapshot(includeArchivedPlaces: Bool = true, now: Date = Date()) async throws -> LibrarySnapshot {
-        let snapshot = try await loadLibrarySnapshot(now: now, updateHotCache: true)
+        let snapshot = try await loadLibrarySnapshot(now: now, updateHotCache: true, allowCachedSnapshot: false)
         guard !includeArchivedPlaces else { return snapshot }
         return LibrarySnapshot(
             snippets: snapshot.snippets, places: snapshot.places.filter { !$0.archived },
@@ -768,7 +768,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
     }
 
-    private func loadLibrarySnapshot(now: Date, updateHotCache: Bool = false) async throws -> LibrarySnapshot {
+    func loadLibrarySnapshot(
+        now: Date = Date(),
+        updateHotCache: Bool = false,
+        allowCachedSnapshot: Bool = true
+    ) async throws -> LibrarySnapshot {
         guard let request = provider.request() else {
             return try buildLibrarySnapshot(now: now, resolution: .localOnly)
         }
@@ -786,18 +790,25 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             return try buildLibrarySnapshot(now: now, resolution: resolution)
         }
 
-        if !updateHotCache, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
+        if allowCachedSnapshot, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
             if try pendingRemoteDeletes.load().isEmpty { return cached.snapshot }
             invalidateSnapshotCache()
         }
         let previousPlaces = try? SidecarFile.read(at: paths.placesCacheFileURL)
-        let previousCards = updateHotCache ? (try? SidecarFile.read(at: paths.hotCacheFileURL)) : nil
+        let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot(now: now) : nil
         do {
             let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
             let snapshot = try buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
             try? placesCache.saveSnapshot(snapshot.places, replacing: previousPlaces)
-            if updateHotCache {
-                try? hotCache.saveSnapshot(snapshot.hotCards, replacing: previousCards)
+            if let hotCacheBaseline {
+                let removedIDs = (try? pendingRemoteDeletes.load()) ?? []
+                _ = try? hotCache.mergeSnapshot(
+                    snapshot.hotCards,
+                    replacing: hotCacheBaseline,
+                    removing: removedIDs,
+                    preferIncomingOnConflict: false,
+                    now: now
+                )
             }
             snapshotCache?.withLock { $0 = (snapshot, ContinuousClock.now + .seconds(5)) }
             return snapshot
@@ -874,6 +885,52 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         return baseRecord.withAttachments(
             conversationContext: parsedComments.context,
             notes: parsedComments.notes
+        )
+    }
+
+    struct CardDetailPlan: Sendable {
+        let localDetail: CardDetail
+        let partial: CardDetail?
+        let localContext: CaptureContext?
+        let recordNotes: [SnippetNote]
+        let remoteCredentials: (baseURL: URL, token: String)?
+
+        var needsRemoteFetch: Bool { remoteCredentials != nil }
+    }
+
+    func prepareCardDetail(
+        id: String, isOfflinePending: Bool, inFlightEntry: OutboxEntry? = nil,
+        recordContext: CaptureContext? = nil, recordNotes: [SnippetNote] = [],
+        existingCached: CardDetail? = nil
+    ) -> CardDetailPlan {
+        let outboxEntry = inFlightEntry ?? outbox.loadEntries().first(where: { $0.clientClipId == id })
+        let localContext = outboxEntry?.commentContent.flatMap(MemosWireFormat.parseContextComment) ?? recordContext
+        let mergedContext = localContext ?? existingCached?.context
+        let mergedNotes = LocalNotesStore.sortAndDeduplicate(
+            (existingCached?.notes ?? []) + localNotesStore.loadNotes(for: id) + recordNotes
+        )
+        let localDetail = CardDetail(context: mergedContext, notes: mergedNotes, isCompleteFromServer: false)
+        let remoteCredentials: (baseURL: URL, token: String)?
+        if !isOfflinePending, outboxEntry == nil,
+           let request = provider.request(), case .resolved(let token) = request.resolution {
+            remoteCredentials = (request.baseURL, token)
+        } else {
+            remoteCredentials = nil
+        }
+        let partial = (existingCached != nil || mergedContext != nil || !mergedNotes.isEmpty) ? localDetail : nil
+        return CardDetailPlan(
+            localDetail: localDetail, partial: partial, localContext: localContext,
+            recordNotes: recordNotes, remoteCredentials: remoteCredentials
+        )
+    }
+
+    func loadCardDetail(id: String, plan: CardDetailPlan, now: Date = Date()) async throws -> CardDetail {
+        guard let (baseURL, token) = plan.remoteCredentials else { return plan.localDetail }
+        let parsed = try await loadSnippetComments(id: id, baseURL: baseURL, token: token, includeContext: true, now: now)
+        return CardDetail(
+            context: parsed.context ?? plan.localContext,
+            notes: LocalNotesStore.sortAndDeduplicate(parsed.notes + plan.recordNotes),
+            isCompleteFromServer: true
         )
     }
 

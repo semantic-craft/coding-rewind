@@ -99,12 +99,22 @@ extension AppCoordinator {
         _ = try? await refreshLibrarySnapshot(using: placeRepository())
     }
 
-    func refreshLibrarySnapshot(using repository: SnippetRepository) async throws -> LibrarySnapshot? {
+    func refreshLibrarySnapshot(
+        using repository: SnippetRepository,
+        updateHotCache: Bool = true
+    ) async throws -> LibrarySnapshot? {
         libraryRevision += 1
         let revision = libraryRevision
-        let snapshot = try await repository.fetchLibrarySnapshot()
+        let localRevision = localCardsRevision
+        let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot() : nil
+        let snapshot = try await repository.loadLibrarySnapshot(
+            now: Date(),
+            updateHotCache: false,
+            allowCachedSnapshot: false
+        )
         guard !Task.isCancelled, revision == libraryRevision else { return nil }
         places = snapshot.places
+        syncPendingRemoteDeletesFromDisk()
         let records = snapshot.snippets.filter { !deletedClipIDs.contains($0.id) }
         libraryRecords = records
         if case .place(let ref) = libraryScope {
@@ -113,6 +123,11 @@ extension AppCoordinator {
             placeRecords = records.filter { $0.places.contains(ref) }
         } else {
             placeRecords = []
+        }
+        if let hotCacheBaseline,
+           snapshot.resolution == .online,
+           canPublishLocalCards(matchingRevision: localRevision) {
+            _ = try? commitRemoteHotCacheRefresh(snapshot.hotCards, replacing: hotCacheBaseline)
         }
         return snapshot
     }

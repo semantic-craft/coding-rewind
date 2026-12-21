@@ -809,4 +809,117 @@ struct ProvenanceLeadAndSourceLocatorTests {
         }
         #expect(upgradedSameIDDetail.isCompleteFromServer)
     }
+
+    @Test("W2-B3: Unified detail loader serves reloadCardDetail and preloadBenchCardDetails while preserving generation and bench guards")
+    @MainActor
+    func unifiedDetailLoaderAndCoordinatorBenchGuards() async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ProvenanceMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let card1 = try #require(MemosWireFormat.parseMemo(
+            id: "rw-bench-1",
+            rawContent: "#rewind/ready #source/chatgpt\n\n> **Title:** Bench One\n\nBody one",
+            createdAt: now.addingTimeInterval(-120),
+            now: now
+        ))
+        let card2 = try #require(MemosWireFormat.parseMemo(
+            id: "rw-bench-2",
+            rawContent: "#rewind/ready #source/chatgpt\n\n> **Title:** Bench Two\n\nBody two",
+            createdAt: now.addingTimeInterval(-60),
+            now: now
+        ))
+        try HotCache(fileURL: paths.hotCacheFileURL).saveCards([card1, card2], now: now)
+
+        let localNotes = LocalNotesStore(fileURL: paths.localNotesFileURL)
+        try localNotes.appendNote(
+            SnippetNote(id: "local-n1", author: "user", content: "Local note for bench 1", createdAt: now.addingTimeInterval(-10)),
+            for: "rw-bench-1"
+        )
+
+        let ctx1 = CaptureContext(
+            sessionTitle: "Bench Session 1",
+            sessionID: "bench-sess-1",
+            prompt: "Bench prompt 1",
+            recentTurns: [ConversationTurn(role: "user", text: "Bench prompt 1")]
+        )
+        let ctx2 = CaptureContext(
+            sessionTitle: "Bench Session 2",
+            sessionID: "bench-sess-2",
+            prompt: "Bench prompt 2",
+            recentTurns: [ConversationTurn(role: "user", text: "Bench prompt 2")]
+        )
+        let remoteNoteMarkdown = try MemosWireFormat.formatNoteComment(note: "Remote note for bench 1", author: "agent", createdAt: now)
+
+        ProvenanceMockURLProtocol.register(suiteID: suiteID) { req in
+            let path = req.url?.path ?? ""
+            if req.httpMethod == "GET" && path == "/api/memos/rw-bench-1/comments" {
+                let comments = [
+                    MemoWireDTO(name: "memos/c1", content: ctx1.formattedCommentMarkdown(), createTime: nowISO),
+                    MemoWireDTO(name: "memos/n1", content: remoteNoteMarkdown, createTime: nowISO)
+                ]
+                return (200, try JSONEncoder().encode(["memos": comments]))
+            }
+            if req.httpMethod == "GET" && path == "/api/memos/rw-bench-2/comments" {
+                let comments = [
+                    MemoWireDTO(name: "memos/c2", content: ctx2.formattedCommentMarkdown(), createTime: nowISO)
+                ]
+                return (200, try JSONEncoder().encode(["memos": comments]))
+            }
+            return (404, Data("{}".utf8))
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ProvenanceMockURLProtocol.self]
+        let memosClient = MemosClient(session: URLSession(configuration: config))
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1",
+                StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).provenance.mock.local",
+                StoragePaths.memosTokenEnvironmentKey: "qa-bench-token"
+            ],
+            memosClient: memosClient,
+            capturer: FixedSelectionCapturer(selection: CapturedSelection(text: "x", bundleIdentifier: "t", appName: "T")),
+            language: .en,
+            antigravityActionRunner: { _ in .unavailable }
+        )
+
+        // Preload bench details via unified repository loader.
+        await coord.handleLibraryIntent(.openCompareBench(["rw-bench-1", "rw-bench-2"]))
+        for _ in 0..<50 {
+            if case .loaded(let d1) = coord.cardDetailState(for: "rw-bench-1"), d1.isCompleteFromServer,
+               case .loaded(let d2) = coord.cardDetailState(for: "rw-bench-2"), d2.isCompleteFromServer {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case .loaded(let bench1) = coord.cardDetailState(for: "rw-bench-1"),
+              case .loaded(let bench2) = coord.cardDetailState(for: "rw-bench-2") else {
+            Issue.record("Expected both bench card details to load")
+            return
+        }
+        #expect(bench1.isCompleteFromServer)
+        #expect(bench1.context == ctx1)
+        #expect(Set(bench1.notes.map(\.content)) == ["Local note for bench 1", "Remote note for bench 1"])
+        #expect(bench2.isCompleteFromServer)
+        #expect(bench2.context == ctx2)
+
+        // Closing preview while reloadCardDetail is in flight drops stale result via visibility guard.
+        await coord.handleLibraryIntent(.closeCompareBench)
+        coord.cachedCardDetails.removeAll()
+        coord.cardDetailStates.removeAll()
+        coord.toggleCardPreview(id: "rw-bench-1")
+        coord.closeCardPreview()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(coord.cachedCardDetails["rw-bench-1"] == nil)
+    }
 }

@@ -1081,7 +1081,7 @@ public final class AppCoordinator {
     func refresh(includeLibrary: Bool) async {
         latestRefreshRequest += 1
         let ticket = RefreshTicket(request: latestRefreshRequest, localRevision: localCardsRevision)
-        let hotCacheBaseline = hotCache.loadSnapshot()
+        var hotCacheBaseline = hotCache.loadSnapshot()
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
               let token = KeychainTokenStore.resolveToken(environment: environment) else {
             if includeLibrary { await refreshPlaceLibrary() }
@@ -1105,6 +1105,7 @@ public final class AppCoordinator {
                 let liveFlushed = await reconcileFlushedOutboxItems(flushed, baseURL: baseURL, token: token)
                 if !liveFlushed.isEmpty {
                     applyFlushedOutboxItems(liveFlushed)
+                    hotCacheBaseline = hotCache.loadSnapshot()
                 }
             }
             let pending = try pendingRemoteDeletes.load()
@@ -1117,7 +1118,7 @@ public final class AppCoordinator {
                         .fixed(MemosCredentialContext(baseURL: baseURL, resolution: .resolved(token))),
                     client: memosClient
                 )
-                guard let snapshot = try await refreshLibrarySnapshot(using: repository) else { return }
+                guard let snapshot = try await refreshLibrarySnapshot(using: repository, updateHotCache: false) else { return }
                 if case .offlineFallback(let reason) = snapshot.resolution {
                     throw RewindError.networkFailure(reason)
                 }
@@ -1126,20 +1127,7 @@ public final class AppCoordinator {
                 fetchedCards = try await memosClient.listHotClips(baseURL: baseURL, token: token)
             }
             guard canPublishRefresh(ticket) else { return }
-            deletedClipIDs.formUnion(try pendingRemoteDeletes.load())
-            let remoteCards = fetchedCards.filter { !deletedClipIDs.contains($0.id) && !archivedClipIDs.contains($0.id) }
-            let refreshedCards = Self.mergeCards(cached: remoteCards, pendingOutbox: activeOutboxEntries())
-            if !includeLibrary {
-                let removedIDs = deletedClipIDs.union(archivedClipIDs)
-                cards = (try? hotCache.mergeSnapshot(
-                    refreshedCards,
-                    replacing: hotCacheBaseline,
-                    removing: removedIDs,
-                    preferIncomingOnConflict: false
-                )) ?? refreshedCards
-            } else {
-                cards = refreshedCards
-            }
+            cards = try commitRemoteHotCacheRefresh(fetchedCards, replacing: hotCacheBaseline)
             if focusedCardID == nil {
                 focusedCardID = cards.first?.id
             }
@@ -1155,6 +1143,23 @@ public final class AppCoordinator {
             pruneRemovedCardDetails()
             setBanner(.syncFailedShowingLocal, isError: true)
         }
+    }
+
+    @discardableResult
+    func commitRemoteHotCacheRefresh(
+        _ fetchedCards: [RewindCard],
+        replacing baseline: HotCache.Snapshot
+    ) throws -> [RewindCard] {
+        deletedClipIDs.formUnion(try pendingRemoteDeletes.load())
+        let removedIDs = deletedClipIDs.union(archivedClipIDs)
+        let remoteCards = fetchedCards.filter { !removedIDs.contains($0.id) }
+        let refreshedCards = Self.mergeCards(cached: remoteCards, pendingOutbox: activeOutboxEntries())
+        return (try? hotCache.mergeSnapshot(
+            refreshedCards,
+            replacing: baseline,
+            removing: removedIDs,
+            preferIncomingOnConflict: false
+        )) ?? refreshedCards
     }
 
     private func mergeLocalCardsAfterRefresh() {
@@ -1263,11 +1268,19 @@ public final class AppCoordinator {
         }
     }
 
-    private func canPublishRefresh(_ ticket: RefreshTicket) -> Bool {
-        ticket.request == latestRefreshRequest
-            && ticket.localRevision == localCardsRevision
+    func syncPendingRemoteDeletesFromDisk() {
+        deletedClipIDs.formUnion((try? pendingRemoteDeletes.load()) ?? [])
+    }
+
+    func canPublishLocalCards(matchingRevision revision: Int) -> Bool {
+        revision == localCardsRevision
             && !isCapturingSelection
             && activeExternalCaptureCount == 0
+    }
+
+    private func canPublishRefresh(_ ticket: RefreshTicket) -> Bool {
+        ticket.request == latestRefreshRequest
+            && canPublishLocalCards(matchingRevision: ticket.localRevision)
     }
 
     @discardableResult
@@ -1533,8 +1546,6 @@ public final class AppCoordinator {
                                 setBanner(.sentArchiveBlockedUnconfigured, isError: true)
                                 return .succeeded(reference)
                             }
-                            let cardsBeforeArchive = cards
-                            var archivedInLoop: Set<String> = []
                             var failed = selected.count != remainingIDs.count
                             for card in selected {
                                 do {
@@ -1542,7 +1553,6 @@ public final class AppCoordinator {
                                         id: card.id, using: repository, pendingCapture: inFlightCaptureEntries[card.id]
                                     )
                                     let archivedIDs: Set<String> = [card.id, archived.id]
-                                    archivedInLoop.formUnion(archivedIDs)
                                     try store.recordArchivedCard(card.id, requestId: current.requestId)
                                     checkedCardIDs.subtract(archivedIDs)
                                     updateLocalCards { $0.removeAll { archivedIDs.contains($0.id) } }
@@ -1550,12 +1560,6 @@ public final class AppCoordinator {
                                     reconcileLibraryFocusAfterVisibilityChange()
                                 } catch { failed = true }
                             }
-                            try hotCache.mergeSnapshot(
-                                cards,
-                                replacingCards: cardsBeforeArchive,
-                                removing: archivedInLoop.union(deletedClipIDs).union(archivedClipIDs),
-                                preferIncomingOnConflict: true
-                            )
                             if failed {
                                 lockedConversationCardIDs = Set((try? store.current()?.archiveCardIDs) ?? current.archiveCardIDs)
                                 setBanner(.sentPartialArchiveFailure, isError: true)
@@ -2113,94 +2117,66 @@ public final class AppCoordinator {
         toggleCardPreview(id: targetID)
     }
 
-    public func reloadCardDetail(id: String) {
+    private func prepareCardDetail(
+        for id: String,
+        repository: inout SnippetRepository?
+    ) -> (repository: SnippetRepository, plan: SnippetRepository.CardDetailPlan)? {
         let matchedRecord = (libraryRecords ?? []).first(where: { $0.id == id })
             ?? placeRecords.first(where: { $0.id == id })
-        guard let card = cards.first(where: { $0.id == id })
-            ?? matchedRecord.map(LibraryProjector.synthesizeRewindCard(from:)) else { return }
+        let isOfflinePending: Bool
+        if let card = cards.first(where: { $0.id == id }) {
+            isOfflinePending = card.isOfflinePending
+        } else if let matchedRecord {
+            isOfflinePending = matchedRecord.dataOrigin == .offlinePending
+        } else {
+            return nil
+        }
+        let repo = repository ?? {
+            let created = placeRepository()
+            repository = created
+            return created
+        }()
+        let plan = repo.prepareCardDetail(
+            id: id, isOfflinePending: isOfflinePending, inFlightEntry: inFlightCaptureEntries[id],
+            recordContext: matchedRecord?.conversationContext, recordNotes: matchedRecord?.notes ?? [],
+            existingCached: cachedCardDetails[id]
+        )
+        return (repo, plan)
+    }
+
+    private func isCardDetailVisible(_ id: String) -> Bool {
+        inspectedCardID == id || libraryFocusedClipID == id
+            || libraryProjection.inspectedItem?.id == id || libraryCompareBenchClipIDs.contains(id)
+    }
+
+    public func reloadCardDetail(id: String) {
+        var repository: SnippetRepository?
+        guard let prepared = prepareCardDetail(for: id, repository: &repository) else { return }
         cancelActiveDetailTask()
 
-        let outboxEntry = inFlightCaptureEntries[id]
-            ?? outbox.loadEntries().first(where: { $0.clientClipId == id })
-        let localContext = outboxEntry?.commentContent.flatMap(MemosWireFormat.parseContextComment)
-            ?? matchedRecord?.conversationContext
-        let localNotes = LocalNotesStore(fileURL: paths.localNotesFileURL).loadNotes(for: id)
-        let existingCached = cachedCardDetails[id]
-        let mergedContext = localContext ?? existingCached?.context
-        let mergedNotes = LocalNotesStore.sortAndDeduplicate(
-            (existingCached?.notes ?? []) + localNotes + (matchedRecord?.notes ?? [])
-        )
-
-        let baseURL = paths.resolveMemosBaseURL(environment: environment)
-        let token = KeychainTokenStore.resolveToken(environment: environment)
-
-        if card.isOfflinePending || outboxEntry != nil || baseURL == nil || token == nil {
-            let localDetail = CardDetail(
-                context: mergedContext,
-                notes: mergedNotes,
-                isCompleteFromServer: false
-            )
-            cachedCardDetails[id] = localDetail
-            cardDetailStates[id] = .loaded(localDetail)
+        let plan = prepared.plan
+        guard plan.needsRemoteFetch else {
+            cachedCardDetails[id] = plan.localDetail
+            cardDetailStates[id] = .loaded(plan.localDetail)
             return
         }
 
-        guard let baseURL, let token else { return }
-        let partial: CardDetail?
-        if existingCached != nil || mergedContext != nil || !mergedNotes.isEmpty {
-            partial = CardDetail(
-                context: mergedContext,
-                notes: mergedNotes,
-                isCompleteFromServer: false
-            )
-        } else {
-            partial = nil
-        }
-        cardDetailStates[id] = .loading(partial: partial)
-
+        cardDetailStates[id] = .loading(partial: plan.partial)
         activeDetailTaskGeneration &+= 1
         let generation = activeDetailTaskGeneration
-        let client = memosClient
-        let recordNotes = matchedRecord?.notes ?? []
         activeDetailTask = Task { @MainActor [weak self] in
             do {
-                let comments = try await client.listMemoComments(id: id, baseURL: baseURL, token: token)
-                guard let self,
-                      !Task.isCancelled,
-                      self.activeDetailTaskGeneration == generation,
-                      (self.inspectedCardID == id
-                        || self.libraryFocusedClipID == id
-                        || self.libraryProjection.inspectedItem?.id == id
-                        || self.libraryCompareBenchClipIDs.contains(id)) else {
-                    return
-                }
-                let latestLocalNotes = LocalNotesStore(fileURL: self.paths.localNotesFileURL).loadNotes(for: id)
-                let parsed = MemosWireFormat.parseMemoComments(comments, localNotes: latestLocalNotes)
-                let detail = CardDetail(
-                    context: parsed.context ?? localContext,
-                    notes: LocalNotesStore.sortAndDeduplicate(parsed.notes + recordNotes),
-                    isCompleteFromServer: true
-                )
+                let detail = try await prepared.repository.loadCardDetail(id: id, plan: plan)
+                guard let self, !Task.isCancelled, self.activeDetailTaskGeneration == generation,
+                      self.isCardDetailVisible(id) else { return }
                 self.cachedCardDetails[id] = detail
                 self.cardDetailStates[id] = .loaded(detail)
                 self.activeDetailTask = nil
             } catch {
-                guard let self,
-                      !Task.isCancelled,
-                      self.activeDetailTaskGeneration == generation,
-                      (self.inspectedCardID == id
-                        || self.libraryFocusedClipID == id
-                        || self.libraryProjection.inspectedItem?.id == id
-                        || self.libraryCompareBenchClipIDs.contains(id)) else {
-                    return
-                }
-                let message: String
-                if let rewindError = error as? RewindError {
-                    message = rewindError.localizedDescription(in: self.language)
-                } else {
-                    message = error.localizedDescription
-                }
-                self.cardDetailStates[id] = .failed(partial: partial, message: message)
+                guard let self, !Task.isCancelled, self.activeDetailTaskGeneration == generation,
+                      self.isCardDetailVisible(id) else { return }
+                let message = (error as? RewindError)?.localizedDescription(in: self.language) ?? error.localizedDescription
+                self.cardDetailStates[id] = .failed(partial: plan.partial, message: message)
                 self.activeDetailTask = nil
             }
         }
@@ -2213,65 +2189,22 @@ public final class AppCoordinator {
             benchDetailTasks.removeValue(forKey: existingID)
         }
         guard !ids.isEmpty else { return }
-        let baseURL = paths.resolveMemosBaseURL(environment: environment)
-        let token = KeychainTokenStore.resolveToken(environment: environment)
-        let client = memosClient
+        var repository: SnippetRepository?
 
         for id in ids {
-            if let cached = cachedCardDetails[id], cached.isCompleteFromServer {
+            if cachedCardDetails[id]?.isCompleteFromServer == true || benchDetailTasks[id] != nil { continue }
+            guard let prepared = prepareCardDetail(for: id, repository: &repository) else { continue }
+            guard prepared.plan.needsRemoteFetch else {
+                cachedCardDetails[id] = prepared.plan.localDetail
+                cardDetailStates[id] = .loaded(prepared.plan.localDetail)
                 continue
             }
-            if benchDetailTasks[id] != nil {
-                continue
-            }
-            let matchedRecord = (libraryRecords ?? []).first(where: { $0.id == id })
-                ?? placeRecords.first(where: { $0.id == id })
-            guard let card = cards.first(where: { $0.id == id })
-                ?? matchedRecord.map(LibraryProjector.synthesizeRewindCard(from:)) else { continue }
-
-            let outboxEntry = inFlightCaptureEntries[id]
-                ?? outbox.loadEntries().first(where: { $0.clientClipId == id })
-            let localContext = outboxEntry?.commentContent.flatMap(MemosWireFormat.parseContextComment)
-                ?? matchedRecord?.conversationContext
-            let localNotes = LocalNotesStore(fileURL: paths.localNotesFileURL).loadNotes(for: id)
-            let existingCached = cachedCardDetails[id]
-            let mergedContext = localContext ?? existingCached?.context
-            let mergedNotes = LocalNotesStore.sortAndDeduplicate(
-                (existingCached?.notes ?? []) + localNotes + (matchedRecord?.notes ?? [])
-            )
-
-            if card.isOfflinePending || outboxEntry != nil || baseURL == nil || token == nil {
-                let localDetail = CardDetail(
-                    context: mergedContext,
-                    notes: mergedNotes,
-                    isCompleteFromServer: false
-                )
-                cachedCardDetails[id] = localDetail
-                cardDetailStates[id] = .loaded(localDetail)
-                continue
-            }
-
-            guard let baseURL, let token else { continue }
-            let recordNotes = matchedRecord?.notes ?? []
             benchDetailTasks[id] = Task { @MainActor [weak self] in
                 defer { self?.benchDetailTasks.removeValue(forKey: id) }
-                do {
-                    let comments = try await client.listMemoComments(id: id, baseURL: baseURL, token: token)
-                    guard let self, !Task.isCancelled, self.libraryCompareBenchClipIDs.contains(id) else {
-                        return
-                    }
-                    let latestLocalNotes = LocalNotesStore(fileURL: self.paths.localNotesFileURL).loadNotes(for: id)
-                    let parsed = MemosWireFormat.parseMemoComments(comments, localNotes: latestLocalNotes)
-                    let detail = CardDetail(
-                        context: parsed.context ?? localContext,
-                        notes: LocalNotesStore.sortAndDeduplicate(parsed.notes + recordNotes),
-                        isCompleteFromServer: true
-                    )
-                    self.cachedCardDetails[id] = detail
-                    self.cardDetailStates[id] = .loaded(detail)
-                } catch {
-                    return
-                }
+                guard let detail = try? await prepared.repository.loadCardDetail(id: id, plan: prepared.plan),
+                      let self, !Task.isCancelled, self.libraryCompareBenchClipIDs.contains(id) else { return }
+                self.cachedCardDetails[id] = detail
+                self.cardDetailStates[id] = .loaded(detail)
             }
         }
     }

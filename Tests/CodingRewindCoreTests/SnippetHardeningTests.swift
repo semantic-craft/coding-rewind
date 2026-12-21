@@ -2,6 +2,7 @@
 
 @testable import CodingRewindCore
 import Foundation
+import os
 import Testing
 
 private final class HardeningMockURLProtocol: URLProtocol {
@@ -539,11 +540,29 @@ struct SnippetHardeningTests {
         #expect(parsedCtx.recentTurns[1].text.contains("user: nested 3-backtick inside 4-backtick fence"))
         #expect(parsedCtx.recentTurns[1].text.hasSuffix("Final assistant line."))
 
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
         let suiteID = UUID().uuidString.lowercased()
         defer { HardeningMockURLProtocol.unregister(suiteID: suiteID) }
         let now = Date(timeIntervalSince1970: 1_763_200_000)
+        let archiveVerbatim = "Verbatim body with #rewind/ready literal and `code`."
+        let expectedLink = SnippetLink(kind: .supports, targetID: "rw-peer", rationale: "Keeps evidence")
+        let archiveSourceContent = """
+        #rewind/ready #rewind/has-ctx #source/macos #project/core #custom/keep
 
-        HardeningMockURLProtocol.register(suiteID: suiteID) { req, _ in
+        > **Title:** Archive Preservation Target
+        \(MemosWireFormat.formatLinkLine(expectedLink))
+        > **Source:** [Mac](https://example.com/archive) · \(MemosWireFormat.formatISO8601UTC(now))
+
+        \(archiveVerbatim)
+        """
+        let patchedContentBox = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+        HardeningMockURLProtocol.register(suiteID: suiteID) { req, body in
             if req.httpMethod == "POST" && req.url?.path == "/api/memos" {
                 let traversalDTO = MemoWireDTO(
                     name: "memos/../evil",
@@ -552,10 +571,21 @@ struct SnippetHardeningTests {
                 )
                 return (200, try! JSONEncoder().encode(traversalDTO))
             }
-            if req.httpMethod == "PATCH" && req.url?.path == "/api/memos/rw-card-patch" {
+            if req.httpMethod == "GET" && req.url?.path == "/api/memos/rw-card-patch" {
                 let dto = MemoWireDTO(
                     name: "memos/rw-card-patch",
-                    content: "#rewind/synthesized #source/macos\n\nBody",
+                    content: archiveSourceContent,
+                    createTime: MemosWireFormat.formatISO8601UTC(now)
+                )
+                return (200, try! JSONEncoder().encode(dto))
+            }
+            if req.httpMethod == "PATCH" && req.url?.path == "/api/memos/rw-card-patch" {
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: String]) ?? [:]
+                let content = json["content"] ?? ""
+                patchedContentBox.withLock { $0 = content }
+                let dto = MemoWireDTO(
+                    name: "memos/rw-card-patch",
+                    content: content,
                     createTime: MemosWireFormat.formatISO8601UTC(now)
                 )
                 return (200, try! JSONEncoder().encode(dto))
@@ -576,15 +606,28 @@ struct SnippetHardeningTests {
             )
         }
 
-        let card = try #require(MemosWireFormat.parseMemo(
-            id: "rw-card-patch",
-            rawContent: "#rewind/ready #source/macos\n\nBody",
-            createdAt: now,
-            now: now
-        ))
-        try await client.markSynthesized(card: card, baseURL: baseURL, token: "tok")
+        let repo = SnippetRepository(
+            paths: paths,
+            environment: [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1",
+                StoragePaths.memosURLEnvironmentKey: baseURL.absoluteString,
+                StoragePaths.memosTokenEnvironmentKey: "tok"
+            ],
+            client: client
+        )
+        let archived = try await repo.archiveSnippet(id: "rw-card-patch")
+        #expect(archived.status == .synthesized)
+        #expect(archived.tags == ["project/core", "custom/keep"])
+        #expect(archived.places.map(\.tag) == ["project/core"])
+        #expect(archived.links == [expectedLink])
+        #expect(archived.verbatimText.utf8.elementsEqual(archiveVerbatim.utf8))
+        let patchedContent = try #require(patchedContentBox.withLock { $0 })
+        #expect(patchedContent.hasPrefix("#rewind/synthesized #source/macos #project/core #custom/keep\n"))
+        #expect(!patchedContent.contains("#rewind/has-ctx"))
         let calls = HardeningMockURLProtocol.recordedCalls(suiteID: suiteID)
         #expect(calls.contains { $0.method == "PATCH" && $0.url.path == "/api/memos/rw-card-patch" && $0.url.query == "updateMask=content" })
+        #expect(!calls.contains { $0.url.path.contains("/comments") })
     }
 
     @Test func memosURLRequiresHTTPSExceptLoopbackAndMarkdownSourceURLAllowlistsSafeSchemes() async throws {
