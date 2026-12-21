@@ -1298,7 +1298,7 @@ struct CodingRewindCoreTests {
         #expect(Set(pluginJSON.keys) == Set(["name", "displayName", "version", "description", "logo", "suggestedPrompts"]))
         #expect(pluginJSON["name"] as? String == "coding-rewind")
         #expect(pluginJSON["displayName"] as? String == "Coding Rewind")
-        #expect(pluginJSON["version"] as? String == "0.11.0")
+        #expect(pluginJSON["version"] as? String == "0.11.1")
         #expect(pluginJSON["logo"] as? String == "assets/logo.svg")
         let prompts = try #require(pluginJSON["suggestedPrompts"] as? [String])
         #expect(prompts.count == 3)
