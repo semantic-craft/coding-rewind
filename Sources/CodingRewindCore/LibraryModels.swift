@@ -6,6 +6,7 @@ public enum CaptureSourceKind: String, CaseIterable, Codable, Hashable, Sendable
     case geminiWeb = "gemini"
     case antigravity = "antigravity"
     case chatGPTApp = "chatgpt"
+    case x = "x"
 
     public init?(sourcePlatform: String) {
         switch sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -15,6 +16,8 @@ public enum CaptureSourceKind: String, CaseIterable, Codable, Hashable, Sendable
             self = .antigravity
         case "chatgpt":
             self = .chatGPTApp
+        case "x", "twitter":
+            self = .x
         default:
             return nil
         }

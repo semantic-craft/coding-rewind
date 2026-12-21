@@ -896,4 +896,46 @@ struct LibraryProjectorTests {
         coord.hudSection = .hot
         #expect(coord.placeRecords.isEmpty)
     }
+
+    @Test("CaptureSourceKind recognizes X and twitter platforms and projects scope counts")
+    func xSourceProjection() throws {
+        #expect(CaptureSourceKind(sourcePlatform: "x") == .x)
+        #expect(CaptureSourceKind(sourcePlatform: "X") == .x)
+        #expect(CaptureSourceKind(sourcePlatform: "twitter") == .x)
+
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let xClip = SnippetRecord(
+            id: "x-20",
+            status: .ready,
+            sourcePlatform: "x",
+            title: "Just setting up my twttr",
+            sourceTitle: "@jack on X",
+            sourceURL: "https://x.com/jack/status/20",
+            verbatimText: "just setting up my twttr",
+            createdAt: now,
+            dataOrigin: .remote
+        )
+        let twitterClip = SnippetRecord(
+            id: "x-21",
+            status: .ready,
+            sourcePlatform: "twitter",
+            title: "Legacy twitter tag",
+            sourceTitle: "@jack on X",
+            sourceURL: "https://x.com/jack/status/21",
+            verbatimText: "legacy twitter source tag",
+            createdAt: now.addingTimeInterval(-60),
+            dataOrigin: .remote
+        )
+
+        let projection = LibraryProjector.project(
+            hotCards: [],
+            libraryRecords: [xClip, twitterClip],
+            activePlaces: [],
+            scope: .source(.x),
+            now: now
+        )
+        #expect(projection.scopeCounts[.source(.x)] == 2)
+        #expect(projection.visibleItems.map(\.id) == ["x-20", "x-21"])
+        #expect(projection.visibleItems.allSatisfy { $0.source == .x })
+    }
 }

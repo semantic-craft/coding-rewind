@@ -58,6 +58,8 @@ extension AppStrings {
             return "Antigravity"
         case .source(.chatGPTApp):
             return language == .zhHans ? "ChatGPT 客户端" : "ChatGPT App"
+        case .source(.x):
+            return language == .zhHans ? "X 帖子" : "X Posts"
         case .place(let ref):
             return placeTitle(ref)
         }
@@ -100,6 +102,8 @@ extension AppStrings {
             return "Antigravity"
         case .chatGPTApp:
             return language == .zhHans ? "ChatGPT 客户端" : "ChatGPT App"
+        case .x:
+            return "X"
         case nil:
             return "#\(platform)"
         }

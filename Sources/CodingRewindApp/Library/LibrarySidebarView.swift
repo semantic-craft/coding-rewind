@@ -118,6 +118,7 @@ struct LibrarySidebarView: View {
         case .geminiWeb: return "sparkles"
         case .antigravity: return "terminal"
         case .chatGPTApp: return "bubble.left.and.text.bubble.right"
+        case .x: return "at"
         }
     }
 

@@ -25,6 +25,7 @@ struct LibraryClipSourceBadge: View {
         case .geminiWeb: return "sparkles"
         case .antigravity: return "bolt.horizontal.circle"
         case .chatGPTApp: return "bubble.left.and.bubble.right"
+        case .x: return "at"
         case nil: return "doc.text"
         }
     }
