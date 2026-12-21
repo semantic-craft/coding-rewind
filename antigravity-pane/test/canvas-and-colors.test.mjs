@@ -90,8 +90,13 @@ function filterSnippets(items, queryText) {
   const status = getFlag('--status') || 'active';
   const source = getFlag('--source');
   const color = getFlag('--color');
+  const conversationId = getFlag('--conversation-id');
   const limit = Number(getFlag('--limit') || 50);
   let list = items.slice();
+  if (conversationId) {
+    list = list.filter((s) => s.sourceURL === 'conversation://' + conversationId ||
+      s.sourceURL === conversationId || s.conversationContext?.sessionID === conversationId);
+  }
   if (status === 'active') list = list.filter((s) => s.status !== 'synthesized');
   else if (status !== 'all') list = list.filter((s) => s.status === status);
   if (source) list = list.filter((s) => s.sourcePlatform === source);
@@ -826,6 +831,12 @@ test('pane-settings enforces default OFF, 0700/0600 atomic persistence, invalid 
     assert.throws(() => store.update(null), (err) => err.statusCode === 400);
     assert.throws(() => store.update(['bad']), (err) => err.statusCode === 400);
 
+    const settings = '{"canvasButtonsEnabled":true}'.padEnd(65536);
+    fs.writeFileSync(store.filePath, settings);
+    assert.equal(store.get().canvasButtonsEnabled, true);
+    fs.writeFileSync(store.filePath, settings + ' ');
+    assert.deepEqual(store.get(), DEFAULT_PANE_SETTINGS);
+
     fs.writeFileSync(store.filePath, '{corrupt json!!!', { mode: 0o600 });
     assert.deepEqual(store.get(), DEFAULT_PANE_SETTINGS);
 
@@ -838,6 +849,14 @@ test('pane-settings enforces default OFF, 0700/0600 atomic persistence, invalid 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('knowledge roles cannot be edited through custom tag deltas', () => {
+  for (const tag of ['role', '#ROLE', '##RoLe/claim', 'ROLE/EVIDENCE', 'role/decision']) {
+    assert.equal(normalizeCustomTag(tag), '');
+    assert.throws(() => buildUpdateArgs('rw-1', { removeTags: [tag] }), { statusCode: 400 });
+  }
+  assert.equal(normalizeCustomTag('roleplay'), 'roleplay');
 });
 
 test('cli-bridge handles 5-color validation, create anchors, update color/clear-color, markdown export, and import preservation', async () => {
@@ -1536,7 +1555,7 @@ test('web-ui exposes /api/settings auth/CSRF, color filtering & updates, mutatio
       sourcePlatform: 'antigravity',
       title: 'Color Test Card',
       color: 'amber',
-      tags: ['rewind/ready', 'source/antigravity', 'color/amber', 'project/alpha', 'keep-tag'],
+      tags: ['rewind/ready', 'source/antigravity', 'color/amber', 'project/alpha', 'keep-tag', 'role', '#RoLe/claim', 'ROLE/EVIDENCE'],
       places: [{ kind: 'project', slug: 'alpha' }],
       sourceTitle: 'Chat',
       sourceURL: 'conversation://conv-ui',
@@ -1628,7 +1647,7 @@ test('web-ui exposes /api/settings auth/CSRF, color filtering & updates, mutatio
   assert.ok(editPanel);
   const customTagsInput = editPanel.querySelector('[data-edit-field="customTagsText"]');
   assert.equal(customTagsInput.value, 'keep-tag');
-  customTagsInput.value = 'keep-tag color/rose project/ignored new-custom';
+  customTagsInput.value = 'keep-tag color/rose project/ignored ROLE/decision new-custom';
   customTagsInput.dispatchEvent({ type: 'input' });
   editPanel.querySelector('[data-edit-color="blue"]').click();
   editPanel.querySelector('[data-action="save-edit"]').click();
@@ -1841,13 +1860,16 @@ test('full-stack startAntigravityPane wires canvas RPC stash (with dedup), setCo
   }
 });
 
-test('startAntigravityPane RPC init/snippets.list includes archived and #source/macos conversation snippets and snippets.stash deduplicates against them', async () => {
+test('startAntigravityPane RPC filters before the 500-item limit and deduplicates archived and macOS snippets by conversation', async () => {
   const dir = makeTempDir();
   const dataDir = join(dir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const portFile = join(dir, 'DevToolsActivePort');
   const cli = createStatefulColorCli(dir, {
     snippets: [
+      ...Array.from({ length: 500 }, (_, i) => ({
+        id: 'noise-' + i, status: 'ready', title: 'mentions conv-archived', sourceURL: 'conversation://other',
+      })),
       {
         id: 'sn-archived',
         status: 'synthesized',
@@ -1872,7 +1894,7 @@ test('startAntigravityPane RPC init/snippets.list includes archived and #source/
         tags: ['rewind/ready', 'source/macos', 'color/blue'],
         places: [],
         sourceTitle: 'Archived Session',
-        sourceURL: 'conversation://conv-archived',
+        sourceURL: 'conv-archived',
         verbatimText: 'Captured from macOS hotkey inside Antigravity',
         createdAt: '2026-12-01T10:05:00Z',
         messageAnchor: { stepIndex: 15, turnIndex: 4, role: 'user' },
@@ -1914,6 +1936,10 @@ test('startAntigravityPane RPC init/snippets.list includes archived and #source/
 
   try {
     await app.cdpHost.ready;
+
+    const global = await mockCdp.invokeBinding('snippets.list', { conversationId: '  ' });
+    assert.equal(global.payload.snippets.length, 500);
+    assert.equal(global.payload.snippets[0].id, 'noise-0');
 
     const initReply = await mockCdp.invokeBinding('init', { conversationId: 'conv-archived' });
     assert.equal(initReply.ok, true);

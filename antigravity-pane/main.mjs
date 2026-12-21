@@ -14,7 +14,7 @@ import {
 } from './lib/cli-bridge.mjs';
 import { createPaneSettingsStore } from './lib/pane-settings.mjs';
 import { parseCliArgs, resolveCliBin, resolveDataDir } from './lib/paths.mjs';
-import { snippetMatchesConversation, startWebUi } from './lib/web-ui.mjs';
+import { startWebUi } from './lib/web-ui.mjs';
 
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
@@ -90,20 +90,14 @@ export async function startAntigravityPane({
   const listConversationSnippets = async (conversationId, { throwOnError = false } = {}) => {
     const convId = typeof conversationId === 'string' ? conversationId.trim() : '';
     try {
-      const queryOpts = {
+      const result = await cliBridge.listSnippets({
         window: 'all',
         status: 'all',
         limit: 500,
-      };
-      const result =
-        convId && typeof cliBridge.searchSnippets === 'function'
-          ? await cliBridge.searchSnippets(convId, queryOpts)
-          : await cliBridge.listSnippets(queryOpts);
+        conversationId: convId || undefined,
+      });
       const list = Array.isArray(result?.snippets) ? result.snippets : [];
-      const filtered = convId
-        ? list.filter((s) => snippetMatchesConversation(s, convId))
-        : list;
-      return filtered.map(projectCanvasSnippet);
+      return list.map(projectCanvasSnippet);
     } catch (err) {
       if (throwOnError) {
         throw err;

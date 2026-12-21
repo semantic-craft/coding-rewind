@@ -1,65 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 import "./i18n.js";
+import "./clipper_policy.js";
 import { buildAuthHeaders, normalizeCapturePreferences, normalizeMemosBaseUrl, parseCaptureTags } from "./memos_payload.mjs";
 
-export const DEFAULT_EXCLUDED_DOMAINS = Object.freeze([
-  "docs.google.com",
-  "sheets.google.com",
-  "slides.google.com",
-  "figma.com",
-  "canva.com"
-]);
-
-export function resolvePillScope(items = {}) {
-  if (!items || typeof items !== "object") return "all";
-  const scope = items.selectionPillScope;
-  if (scope === "all" || scope === "chat" || scope === "off") {
-    return scope;
-  }
-  if (items.showSelectionPill === false) return "off";
-  return "all";
-}
-
-export function normalizeDomainEntry(raw) {
-  let s = String(raw || "").replace(/[\u0000-\u001f\u007f]+/g, "").trim().toLowerCase();
-  if (!s || /\s/.test(s)) return "";
-  s = s.replace(/^([a-z][a-z0-9+.-]*:\/\/)\*\./, "$1").replace(/^\*\./, "").replace(/^\.+/, "");
-  if (!s) return "";
-  try {
-    let candidate = s;
-    if (!/^[a-z][a-z0-9+.-]*:\/\//.test(candidate)) {
-      const authority = candidate.split("/")[0].split("?")[0].split("#")[0];
-      if (!authority) return "";
-      const colonCount = (authority.match(/:/g) || []).length;
-      candidate = colonCount >= 2 && !authority.startsWith("[")
-        ? `https://[${authority}]`
-        : `https://${authority}`;
-    }
-    const host = new URL(candidate).hostname.toLowerCase().replace(/\.+$/, "");
-    return host || "";
-  } catch {
-    return "";
-  }
-}
-
-export function parseExcludedDomains(rawInput) {
-  const tokens = Array.isArray(rawInput)
-    ? rawInput
-    : typeof rawInput === "string"
-      ? rawInput.split(/[\r\n,;]+/)
-      : [];
-
-  const seen = new Set();
-  const result = [];
-  for (const token of tokens) {
-    const entry = normalizeDomainEntry(token);
-    if (!entry || seen.has(entry)) continue;
-    seen.add(entry);
-    result.push(entry);
-  }
-  return result;
-}
+export const { DEFAULT_EXCLUDED_DOMAINS, resolvePillScope, normalizeDomainEntry, parseExcludedDomains } =
+  globalThis.CodingRewindClipperPolicy;
 
 export async function testMemosConnection({
   baseUrl,

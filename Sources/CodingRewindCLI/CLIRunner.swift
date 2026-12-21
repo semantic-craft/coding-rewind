@@ -100,6 +100,20 @@ public enum CLIRunner {
             }
 
         let executablePath = arguments.first
+        // Check before resolving Git objects, reading stdin or issuing/consuming delete tokens.
+        if let request = command.repositoryAccess {
+            do {
+                try request.access.check {
+                    let context = try resolveRepositoryContext(
+                        dataDirOverride: request.dataDir, environment: environment, executablePath: executablePath
+                    )
+                    return context.paths.resolveAIAccessMode(environment: context.environment)
+                }
+            } catch {
+                return emitError(error, json: request.json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
+            }
+        }
+
         switch command {
         case .help(let subcommand):
             writeStdout(CLIParser.helpText(for: subcommand) + "\n")
@@ -166,15 +180,6 @@ public enum CLIRunner {
             }
 
         case .create(let textSource, var input, let gitSource, let dataDir, let json):
-            do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
-            } catch {
-                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
-            }
             let resolvedText: String
             do {
                 if let gitSource {
@@ -211,11 +216,6 @@ public enum CLIRunner {
 
         case .update(let id, let patch, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -234,15 +234,6 @@ public enum CLIRunner {
             }
 
         case .note(let id, let textSource, let author, let dataDir, let json):
-            do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
-            } catch {
-                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
-            }
             let resolvedNote: String
             do {
                 resolvedNote = try resolveTextSource(textSource, inputFD: inputFD, fieldName: "note text")
@@ -273,11 +264,6 @@ public enum CLIRunner {
 
         case .archive(let id, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -297,11 +283,6 @@ public enum CLIRunner {
 
         case .delete(let id, let confirmation, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let context = try resolveRepositoryContext(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -364,11 +345,6 @@ public enum CLIRunner {
 
         case .placeAdd(let place, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -388,11 +364,6 @@ public enum CLIRunner {
 
         case .linkAdd(let sourceID, let kind, let targetID, let rationale, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -417,11 +388,6 @@ public enum CLIRunner {
 
         case .linkRemove(let sourceID, let kind, let targetID, let dataDir, let json):
             do {
-                try ensureCLIWriteAccessAllowed(
-                    dataDirOverride: dataDir,
-                    environment: environment,
-                    executablePath: executablePath
-                )
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
                     environment: environment,
@@ -642,31 +608,6 @@ public enum CLIRunner {
         return (paths, resolvedEnv, bundledCredentialsURL)
     }
 
-    package static func resolveAntigravityCreateContext(
-        _ input: SnippetCreateInput,
-        homeDirectory: URL?
-    ) async -> SnippetCreateInput {
-        guard input.sourcePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity",
-              input.conversationContext == nil,
-              let sourceURL = input.sourceURL,
-              let convID = AntigravityConversationID(sourceURL: sourceURL),
-              let homeDirectory else {
-            return input
-        }
-        var enriched = input
-        let preferredRole: ConversationContextSlicer.Role? = input.messageAnchor?.role.map {
-            $0 == .user ? .user : .assistant
-        }
-        enriched.conversationContext = await AntigravityCaptureContext(homeDirectory: homeDirectory).resolve(
-            conversationID: convID,
-            selectedText: input.text,
-            sessionTitle: input.sourceTitle ?? "Antigravity",
-            preferredStepIndex: input.messageAnchor?.stepIndex,
-            preferredRole: preferredRole
-        )
-        return enriched
-    }
-
     package static func resolveAntigravityHomeDirectory(
         environment: [String: String],
         fallbackHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -709,21 +650,6 @@ public enum CLIRunner {
             .appendingPathComponent("Resources", isDirectory: true)
             .appendingPathComponent("DeveloperCredentials.plist", isDirectory: false)
         return FileManager.default.isReadableFile(atPath: candidate.path) ? candidate : nil
-    }
-
-    private static func ensureCLIWriteAccessAllowed(
-        dataDirOverride: String?,
-        environment: [String: String],
-        executablePath: String?
-    ) throws {
-        let context = try resolveRepositoryContext(
-            dataDirOverride: dataDirOverride,
-            environment: environment,
-            executablePath: executablePath
-        )
-        guard context.paths.resolveAIAccessMode(environment: context.environment) == .readWrite else {
-            throw RewindError.aiWriteDisabled
-        }
     }
 
     private static func makeRepository(

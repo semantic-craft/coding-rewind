@@ -55,6 +55,7 @@
       ],
       "js": [
         "i18n.js",
+        "clipper_policy.js",
         "content.js"
       ],
       "run_at": "document_idle"
@@ -63,7 +64,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "extractors.mjs"
+        "extractors.mjs",
+        "clipper_policy.js"
       ],
       "matches": [
         "https://*/*",

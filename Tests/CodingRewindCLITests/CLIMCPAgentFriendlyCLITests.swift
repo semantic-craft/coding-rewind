@@ -119,6 +119,13 @@ struct CLIMCPAgentFriendlyCLITests {
         #expect(prepared.ttlSeconds == 60)
         #expect(await backend.recordedDeleteIDs.isEmpty)
 
+        let (deniedExit, _, _) = await run(
+            ["delete", "rw-recent-ready", "--confirm-token", prepared.confirmToken, "--json"],
+            env: [StoragePaths.aiAccessEnvironmentKey: "read_only"]
+        )
+        #expect(deniedExit == 3)
+        #expect(await backend.recordedDeleteIDs.isEmpty)
+
         let (wrongIDExit, _, wrongIDErr) = await run(
             ["delete", "rw-old-120h", "--confirm-token", prepared.confirmToken, "--json"],
             now: t0.addingTimeInterval(5)

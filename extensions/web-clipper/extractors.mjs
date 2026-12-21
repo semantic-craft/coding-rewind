@@ -2,6 +2,9 @@
 // Code block & metadata normalization adapted from kepano/defuddle (MIT, Copyright (c) 2025 Steph Ango, commit 3e8bde9f5f85)
 // Rich inline/block Markdown rules adapted from mixmark-io/turndown (MIT, Copyright (c) 2017 Dom Christie, commit b86e2b18539f)
 
+import "./clipper_policy.js";
+
+const { platformForHost, hasEditorClass } = globalThis.CodingRewindClipperPolicy;
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const DOCUMENT_NODE = 9;
@@ -171,20 +174,10 @@ const TURN_ADAPTERS = Object.freeze({
 export function detectPlatform(url) {
   if (!url || typeof url !== "string") return "web";
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    if (host === "chatgpt.com" || host.endsWith(".chatgpt.com") || host === "chat.openai.com") {
-      return "chatgpt";
-    }
-    if (host === "claude.ai" || host.endsWith(".claude.ai")) {
-      return "claude";
-    }
-    if (host === "gemini.google.com") {
-      return "gemini";
-    }
+    return platformForHost(new URL(url).hostname);
   } catch {
     return "web";
   }
-  return "web";
 }
 
 const CHAT_SESSION_ID_PATTERNS = Object.freeze({
@@ -2029,7 +2022,6 @@ const PAGE_READING_SKIP_ROLES = new Set([
   "navigation", "complementary", "contentinfo", "banner", "dialog", "alertdialog",
   "form", "search", "textbox", "combobox"
 ]);
-const PAGE_READING_EDITOR_CLASS = /(?:^|\s)(?:monaco-editor|ace_editor|CodeMirror|cm-editor|xterm)(?:\s|$)/;
 const MAX_PAGE_READING_BYTES = 7 * 1024;
 
 export function isPageReadingURL(raw) {
@@ -2052,7 +2044,7 @@ function pageReadingExcluded(element) {
     isExcludedOverlayOrHidden(element) ||
     getAttr(element, "inert") !== null || getAttr(element, "data-private") !== null ||
     getAttr(element, "contenteditable") !== null || element.isContentEditable ||
-    PAGE_READING_EDITOR_CLASS.test(getClassString(element)) ||
+    hasEditorClass(getClassString(element)) ||
     (tag === "details" && getAttr(element, "open") === null)
   ) {
     return true;

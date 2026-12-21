@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeMessageRole } from './cli-bridge.mjs';
 import {
-  ensurePrivateDir, ensureRootDataDir, fsyncDirectoryBestEffort, getCurrentUid, isPrivateMode,
+  ensurePrivateDir, ensureRootDataDir, getCurrentUid, readPrivateJsonFile, removePrivateFile,
   validatePrivateDir, writePrivateJsonAtomic,
 } from './private-fs.mjs';
 
@@ -22,88 +22,7 @@ export function isSafeRequestId(value) {
 }
 
 export function readPrivateActionFile(filePath, { maxBytes = MAX_ACTION_FILE_BYTES } = {}) {
-  let st;
-  try {
-    st = fs.lstatSync(filePath);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { status: 'missing' };
-    return { status: 'unsafe', error: error?.message || 'lstat failed' };
-  }
-
-  const uid = getCurrentUid();
-  if (
-    st.isSymbolicLink() ||
-    !st.isFile() ||
-    st.uid !== uid ||
-    !isPrivateMode(st.mode) ||
-    st.nlink > 1
-  ) {
-    return { status: 'unsafe', error: `Unsafe private file: ${filePath}` };
-  }
-
-  if (st.size > maxBytes) {
-    return { status: 'oversize', error: `Request file exceeds ${maxBytes} bytes` };
-  }
-
-  let fd;
-  try {
-    const flags =
-      fs.constants.O_RDONLY |
-      (fs.constants.O_NOFOLLOW || 0) |
-      (fs.constants.O_NONBLOCK || 0);
-    fd = fs.openSync(filePath, flags);
-    const fst = fs.fstatSync(fd);
-    if (
-      !fst.isFile() ||
-      fst.uid !== uid ||
-      !isPrivateMode(fst.mode) ||
-      fst.nlink > 1
-    ) {
-      return { status: 'unsafe', error: `Unsafe private descriptor: ${filePath}` };
-    }
-    if (fst.size > maxBytes) {
-      return { status: 'oversize', error: `Request file exceeds ${maxBytes} bytes` };
-    }
-
-    const buf = Buffer.alloc(fst.size);
-    let offset = 0;
-    while (offset < fst.size) {
-      const n = fs.readSync(fd, buf, offset, fst.size - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    const text = buf.subarray(0, offset).toString('utf8');
-    try {
-      return { status: 'ok', value: JSON.parse(text), size: fst.size };
-    } catch (parseErr) {
-      return { status: 'malformed', error: parseErr?.message || 'Invalid JSON' };
-    }
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { status: 'missing' };
-    return { status: 'unsafe', error: error?.message || 'Read failed' };
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-  }
-}
-
-function removePrivateFile(filePath) {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.uid !== getCurrentUid()) {
-      return false;
-    }
-    fs.unlinkSync(filePath);
-    fsyncDirectoryBestEffort(path.dirname(filePath));
-    return true;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return false;
-    throw error;
-  }
+  return readPrivateJsonFile(filePath, { maxBytes });
 }
 
 function isOptionalNonNegInt(value) {

@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveCliBin, resolveDataDir } from './paths.mjs';
-import { ensurePrivateDir, ensureRootDataDir, writePrivateJsonAtomic } from './private-fs.mjs';
+import { launchNewConversation } from './handoff-client.mjs';
+
+export { APPLE_EPOCH_OFFSET_SEC, HANDOFF_LIFETIME_SEC, MAX_PROMPT_BYTES } from './handoff-client.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export const APPLE_EPOCH_OFFSET_SEC = 978307200;
-export const HANDOFF_LIFETIME_SEC = 45;
-export const MAX_PROMPT_BYTES = 262144;
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const DEFAULT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 export const MAX_IMPORT_ITEMS = 500;
@@ -20,7 +18,7 @@ export const MAX_IMPORT_ITEMS = 500;
 export const VALID_COLORS = Object.freeze(['amber', 'blue', 'green', 'purple', 'rose']);
 
 const VALID_COLOR_SET = new Set(VALID_COLORS);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SNIPPET_ROLES = new Set(['question', 'claim', 'evidence', 'decision']);
 const ALLOWED_STATUS_FILTERS = new Set(['active', 'ready', 'pending', 'synthesized', 'all']);
 const ALLOWED_UPDATE_KEYS = new Set([
   'title',
@@ -39,10 +37,6 @@ function makeValidationError(message) {
   const err = new Error(message);
   err.statusCode = 400;
   return err;
-}
-
-function unixMsToAppleSec(unixMs) {
-  return unixMs / 1000 - APPLE_EPOCH_OFFSET_SEC;
 }
 
 function parseAIAccessModeValue(raw) {
@@ -160,6 +154,27 @@ export function extractSnippetColor(snippet) {
   return '';
 }
 
+function normalizeSnippetRole(value) {
+  if (typeof value !== 'string') return undefined;
+  const role = value.trim().toLowerCase();
+  return SNIPPET_ROLES.has(role) ? role : undefined;
+}
+
+function extractSnippetRole(item) {
+  // Match SnippetRecord: the first valid role tag wins over the decoded field.
+  if (Array.isArray(item.tags)) {
+    for (const tag of item.tags) {
+      if (typeof tag !== 'string') continue;
+      const match = /^#*role\/(\S+)$/i.exec(tag.trim());
+      const role = normalizeSnippetRole(match?.[1]);
+      if (role) return role;
+    }
+  }
+  return normalizeSnippetRole(item.snippetRole) ??
+    normalizeSnippetRole(item.snippet_role) ??
+    normalizeSnippetRole(item.role);
+}
+
 export function normalizeCustomTag(raw) {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/\0/g, '').trim().replace(/^#+/, '');
@@ -170,6 +185,8 @@ export function normalizeCustomTag(raw) {
     lowered.startsWith('rewind/') ||
     lowered === 'source' ||
     lowered.startsWith('source/') ||
+    lowered === 'role' ||
+    lowered.startsWith('role/') ||
     lowered === 'color' ||
     lowered.startsWith('color/')
   ) {
@@ -273,18 +290,18 @@ function normalizeTagArray(raw, fieldName) {
   return out;
 }
 
-function buildQueryFilterArgs({ window, status, source, place, unplaced = false, color, conversationId, limit } = {}) {
-  const args = [];
+function normalizeQueryFilters({ window, status, source, place, unplaced = false, color, conversationId, limit } = {}) {
+  const fields = {};
   if (typeof window === 'string' && window.trim()) {
-    args.push('--window', window.trim());
+    fields.window = window.trim();
   }
   const normStatus = normalizeStatusFilter(status);
   if (normStatus) {
-    args.push(`--status=${normStatus}`);
+    fields.status = normStatus;
   }
   const normSource = normalizeSourceFilter(source);
   if (normSource) {
-    args.push(`--source=${normSource}`);
+    fields.source = normSource;
   }
   const rawPlace = typeof place === 'string' ? place.trim() : '';
   const wantUnplaced = unplaced === true;
@@ -296,9 +313,9 @@ function buildQueryFilterArgs({ window, status, source, place, unplaced = false,
     if (!normPlace) {
       throw makeValidationError(`Invalid place '${place}'`);
     }
-    args.push(`--place=${normPlace}`);
+    fields.place = normPlace;
   } else if (wantUnplaced) {
-    args.push('--unplaced');
+    fields.unplaced = true;
   }
   if (color !== undefined && color !== null && String(color).trim()) {
     const normColor = normalizeSnippetColor(String(color));
@@ -307,24 +324,24 @@ function buildQueryFilterArgs({ window, status, source, place, unplaced = false,
         `Invalid color '${color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
       );
     }
-    args.push(`--color=${normColor}`);
+    fields.color = normColor;
   }
   if (typeof conversationId === 'string' && conversationId.trim()) {
     const id = conversationId.trim();
     if (id.includes('\0')) throw makeValidationError('Invalid conversation id');
-    args.push('--conversation-id', id);
+    fields.conversationId = id;
   }
   if (limit !== undefined && limit !== null && limit !== '') {
     const num = Number(limit);
     if (!Number.isInteger(num) || num < 1 || num > 500) {
       throw makeValidationError(`Invalid limit '${limit}'`);
     }
-    args.push(`--limit=${num}`);
+    fields.limit = num;
   }
-  return args;
+  return fields;
 }
 
-export function buildUpdateArgs(id, patch) {
+function normalizeUpdate(id, patch) {
   const normId = normalizeSnippetId(id);
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     throw makeValidationError('Update patch must be an object');
@@ -334,48 +351,30 @@ export function buildUpdateArgs(id, patch) {
       throw makeValidationError(`Unknown update field '${key}'`);
     }
   }
-  const flags = [];
-  if (Object.hasOwn(patch, 'title') && patch.title !== undefined) {
-    const val = patch.title === null ? '' : normalizeOptionalSingleLine(patch.title, 'title');
-    flags.push(`--title=${val}`);
-  }
-  if (Object.hasOwn(patch, 'sessionTopic') && patch.sessionTopic !== undefined) {
-    const val =
-      patch.sessionTopic === null
-        ? ''
-        : normalizeOptionalSingleLine(patch.sessionTopic, 'sessionTopic');
-    flags.push(`--session=${val}`);
-  }
-  if (Object.hasOwn(patch, 'contextSummary') && patch.contextSummary !== undefined) {
-    const val =
-      patch.contextSummary === null
-        ? ''
-        : normalizeOptionalSingleLine(patch.contextSummary, 'contextSummary');
-    flags.push(`--context=${val}`);
-  }
-  if (Object.hasOwn(patch, 'keywords') && patch.keywords !== undefined) {
-    const keywords = normalizeKeywordsInput(patch.keywords, 'keywords');
-    flags.push(`--keywords=${keywords.join(',')}`);
-  }
-  if (Object.hasOwn(patch, 'addTags') && patch.addTags !== undefined) {
-    for (const tag of normalizeTagArray(patch.addTags, 'addTags')) {
-      flags.push(`--add-tag=${tag}`);
+  const fields = {};
+  for (const key of ['title', 'sessionTopic', 'contextSummary']) {
+    if (Object.hasOwn(patch, key) && patch[key] !== undefined) {
+      fields[key] = patch[key] === null ? '' : normalizeOptionalSingleLine(patch[key], key);
     }
   }
-  if (Object.hasOwn(patch, 'removeTags') && patch.removeTags !== undefined) {
-    for (const tag of normalizeTagArray(patch.removeTags, 'removeTags')) {
-      flags.push(`--remove-tag=${tag}`);
+  if (Object.hasOwn(patch, 'keywords') && patch.keywords !== undefined) {
+    fields.keywords = normalizeKeywordsInput(patch.keywords);
+  }
+  for (const key of ['addTags', 'removeTags']) {
+    if (Object.hasOwn(patch, key) && patch[key] !== undefined) {
+      const tags = normalizeTagArray(patch[key], key);
+      if (tags.length) fields[key] = tags;
     }
   }
   if (Object.hasOwn(patch, 'archived') && patch.archived !== undefined) {
     if (typeof patch.archived !== 'boolean') {
       throw makeValidationError('archived must be a boolean');
     }
-    flags.push(patch.archived ? '--archive' : '--unarchive');
+    fields.archived = patch.archived;
   }
   if (Object.hasOwn(patch, 'color') && patch.color !== undefined) {
     if (patch.color === null || (typeof patch.color === 'string' && patch.color.trim() === '')) {
-      flags.push('--clear-color');
+      fields.clearColor = true;
     } else if (typeof patch.color === 'string') {
       const normColor = normalizeSnippetColor(patch.color);
       if (!normColor) {
@@ -383,18 +382,18 @@ export function buildUpdateArgs(id, patch) {
           `Invalid color '${patch.color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
         );
       }
-      flags.push(`--color=${normColor}`);
+      fields.color = normColor;
     } else {
       throw makeValidationError('Invalid color');
     }
   }
-  if (flags.length === 0) {
+  if (Object.keys(fields).length === 0) {
     throw makeValidationError('At least one update field is required');
   }
-  return ['update', normId, ...flags, '--json'];
+  return { id: normId, ...fields };
 }
 
-export function buildCreateArgs(input) {
+function normalizeCreate(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw makeValidationError('Create input must be an object');
   }
@@ -411,29 +410,20 @@ export function buildCreateArgs(input) {
     throw makeValidationError('Snippet text must not contain NUL bytes');
   }
 
-  const args = ['create', '--stdin'];
-  if (typeof input.title === 'string') {
-    const val = normalizeOptionalSingleLine(input.title, 'title');
-    if (val) args.push(`--title=${val}`);
-  }
-  if (typeof input.sessionTopic === 'string') {
-    const val = normalizeOptionalSingleLine(input.sessionTopic, 'sessionTopic');
-    if (val) args.push(`--session=${val}`);
-  }
-  if (typeof input.contextSummary === 'string') {
-    const val = normalizeOptionalSingleLine(input.contextSummary, 'contextSummary');
-    if (val) args.push(`--context=${val}`);
-  }
-  if (input.keywords !== undefined && input.keywords !== null) {
-    const keywords = normalizeKeywordsInput(input.keywords, 'keywords');
-    if (keywords.length > 0) {
-      args.push(`--keywords=${keywords.join(',')}`);
+  const fields = { text: rawText };
+  for (const key of ['title', 'sessionTopic', 'contextSummary']) {
+    if (typeof input[key] === 'string') {
+      const value = normalizeOptionalSingleLine(input[key], key);
+      if (value) fields[key] = value;
     }
   }
-  if (input.tags !== undefined && input.tags !== null) {
-    for (const tag of normalizeTagArray(input.tags, 'tags')) {
-      args.push(`--tag=${tag}`);
-    }
+  if (input.keywords != null) {
+    const keywords = normalizeKeywordsInput(input.keywords);
+    if (keywords.length) fields.keywords = keywords;
+  }
+  if (input.tags != null) {
+    const tags = normalizeTagArray(input.tags, 'tags');
+    if (tags.length) fields.tags = tags;
   }
   if (input.color !== undefined && input.color !== null && String(input.color).trim() !== '') {
     if (typeof input.color !== 'string') {
@@ -445,41 +435,40 @@ export function buildCreateArgs(input) {
         `Invalid color '${input.color}'. Expected one of: ${VALID_COLORS.join(', ')}.`
       );
     }
-    args.push(`--color=${normColor}`);
+    fields.color = normColor;
+  }
+  if (input.snippetRole != null) {
+    const role = normalizeSnippetRole(input.snippetRole);
+    if (!role) throw makeValidationError('Invalid snippetRole');
+    fields.snippetRole = role;
   }
   const sourceRaw = input.sourcePlatform ?? input.source;
   if (sourceRaw !== undefined && sourceRaw !== null && String(sourceRaw).trim()) {
-    args.push(`--source=${normalizeSourceFilter(sourceRaw)}`);
+    fields.source = normalizeSourceFilter(sourceRaw);
   }
   if (typeof input.sourceTitle === 'string') {
     const val = normalizeOptionalSingleLine(input.sourceTitle, 'sourceTitle');
-    if (val) args.push(`--source-title=${val}`);
+    if (val) fields.sourceTitle = val;
   }
   if (typeof input.sourceURL === 'string') {
     const val = normalizeOptionalSingleLine(input.sourceURL, 'sourceURL');
-    if (val) args.push(`--source-url=${val}`);
+    if (val) fields.sourceUrl = val;
   }
-  if (input.stepIndex !== undefined && input.stepIndex !== null) {
-    if (typeof input.stepIndex !== 'number' || !Number.isInteger(input.stepIndex) || input.stepIndex < 0) {
-      throw makeValidationError('Invalid stepIndex');
+  for (const key of ['stepIndex', 'turnIndex']) {
+    if (input[key] == null) continue;
+    if (!Number.isInteger(input[key]) || input[key] < 0) {
+      throw makeValidationError(`Invalid ${key}`);
     }
-    args.push(`--step-index=${input.stepIndex}`);
-  }
-  if (input.turnIndex !== undefined && input.turnIndex !== null) {
-    if (typeof input.turnIndex !== 'number' || !Number.isInteger(input.turnIndex) || input.turnIndex < 0) {
-      throw makeValidationError('Invalid turnIndex');
-    }
-    args.push(`--turn-index=${input.turnIndex}`);
+    fields[key] = input[key];
   }
   if (input.role !== undefined && input.role !== null && String(input.role).trim() !== '') {
     const normRole = normalizeMessageRole(input.role);
     if (!normRole) {
       throw makeValidationError('Invalid role');
     }
-    args.push(`--role=${normRole}`);
+    fields.role = normRole;
   }
-  args.push('--json');
-  return { args, stdinText: rawText };
+  return fields;
 }
 
 export function parseAntigravitySessionId(sourceURL) {
@@ -979,6 +968,8 @@ export async function importSnippets(rawPayload, { existingSnippets = [], create
     if (tags.length > 0) createInput.tags = tags;
     const itemColor = extractSnippetColor(item);
     if (itemColor) createInput.color = itemColor;
+    const snippetRole = extractSnippetRole(item);
+    if (snippetRole) createInput.snippetRole = snippetRole;
     if (typeof item.sourcePlatform === 'string' && item.sourcePlatform.trim()) {
       createInput.sourcePlatform = item.sourcePlatform;
     }
@@ -1055,57 +1046,62 @@ function normalizePlacesResult(parsed) {
   throw new Error('Invalid JSON payload from coding-rewind CLI');
 }
 
-const MCP_FLAG_KEYS = {
-  session: 'session_topic',
-  context: 'context_summary',
-  tag: 'tags',
-  'add-tag': 'add_tags',
-  'remove-tag': 'remove_tags',
-};
 const MCP_PROTOCOL_VERSION = '2024-11-05';
+const CLI_COMMANDS = {
+  list_snippets: ['list'],
+  search_snippets: ['search'],
+  get_snippet: ['get'],
+  list_places: ['place', 'list'],
+  update_snippet_metadata: ['update'],
+  append_snippet_note: ['note'],
+  archive_snippet: ['archive'],
+  create_snippet: ['create'],
+};
 
-function mcpArgsFromFlags(flags) {
-  const out = {};
-  for (let i = 0; i < flags.length; i += 1) {
-    const flag = flags[i].slice(2);
-    const equal = flag.indexOf('=');
-    const name = equal < 0 ? flag : flag.slice(0, equal);
-    const key = MCP_FLAG_KEYS[name] ?? name.replaceAll('-', '_');
-    const value = equal < 0 ? undefined : flag.slice(equal + 1);
-    switch (name) {
-      case 'json':
-      case 'stdin':
-        break;
-      case 'window':
-      case 'conversation-id':
-        out[key] = flags[++i];
-        break;
-      case 'archive':
-      case 'unarchive':
-        out.archived = name === 'archive';
-        break;
-      case 'unplaced':
-      case 'clear-color':
-        out[key] = true;
-        break;
-      case 'tag':
-      case 'add-tag':
-      case 'remove-tag':
-        (out[key] ??= []).push(value);
-        break;
-      case 'keywords':
-        out.keywords = value ? value.split(',') : [];
-        break;
-      case 'limit':
-      case 'step-index':
-      case 'turn-index':
-        out[key] = Number(value);
-        break;
-      default:
-        out[key] = value;
+function toMcpArgs(fields) {
+  return Object.fromEntries(Object.entries(fields).map(([key, value]) => [
+    key.replace(/[A-Z]/g, letter => '_' + letter.toLowerCase()), value,
+  ]));
+}
+
+function toCliArgs(name, { id, query, text, note, ...fields }) {
+  const args = [...CLI_COMMANDS[name]];
+  const stdinText = text ?? note;
+  if (id) args.push(id);
+  if (stdinText !== undefined) args.push('--stdin');
+  if (query && !query.startsWith('-')) args.push(query);
+  for (const [key, value] of Object.entries(fields)) {
+    switch (key) {
+      case 'includeContext': if (!value) args.push('--no-context'); break;
+      case 'includeArchived': if (value) args.push('--all'); break;
+      case 'window': args.push('--window', value); break;
+      case 'conversationId': args.push('--conversation-id', value); break;
+      case 'archived': args.push(value ? '--archive' : '--unarchive'); break;
+      case 'unplaced': args.push('--unplaced'); break;
+      case 'clearColor': args.push('--clear-color'); break;
+      case 'tags': for (const tag of value) args.push(`--tag=${tag}`); break;
+      case 'addTags': for (const tag of value) args.push(`--add-tag=${tag}`); break;
+      case 'removeTags': for (const tag of value) args.push(`--remove-tag=${tag}`); break;
+      case 'keywords': args.push(`--keywords=${value.join(',')}`); break;
+      case 'sessionTopic': args.push(`--session=${value}`); break;
+      case 'contextSummary': args.push(`--context=${value}`); break;
+      default: {
+        const flag = key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
+        args.push(`--${flag}=${value}`);
+      }
     }
   }
-  return out;
+  args.push('--json');
+  if (query?.startsWith('-')) args.push('--', query);
+  return { args, stdinText };
+}
+
+export function buildUpdateArgs(id, patch) {
+  return toCliArgs('update_snippet_metadata', normalizeUpdate(id, patch)).args;
+}
+
+export function buildCreateArgs(input) {
+  return toCliArgs('create_snippet', normalizeCreate(input));
 }
 
 function openMcpSession(child, { timeoutMs, maxBuffer }) {
@@ -1366,7 +1362,7 @@ export function createCliBridge({
     return worker;
   };
 
-  const runTool = async (name, toolArgs, cliArgs, stdinText) => {
+  const runTool = async (name, fields) => {
     if (closed) throw new Error('CLI bridge closed');
     if (!mcpDisabled) {
       if (!mcpSession || (mcpSession.failed && mcpSession.established)) {
@@ -1379,15 +1375,17 @@ export function createCliBridge({
       const worker = mcpSession;
       if (!mcpDisabled && await worker.ready) {
         if (closed) throw new Error('CLI bridge closed');
-        if (worker !== mcpSession) return runTool(name, toolArgs, cliArgs, stdinText);
-        const result = await worker.request('tools/call', { name, arguments: toolArgs });
+        if (worker !== mcpSession) return runTool(name, fields);
+        // Once dispatched, a lost response may still mean a committed write. Never replay it.
+        const result = await worker.request('tools/call', { name, arguments: toMcpArgs(fields) });
         const text = result?.content?.find((item) => item.type === 'text')?.text;
         if (result?.isError) throw new Error(text || `coding-rewind MCP tool failed: ${name}`);
         return result?.structuredContent ?? JSON.parse(text);
       }
     }
     if (closed) throw new Error('CLI bridge closed');
-    return stdinText === undefined ? runCliJson(cliArgs) : runCliWithStdin(cliArgs, stdinText);
+    const { args, stdinText } = toCliArgs(name, fields);
+    return stdinText === undefined ? runCliJson(args) : runCliWithStdin(args, stdinText);
   };
 
   const close = async () => {
@@ -1400,40 +1398,23 @@ export function createCliBridge({
 
   const listSnippets = async (options = {}) => {
     const window = typeof options.window === 'string' && options.window.trim() ? options.window.trim() : '72h';
-    const flags = buildQueryFilterArgs({ ...options, window });
-    const parsed = await runTool('list_snippets', mcpArgsFromFlags(flags), ['list', ...flags, '--json']);
-    return normalizeQueryResult(parsed);
+    return normalizeQueryResult(await runTool('list_snippets', normalizeQueryFilters({ ...options, window })));
   };
 
   const searchSnippets = async (query, options = {}) => {
     const q = String(query ?? '').trim();
     if (!q) return listSnippets(options);
-    const flags = buildQueryFilterArgs(options);
-    const args = q.startsWith('-')
-      ? ['search', ...flags, '--json', '--', q]
-      : ['search', q, ...flags, '--json'];
-    const parsed = await runTool('search_snippets', { query: q, ...mcpArgsFromFlags(flags) }, args);
-    return normalizeQueryResult(parsed);
+    return normalizeQueryResult(await runTool('search_snippets', { query: q, ...normalizeQueryFilters(options) }));
   };
 
-  const getSnippet = async (id, { includeContext = true } = {}) => {
-    const trimmedId = normalizeSnippetId(id);
-    const args = includeContext === false
-      ? ['get', trimmedId, '--no-context', '--json']
-      : ['get', trimmedId, '--json'];
-    return runTool('get_snippet', { id: trimmedId, include_context: includeContext !== false }, args);
-  };
+  const getSnippet = async (id, { includeContext = true } = {}) =>
+    runTool('get_snippet', { id: normalizeSnippetId(id), includeContext: includeContext !== false });
 
-  const listPlaces = async ({ includeArchived = false } = {}) => {
-    const args = includeArchived ? ['place', 'list', '--all', '--json'] : ['place', 'list', '--json'];
-    const parsed = await runTool('list_places', { include_archived: Boolean(includeArchived) }, args);
-    return normalizePlacesResult(parsed);
-  };
+  const listPlaces = async ({ includeArchived = false } = {}) =>
+    normalizePlacesResult(await runTool('list_places', { includeArchived: Boolean(includeArchived) }));
 
-  const updateSnippet = async (id, patch) => {
-    const args = buildUpdateArgs(id, patch);
-    return runTool('update_snippet_metadata', { id: args[1], ...mcpArgsFromFlags(args.slice(2)) }, args);
-  };
+  const updateSnippet = async (id, patch) =>
+    runTool('update_snippet_metadata', normalizeUpdate(id, patch));
 
   const appendNote = async (id, { text, author } = {}) => {
     const normId = normalizeSnippetId(id);
@@ -1444,20 +1425,14 @@ export function createCliBridge({
     if (noteText.includes('\0')) {
       throw makeValidationError('Note text must not contain NUL bytes');
     }
-    const args = ['note', normId, '--stdin'];
-    let cleanAuthor;
-    if (author !== undefined && author !== null && String(author).trim()) {
-      cleanAuthor = normalizeOptionalSingleLine(String(author), 'author');
-      if (cleanAuthor) args.push(`--author=${cleanAuthor}`);
+    const fields = { id: normId, note: noteText };
+    if (author != null && String(author).trim()) {
+      fields.author = normalizeOptionalSingleLine(String(author), 'author');
     }
-    args.push('--json');
-    return runTool('append_snippet_note', { id: normId, note: noteText, author: cleanAuthor }, args, noteText);
+    return runTool('append_snippet_note', fields);
   };
 
-  const archiveSnippet = async (id) => {
-    const normId = normalizeSnippetId(id);
-    return runTool('archive_snippet', { id: normId }, ['archive', normId, '--json']);
-  };
+  const archiveSnippet = async (id) => runTool('archive_snippet', { id: normalizeSnippetId(id) });
 
   const deleteSnippet = async (id) => {
     const normId = normalizeSnippetId(id);
@@ -1471,56 +1446,7 @@ export function createCliBridge({
     return result;
   };
 
-  const createSnippet = async (input) => {
-    const { args, stdinText } = buildCreateArgs(input);
-    return runTool('create_snippet', { text: stdinText, ...mcpArgsFromFlags(args.slice(1)) }, args, stdinText);
-  };
-
-  const launchNewConversation = async (prompt, { requestId, nowMs = now() } = {}) => {
-    const promptText = String(prompt ?? '');
-    if (!promptText.trim()) {
-      throw new Error('Prompt must be non-empty');
-    }
-    if (promptText.includes('\0')) {
-      throw new Error('Prompt must not contain NUL bytes');
-    }
-    if (Buffer.byteLength(promptText, 'utf8') > MAX_PROMPT_BYTES) {
-      throw new Error('Prompt exceeds 256 KiB');
-    }
-
-    const reqId = (requestId || crypto.randomUUID()).toUpperCase();
-    if (!UUID_RE.test(reqId)) {
-      throw new Error('Invalid requestId UUID');
-    }
-
-    const rootDir = ensureRootDataDir(resolvedDataDir);
-    const handoffDir = path.join(rootDir, 'handoff');
-    const requestsDir = path.join(handoffDir, 'requests');
-    const receiptsDir = path.join(handoffDir, 'receipts');
-    ensurePrivateDir(handoffDir);
-    ensurePrivateDir(requestsDir);
-    ensurePrivateDir(receiptsDir);
-
-    const createdAt = unixMsToAppleSec(nowMs);
-    const expiresAt = unixMsToAppleSec(nowMs + HANDOFF_LIFETIME_SEC * 1000);
-    const payload = {
-      version: 1,
-      requestId: reqId,
-      createdAt,
-      expiresAt,
-      prompt: promptText,
-    };
-    const requestPath = path.join(requestsDir, `${reqId}.json`);
-    writePrivateJsonAtomic(requestPath, payload, {
-      maxBytes: MAX_PROMPT_BYTES * 2,
-      sizeError: 'Handoff payload exceeds size limit',
-    });
-    return {
-      ok: true,
-      requestId: reqId,
-      requestPath,
-    };
-  };
+  const createSnippet = async (input) => runTool('create_snippet', normalizeCreate(input));
 
   const isAvailable = () => {
     try {
@@ -1546,6 +1472,7 @@ export function createCliBridge({
     archiveSnippet,
     deleteSnippet,
     createSnippet,
-    launchNewConversation,
+    launchNewConversation: (prompt, { requestId, nowMs = now() } = {}) =>
+      launchNewConversation(resolvedDataDir, prompt, { requestId, nowMs }),
   };
 }

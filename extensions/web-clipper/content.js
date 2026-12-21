@@ -17,13 +17,8 @@
   const detectBrowserLanguage = () => i18n?.detectBrowserLanguage?.();
   let currentLocale = i18n ? i18n.resolveLocale("auto", detectBrowserLanguage()) : "zh-CN";
 
-  const DEFAULT_EXCLUDED_DOMAINS = Object.freeze([
-    "docs.google.com",
-    "sheets.google.com",
-    "slides.google.com",
-    "figma.com",
-    "canva.com"
-  ]);
+  const { resolvePillScope, isHostExcluded, isChatHost, hasEditorClass } =
+    globalThis.CodingRewindClipperPolicy;
 
   const NON_TEXT_INPUT_TYPES = new Set([
     "button", "checkbox", "color", "file", "hidden",
@@ -40,12 +35,8 @@
   );
   const CAPTURE_SHORTCUT_HINT = IS_APPLE_PLATFORM ? "⌃⌥⇧⌘S" : "Alt+Shift+S";
 
-  const pillPrefs = {
-    hasExplicitScope: false,
-    scope: "all",
-    showBool: true,
-    excludedDomains: DEFAULT_EXCLUDED_DOMAINS.slice()
-  };
+  const pillPrefs = {};
+  const pillKeys = ["selectionPillScope", "showSelectionPill", "excludedDomains"];
 
   let isDisposed = false;
   const domListeners = [];
@@ -192,28 +183,6 @@
 
   globalThis.__CODING_REWIND_HOOK__ = { dispose };
 
-  function normalizeDomainEntry(raw) {
-    let s = String(raw || "").replace(/[\u0000-\u001f\u007f]+/g, "").trim().toLowerCase();
-    if (!s || /\s/.test(s)) return "";
-    s = s.replace(/^([a-z][a-z0-9+.-]*:\/\/)\*\./, "$1").replace(/^\*\./, "").replace(/^\.+/, "");
-    if (!s) return "";
-    try {
-      let candidate = s;
-      if (!/^[a-z][a-z0-9+.-]*:\/\//.test(candidate)) {
-        const authority = candidate.split("/")[0].split("?")[0].split("#")[0];
-        if (!authority) return "";
-        const colonCount = (authority.match(/:/g) || []).length;
-        candidate = colonCount >= 2 && !authority.startsWith("[")
-          ? `https://[${authority}]`
-          : `https://${authority}`;
-      }
-      const host = new URL(candidate).hostname.toLowerCase().replace(/\.+$/, "");
-      return host || "";
-    } catch {
-      return "";
-    }
-  }
-
   function getCurrentHostname() {
     if (typeof location !== "undefined" && location) {
       if (typeof location.hostname === "string" && location.hostname) {
@@ -233,38 +202,8 @@
     return "";
   }
 
-  function isChatHost(hostname) {
-    const h = String(hostname || "").toLowerCase();
-    return (
-      h === "chatgpt.com" ||
-      h.endsWith(".chatgpt.com") ||
-      h === "chat.openai.com" ||
-      h === "claude.ai" ||
-      h.endsWith(".claude.ai") ||
-      h === "gemini.google.com"
-    );
-  }
-
-  function isHostExcluded(hostname, excludedList) {
-    const host = normalizeDomainEntry(hostname);
-    if (!host || !Array.isArray(excludedList)) return false;
-    for (const entry of excludedList) {
-      const domain = normalizeDomainEntry(entry);
-      if (domain && (host === domain || host.endsWith(`.${domain}`))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function effectivePillScope() {
-    if (pillPrefs.showBool === false) return "off";
-    if (pillPrefs.hasExplicitScope) return pillPrefs.scope;
-    return "all";
-  }
-
   function isPillAllowedOnCurrentPage() {
-    const scope = effectivePillScope();
+    const scope = resolvePillScope(pillPrefs);
     if (scope === "off") return false;
     const host = getCurrentHostname();
     if (isHostExcluded(host, pillPrefs.excludedDomains)) return false;
@@ -828,23 +767,7 @@
       if (getAttr(cur, "role") === "textbox" && !ariaReadOnly) return true;
 
       const rawClass = typeof cur.className === "string" ? cur.className : (getAttr(cur, "class") || "");
-      if (rawClass) {
-        const classes = rawClass.split(/\s+/);
-        if (
-          classes.includes("monaco-editor") ||
-          classes.includes("ace_editor") ||
-          classes.includes("CodeMirror")
-        ) {
-          return true;
-        }
-        if (
-          classes.includes("cm-editor") &&
-          typeof cur.querySelector === "function" &&
-          Boolean(cur.querySelector("[contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']"))
-        ) {
-          return true;
-        }
-      }
+      if (rawClass && hasEditorClass(rawClass, cur)) return true;
 
       cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null);
     }
@@ -965,10 +888,9 @@
   }
 
   async function extractCurrentPageReading({ pageUrl, excludedDomains }) {
-    const blockedDomains = Array.isArray(excludedDomains) ? excludedDomains : DEFAULT_EXCLUDED_DOMAINS;
     const mayReadPage = () => (
       !isDisposed && pageUrl === location.href &&
-      !isHostExcluded(getCurrentHostname(), blockedDomains) &&
+      !isHostExcluded(getCurrentHostname(), excludedDomains) &&
       !isDisallowedSelectionNode(document.activeElement)
     );
     if (!mayReadPage()) return null;
@@ -1109,32 +1031,10 @@
     }, delayMs);
   }
 
-  chrome.storage?.local?.get(["selectionPillScope", "showSelectionPill", "excludedDomains", "uiLanguage"], (items) => {
+  chrome.storage?.local?.get([...pillKeys, "uiLanguage"], (items) => {
     if (isDisposed || !items) return;
-    if (
-      !changedStorageKeys.has("showSelectionPill") &&
-      !changedStorageKeys.has("selectionPillScope") &&
-      typeof items.showSelectionPill === "boolean"
-    ) {
-      pillPrefs.showBool = items.showSelectionPill;
-    }
-    if (
-      !changedStorageKeys.has("selectionPillScope") &&
-      (items.selectionPillScope === "all" ||
-        items.selectionPillScope === "chat" ||
-        items.selectionPillScope === "off")
-    ) {
-      pillPrefs.hasExplicitScope = true;
-      pillPrefs.scope = items.selectionPillScope;
-    } else if (
-      !changedStorageKeys.has("selectionPillScope") &&
-      !changedStorageKeys.has("showSelectionPill") &&
-      typeof items.showSelectionPill === "boolean"
-    ) {
-      pillPrefs.scope = items.showSelectionPill ? "all" : "off";
-    }
-    if (!changedStorageKeys.has("excludedDomains") && Array.isArray(items.excludedDomains)) {
-      pillPrefs.excludedDomains = items.excludedDomains.slice();
+    for (const key of pillKeys) {
+      if (!changedStorageKeys.has(key)) pillPrefs[key] = items[key];
     }
     if (!changedStorageKeys.has("uiLanguage")) {
       const nextPref = typeof items.uiLanguage === "string" ? items.uiLanguage : "auto";
@@ -1148,32 +1048,10 @@
 
   listenChrome(chrome.storage?.onChanged, (changes, area) => {
     if (area !== "local" || !changes) return;
-    if (changes.selectionPillScope) {
-      changedStorageKeys.add("selectionPillScope");
-      const nextScope = changes.selectionPillScope.newValue;
-      if (nextScope === "all" || nextScope === "chat" || nextScope === "off") {
-        pillPrefs.hasExplicitScope = true;
-        pillPrefs.scope = nextScope;
-        if (!changes.showSelectionPill && nextScope !== "off") {
-          pillPrefs.showBool = true;
-        }
-      } else if (nextScope === undefined) {
-        pillPrefs.hasExplicitScope = false;
-        pillPrefs.scope = "all";
-      }
-    }
-    if (changes.showSelectionPill) {
-      changedStorageKeys.add("showSelectionPill");
-      pillPrefs.showBool = changes.showSelectionPill.newValue !== false;
-      if (!changes.selectionPillScope && pillPrefs.showBool && pillPrefs.scope === "off") {
-        pillPrefs.scope = "all";
-      }
-    }
-    if (changes.excludedDomains) {
-      changedStorageKeys.add("excludedDomains");
-      pillPrefs.excludedDomains = Array.isArray(changes.excludedDomains.newValue)
-        ? changes.excludedDomains.newValue.slice()
-        : DEFAULT_EXCLUDED_DOMAINS.slice();
+    for (const key of pillKeys) {
+      if (!changes[key]) continue;
+      changedStorageKeys.add(key);
+      pillPrefs[key] = changes[key].newValue;
     }
     if (changes.uiLanguage) {
       changedStorageKeys.add("uiLanguage");
