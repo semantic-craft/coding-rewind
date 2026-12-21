@@ -31,6 +31,23 @@ public enum SnippetFilterParser {
     public static let minLimit = 1
     public static let maxLimit = 500
 
+    static func resolveWindowHours(
+        windowString: String?,
+        windowHoursNumber: Double?,
+        defaultHours: Double?
+    ) throws -> Double? {
+        if windowString != nil && windowHoursNumber != nil {
+            throw CLIValidationError("Specify either 'window' or 'window_hours', not both.")
+        }
+        if let windowHoursNumber {
+            return try SnippetFilterParser.validateWindowHours(windowHoursNumber)
+        }
+        if let windowString {
+            return try SnippetFilterParser.parseWindow(windowString)
+        }
+        return defaultHours
+    }
+
     public static func parseWindow(_ raw: String) throws -> Double? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else {
@@ -1192,25 +1209,40 @@ public enum CLIParser {
         }
     }
 
+    private struct WindowOptions {
+        private var window: String?
+        private var hours: Double?
+
+        mutating func parse(_ option: (name: String, value: String?)) throws -> Double? {
+            if option.name == "--window" {
+                window = option.value ?? ""
+            } else {
+                let raw = (option.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let value = Double(raw) else {
+                    throw CLIValidationError("Invalid --window-hours '\(raw)'. Expected a positive number.")
+                }
+                hours = value
+            }
+            return try SnippetFilterParser.resolveWindowHours(
+                windowString: window, windowHoursNumber: hours, defaultHours: nil
+            )
+        }
+    }
+
     private static func parseTensionsCommand(_ parsed: TokenizedArgs) throws -> CLICommand {
         guard parsed.positionals.isEmpty else {
             throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'tensions'.")
         }
         var place: PlaceRef?
+        var window = WindowOptions()
         var windowHours: Double?
         var kinds: Set<KnowledgeTensionKind> = []
         for option in parsed.options {
             switch option.name {
             case "--place":
                 place = try SnippetFilterParser.parsePlaceRef(option.value ?? "")
-            case "--window":
-                windowHours = try SnippetFilterParser.parseWindow(option.value ?? "")
-            case "--window-hours":
-                let raw = (option.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let val = Double(raw) else {
-                    throw CLIValidationError("Invalid --window-hours '\(raw)'. Expected a positive number.")
-                }
-                windowHours = try SnippetFilterParser.validateWindowHours(val)
+            case "--window", "--window-hours":
+                windowHours = try window.parse(option)
             case "--kind":
                 kinds.insert(try SnippetFilterParser.parseTensionKind(option.value ?? ""))
             default:
@@ -1315,6 +1347,7 @@ public enum CLIParser {
         searchText: String?,
         defaultLimit: Int
     ) throws -> (query: SnippetQuery, maxExcerptChars: Int?) {
+        var window = WindowOptions()
         var windowHours: Double? = 72
         var conversationID: String?
         var status: SnippetStatusFilter = .active
@@ -1329,15 +1362,8 @@ public enum CLIParser {
 
         for option in options {
             switch option.name {
-            case "--window":
-                let raw = option.value ?? ""
-                windowHours = try SnippetFilterParser.parseWindow(raw)
-            case "--window-hours":
-                let raw = (option.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let parsed = Double(raw) else {
-                    throw CLIValidationError("Invalid --window-hours '\(raw)'. Expected a positive number.")
-                }
-                windowHours = try SnippetFilterParser.validateWindowHours(parsed)
+            case "--window", "--window-hours":
+                windowHours = try window.parse(option)
             case "--status":
                 status = try SnippetFilterParser.parseStatus(option.value ?? "")
             case "--source":

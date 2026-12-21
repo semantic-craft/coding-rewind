@@ -359,6 +359,9 @@ struct AIWriteSurfaceCLIMCPTests {
         }
 
         let blockedCommands: [[String]] = [
+            ["coding-rewind", "create", "--text", "blocked", "--git-file", "missing.swift", "--git-root", dir.path, "--data-dir", dataDir.path],
+            ["coding-rewind", "link", "add", "rw-11", "answers", "rw-10", "--data-dir", dataDir.path],
+            ["coding-rewind", "link", "remove", "rw-11", "answers", "rw-10", "--data-dir", dataDir.path],
             ["coding-rewind", "create", "--text", "blocked", "--data-dir", dataDir.path],
             ["coding-rewind", "create", "--stdin", "--data-dir", dataDir.path],
             ["coding-rewind", "update", "rw-recent-ready", "--title", "Blocked", "--data-dir", dataDir.path],
@@ -370,11 +373,11 @@ struct AIWriteSurfaceCLIMCPTests {
             ["coding-rewind", "place", "add", "--kind", "project", "--slug", "blocked", "--title", "Blocked", "--data-dir", dataDir.path]
         ]
 
-        let openPipe = Pipe()
-        defer {
-            try? openPipe.fileHandleForWriting.close()
-            try? openPipe.fileHandleForReading.close()
-        }
+        let pipe = Pipe()
+        let unread = Data("must remain unread".utf8)
+        try pipe.fileHandleForWriting.write(contentsOf: unread)
+        try pipe.fileHandleForWriting.close()
+        defer { try? pipe.fileHandleForReading.close() }
 
         for args in blockedCommands {
             let out = OutputCollector()
@@ -383,15 +386,20 @@ struct AIWriteSurfaceCLIMCPTests {
                 arguments: args,
                 environment: [:],
                 now: { SnippetCLIFixtures.fixedNow },
-                inputFD: openPipe.fileHandleForReading.fileDescriptor,
+                inputFD: pipe.fileHandleForReading.fileDescriptor,
                 writeStdout: out.append,
                 writeStderr: err.append,
-                repositoryFactory: { _, _, _ in backend }
+                repositoryFactory: { _, _, _ in
+                    Issue.record("Read-only denial must precede repository initialization")
+                    return backend
+                }
             )
-            #expect(code == 3, "Expected \(args) to fail closed with exit 3 in read_only mode before reading open stdin pipe")
+            #expect(code == 3, "Expected \(args) to fail closed with exit 3 in read_only mode before reading stdin")
             #expect(out.value().isEmpty)
             #expect(err.value().contains(expectedMsg))
         }
+
+        #expect(try pipe.fileHandleForReading.readToEnd() == unread)
 
         try paths.saveAIAccessMode(.readWrite)
         for envVal in ["read_only", "corrupted_unexpected_mode"] {

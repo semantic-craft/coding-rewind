@@ -160,3 +160,89 @@ struct MCPParitySlice2Tests {
         try await result(send(server, request(name, arguments)))
     }
 }
+
+extension MCPParitySlice2Tests {
+    @Test
+    func conflictingWindowsAndBlankSources() async throws {
+        #expect {
+            try CLIParser.parse(arguments: ["coding-rewind", "list", "--status", "bad", "--window", "bad"])
+        } throws: { error in
+            error.localizedDescription.contains("status")
+        }
+        for command in [["list"], ["search", "swift"], ["tensions"]] {
+            for flags in [["--window", "all", "--window-hours", "24"], ["--window-hours=24", "--window=all"]] {
+                #expect(throws: CLIValidationError.self) {
+                    try CLIParser.parse(arguments: ["coding-rewind"] + command + flags)
+                }
+            }
+        }
+
+        let backend = FakeSnippetBackend(records: [])
+        let server = MCPServer(repositoryProvider: { backend })
+        for (name, args) in [
+            ("list_snippets", #"{"source":""}"#),
+            ("search_snippets", #"{"query":"swift","source":" \t "}"#),
+            ("create_snippet", #"{"text":"swift","source":" \n "}"#)
+        ] {
+            let (failed, text) = try await call(server, name, args)
+            #expect(failed && text.contains("source"))
+        }
+        #expect(await backend.recordedListQueries.isEmpty)
+        #expect(await backend.recordedCreateInputs.isEmpty)
+    }
+
+    @Test
+    func placeFieldsNormalizedBeforePersistence() async throws {
+        let command = ["coding-rewind", "place", "add", "--kind", "project", "--slug", "swift", "--title", "Swift"]
+        let fields = #""kind":"project","slug":"swift","title":"Swift""#
+        let backend = FakeSnippetBackend(records: [])
+        let server = MCPServer(repositoryProvider: { backend })
+        for (flag, field) in [("--alias", #""aliases":["ok"," \t"]"#), ("--ref", #""external_ref":" \n""#)] {
+            #expect(throws: CLIValidationError.self) {
+                try CLIParser.parse(arguments: command + [flag, " \t"])
+            }
+            let response = try await call(server, "upsert_place", "{\(fields),\(field)}")
+            #expect(response.0)
+        }
+
+        let cli = try CLIParser.parse(arguments: command + ["--alias", " A ", "--alias", "B\n", "--ref", " X "])
+        guard case .placeAdd(let place, _, _) = cli else { throw CLIValidationError("Expected place add") }
+        #expect(place.aliases == ["A", "B"])
+        #expect(place.externalRef == "X")
+        let response = try await call(server, "upsert_place", #"{\#(fields),"aliases":[" A ","B\n"],"external_ref":" X "}"#)
+        #expect(!response.0)
+        #expect(await backend.recordedUpsertPlaces == [place])
+    }
+
+    @Test
+    func declaredToolKeysAndReadOnlyGatePrecedeArgumentParsing() async throws {
+        let writes: Set<String> = [
+            "create_snippet", "update_snippet_metadata", "append_snippet_note",
+            "archive_snippet", "upsert_place", "apply_knowledge_graph"
+        ]
+        let backend = FakeSnippetBackend(records: [])
+        let server = MCPServer(repositoryProvider: {
+            Issue.record("Rejected arguments must not initialize the repository")
+            return backend
+        })
+        let readonly = MCPServer(repositoryProvider: {
+            Issue.record("Read-only denial must precede repository initialization")
+            return backend
+        }, accessModeProvider: { .readOnly })
+
+        for entry in MCPServer.toolDefinitions {
+            guard case .object(let tool) = entry, case .string(let name) = tool["name"],
+                  case .object(let schema) = tool["inputSchema"], case .object(let properties) = schema["properties"],
+                  case .object(let annotations) = tool["annotations"] else { throw CLIValidationError("Missing schema") }
+            #expect(annotations["readOnlyHint"] == .bool(!writes.contains(name)))
+            // The unknown key sorts after every declared key, so a missing allowlist entry fails first.
+            let keys = properties.keys.sorted() + ["zz_unknown"]
+            let args = "{" + keys.map { "\"\($0)\":null" }.joined(separator: ",") + "}"
+            let (failed, text) = try await call(server, name, args)
+            #expect(failed && text.contains("Unknown argument 'zz_unknown'"))
+            let (denied, message) = try await call(readonly, name, args)
+            #expect(denied)
+            #expect(message.contains(writes.contains(name) ? "read_only_denied" : "Unknown argument 'zz_unknown'"))
+        }
+    }
+}
