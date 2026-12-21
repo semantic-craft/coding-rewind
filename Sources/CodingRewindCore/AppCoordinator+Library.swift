@@ -304,7 +304,7 @@ extension AppCoordinator {
                         checkedCardIDs.remove(id)
                         checkedCardIDs.remove(targetID)
                         checkedCardIDs.remove(updated.id)
-                        updateStoredSnippetRecord(updated, matchingID: id)
+                        storeArchivedSnippet(updated, matchingID: id)
                         succeeded += 1
                     } catch {
                         lastError = error
@@ -494,38 +494,24 @@ extension AppCoordinator {
         }
     }
 
-    func markSnippetRecordsArchived(ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        let update: ([SnippetRecord]) -> [SnippetRecord] = { records in
-            records.map { record in
-                guard ids.contains(record.id), record.status != .synthesized else { return record }
-                return SnippetRecord(
-                    id: record.id,
-                    status: .synthesized,
-                    sourcePlatform: record.sourcePlatform,
-                    title: record.title,
-                    sessionTopic: record.sessionTopic,
-                    contextSummary: record.contextSummary,
-                    keywords: record.keywords,
-                    sourceTitle: record.sourceTitle,
-                    sourceURL: record.sourceURL,
-                    verbatimText: record.verbatimText,
-                    createdAt: record.createdAt,
-                    dataOrigin: record.dataOrigin,
-                    conversationContext: record.conversationContext,
-                    tags: record.tags,
-                    links: record.links,
-                    notes: record.notes,
-                    hasOriginal: record.hasOriginal,
-                    messageAnchor: record.messageAnchor
-                )
+    func storeArchivedSnippet(_ archived: SnippetRecord, matchingID originalID: String) {
+        let detail = cachedCardDetails[archived.id] ?? cachedCardDetails[originalID]
+        func replace(in records: [SnippetRecord]) -> [SnippetRecord] {
+            let existing = records.first { $0.id == archived.id } ?? records.first { $0.id == originalID }
+            guard let existing else { return records }
+            let merged = archived.withAttachments(
+                conversationContext: archived.conversationContext ?? detail?.context ?? existing.conversationContext,
+                notes: LocalNotesStore.sortAndDeduplicate(archived.notes + (detail?.notes ?? []) + existing.notes)
+            )
+            return records.compactMap { record in
+                if record.id == existing.id { return merged }
+                return record.id == originalID ? nil : record
             }
         }
         mutateLibrarySnapshots { library, place in
-            library = library.map(update)
-            place = update(place)
+            library = library.map(replace)
+            place = replace(in: place)
         }
-        reconcileLibraryFocusAfterVisibilityChange()
     }
 
     private func updateStoredSnippetRecord(_ updated: SnippetRecord, matchingID originalID: String) {
@@ -538,7 +524,7 @@ extension AppCoordinator {
         }
     }
 
-    private func reconcileLibraryFocusAfterVisibilityChange() {
+    func reconcileLibraryFocusAfterVisibilityChange() {
         let visibleIDs = libraryProjection.visibleItems.map(\.id)
         if let focused = libraryFocusedClipID, !visibleIDs.contains(focused) {
             libraryFocusedClipID = visibleIDs.first

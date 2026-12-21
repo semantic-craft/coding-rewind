@@ -2679,7 +2679,11 @@ struct CodingRewindCoreTests {
         let now = Date()
         let c1 = try #require(MemosWireFormat.parseMemo(id: "c1", rawContent: "#rewind/ready #source/macos\n\nCard 1", createdAt: now.addingTimeInterval(-10), now: now))
         let c2 = try #require(MemosWireFormat.parseMemo(id: "c2", rawContent: "#rewind/pending #source/macos\n\nCard 2", createdAt: now.addingTimeInterval(-20), now: now))
-        let c3 = try #require(MemosWireFormat.parseMemo(id: "c3", rawContent: "#rewind/ready #source/macos\n\nCard 3", createdAt: now.addingTimeInterval(-30), now: now))
+        let links = [SnippetLink(kind: .supports, targetID: "rw-1001", rationale: "Evidence")]
+        let linked = try MemosWireFormat.formatAgentCreatedContent(
+            verbatimText: "Card 3", capturedAt: now, title: "Cached", links: links
+        )
+        let c3 = try #require(MemosWireFormat.parseMemo(id: "c3", rawContent: linked, createdAt: now.addingTimeInterval(-30), now: now))
         let pendingRaw = "#rewind/pending #rewind/has-ctx #source/antigravity\n\nPending flush archive"
         let pendingCtx = CaptureContext(sessionTitle: "S", prompt: "P", recentTurns: [ConversationTurn(role: "User", text: "P")])
         try OfflineOutbox(fileURL: paths.outboxFileURL).enqueue(
@@ -2716,7 +2720,7 @@ struct CodingRewindCoreTests {
                 switch path {
                 case "/api/memos/c1": content = freshContent
                 case "/api/memos/c2": content = c2.rawContent
-                case "/api/memos/c3": content = c3.rawContent
+                case "/api/memos/c3": content = linked.replacingOccurrences(of: "Cached", with: "Latest")
                 case "/api/memos/srv-pending": content = pendingRaw
                 default: return (404, Data())
                 }
@@ -2793,7 +2797,22 @@ struct CodingRewindCoreTests {
 
         coordinator.checkedCardIDs.removeAll()
         coordinator.focusedCardID = "c3"
+        let loaded = try #require(MemosWireFormat.parseSnippetRecord(
+            id: "c3", rawContent: linked, createdAt: c3.createdAt, dataOrigin: .remote
+        ))
+        #expect(loaded.links == links)
+        let note = SnippetNote(id: "n3", author: "Reader", content: "Loaded note", createdAt: now)
+        coordinator.cachedCardDetails["c3"] = CardDetail(notes: [note], isCompleteFromServer: true)
+        coordinator.libraryRecords = [loaded.withConversationContext(pendingCtx)]
         await coordinator.markCardSynthesized(c3)
+        let archived = try #require(coordinator.libraryRecords?.first { $0.id == "c3" })
+        #expect(archived.status == .synthesized)
+        #expect(archived.title == "Latest")
+        #expect(archived.conversationContext == pendingCtx)
+        #expect(archived.links == links)
+        #expect(archived.notes == [note])
+        coordinator.libraryScope = .archived
+        #expect(coordinator.libraryProjection.visibleItems.first { $0.id == "c3" }?.links == links)
         #expect(coordinator.bannerMessage == L10n.banner(.archivedClips(count: 1), in: .zhHans))
         #expect(coordinator.cards.map(\.id) == ["c2"])
         #expect(coordinator.focusedCardID == "c2")
@@ -3116,9 +3135,64 @@ struct CodingRewindCoreTests {
         }
     }
 
-    @Test("Deleting provisional card while captureSelection awaits createClip deletes remote copy, avoids resurrection, and retries 500 failures on restart")
+    @Test("Offline refresh and repository reads hide pending deletes recorded after startup")
     @MainActor
-    func provisionalCardDeletedWhileCreateClipAwaitsPreventsResurrectionAndRetriesPendingDelete() async throws {
+    func offlinePendingDeleteVisibility() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let now = Date()
+        let card = try #require(MemosWireFormat.parseMemo(
+            id: "rw-offline", rawContent: "#rewind/ready #source/macos\n\nPending delete", createdAt: now, now: now
+        ))
+        try HotCache(fileURL: paths.hotCacheFileURL).saveCards([card], now: now)
+        let coordinator = try AppCoordinator(
+            paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1"],
+            capturer: StubCapturer(selection: CapturedSelection(text: "", bundleIdentifier: "fixture", appName: "Fixture"))
+        )
+        #expect(coordinator.cards.map(\.id) == [card.id])
+        try PendingRemoteDeleteStore(paths: paths).record(card.id)
+        let repository = coordinator.placeRepository()
+        let snapshot = try await repository.fetchLibrarySnapshot()
+        #expect(snapshot.snippets.isEmpty)
+        #expect(snapshot.hotCards.isEmpty)
+        await #expect(throws: RewindError.snippetNotFound(card.id)) {
+            _ = try await repository.getSnippet(id: card.id)
+        }
+        await coordinator.refresh()
+        #expect(coordinator.cards.isEmpty)
+    }
+
+    @Test("A late create and an older DELETE response cannot clear another instance’s pending delete")
+    func pendingDeleteSurvivesConcurrentRecord() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let store = PendingRemoteDeleteStore(paths: paths)
+        let other = PendingRemoteDeleteStore(paths: paths)
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+        let baseURL = try #require(URL(string: "https://\(suiteID).mock.memos.local"))
+        let client = MemosClient(session: makeMockSession())
+        MockMemosURLProtocol.register(suiteID: suiteID) { request, _ in
+            guard request.httpMethod == "DELETE" else { return (405, Data()) }
+            // Another instance queues the same ID while the response is in flight.
+            do { try other.record("rw-late") }
+            catch { Issue.record(error) }
+            return (200, Data("{}".utf8))
+        }
+        try await store.compensate(id: "rw-late", using: client, baseURL: baseURL, token: "test")
+        #expect(try store.load() == ["rw-late"])
+        try await store.drain(store.load(), using: client, baseURL: baseURL, token: "test")
+        #expect(try store.load() == ["rw-late"])
+    }
+
+    @Test("Deleting provisional card while captureSelection awaits createClip deletes remote copy, avoids resurrection, and retries 500 failures across instances", arguments: [true, false])
+    @MainActor
+    func provisionalCardDeletedWhileCreateClipAwaitsPreventsResurrectionAndRetriesPendingDelete(restart: Bool) async throws {
         let dir = try makeIsolatedDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteID = UUID().uuidString.lowercased()
@@ -3282,6 +3356,15 @@ struct CodingRewindCoreTests {
             ))
         )
 
+        func makeReader() throws -> AppCoordinator {
+            try AppCoordinator(
+                paths: pathsRetry,
+                environment: envRetry,
+                memosClient: client,
+                capturer: StubCapturer(selection: CapturedSelection(text: "Unused", bundleIdentifier: "test.capture", appName: "Fixture"))
+            )
+        }
+        let existingReader = restart ? nil : try makeReader()
         let taskRetry = Task { await retryCoord1.captureSelection() }
         await gateRetry.waitForRequests(1)
         let provID2 = retryCoord1.cards[0].id
@@ -3297,22 +3380,19 @@ struct CodingRewindCoreTests {
         #expect(retryCoord1.hotCache.loadCards(now: now).isEmpty)
         #expect(retryCoord1.outbox.loadEntries().isEmpty)
 
+        let reader = retryCoord1.placeRepository()
+        let pendingSnapshot = try await reader.fetchLibrarySnapshot()
+        #expect(pendingSnapshot.snippets.isEmpty)
+        #expect(pendingSnapshot.hotCards.isEmpty)
+        #expect(try PendingRemoteDeleteStore(paths: pathsRetry).load() == ["srv-prov-500"])
+
         let countBeforeRestart = MockMemosURLProtocol.recordedRequests(suiteID: suiteRetry).count
-        let freshCoord = try AppCoordinator(
-            paths: pathsRetry,
-            environment: envRetry,
-            memosClient: client,
-            capturer: StubCapturer(selection: CapturedSelection(
-                text: "Unused",
-                bundleIdentifier: "test.capture",
-                appName: "Fixture"
-            ))
-        )
+        let freshCoord = try existingReader ?? makeReader()
         #expect(freshCoord.cards.isEmpty)
         await freshCoord.refresh()
 
         let restartRequests = Array(MockMemosURLProtocol.recordedRequests(suiteID: suiteRetry).dropFirst(countBeforeRestart))
-        #expect(restartRequests.count == 2)
+        try #require(restartRequests.count == 2)
         #expect(restartRequests[0].method == "DELETE")
         #expect(restartRequests[0].url.path == "/api/memos/srv-prov-500")
         #expect(restartRequests[1].method == "GET")
