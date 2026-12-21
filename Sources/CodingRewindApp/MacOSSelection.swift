@@ -55,27 +55,29 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
             throw RewindError.accessibilityPermissionDenied
         }
         let focused = focusStatus == .success ? AXSupport.element(focusedRef) : nil
+        let reader = LiveAXNodeReader.shared
         let isAntigravity = bundleID == AppBundleID.antigravity
-        let directChatDocument = isAntigravity ? Self.chatDocument(owning: focused) : nil
-        let fallbackWindowSelection: (document: ChatDocument, selectedText: String)? = {
+        let antigravityResolution: AntigravityWebAreaResolution<AXUIElement>? = isAntigravity
+            ? AntigravityAX.resolveWebArea(for: focused, in: nil, using: reader)
+            : nil
+        let directChatDocument = antigravityResolution?.confirmedConversation
+        let fallbackWindowSelection: (document: AntigravityConversationDocument<AXUIElement>, selectedText: String)? = {
             guard isAntigravity,
-                  directChatDocument == nil,
-                  AXSupport.nearestWebArea(focused) == nil,
-                  !Self.hasEditableAncestor(focused),
+                  case .outsideWebArea = antigravityResolution,
                   let window = AXSupport.focusedWindow(appElement) else {
                 return nil
             }
-            return Self.uniqueSelectedChatDocument(in: window)
+            return AntigravityAX.uniqueSelectedConversation(in: window, using: reader)
         }()
         let chatDocument = directChatDocument ?? fallbackWindowSelection?.document
         let nativeObservation = NativeChatAXCapture.observe(
             app: appElement, bundleIdentifier: bundleID, windowTitle: windowTitle, focused: focused
         )
         var conversationID: AntigravityConversationID?
-        if let focused, let text = AXSupport.string(focused, kAXSelectedTextAttribute),
+        if let focused, let text = AXSupport.selectedText(focused),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selectedText = text
-            if let directChatDocument, directChatDocument.matches(Self.focusedChatDocument(in: appElement)) {
+            if let directChatDocument, directChatDocument.matches(Self.focusedChatDocument(in: appElement), using: reader) {
                 conversationID = directChatDocument.conversationID
             } else if let fallback = fallbackWindowSelection, fallback.selectedText == text {
                 conversationID = fallback.document.conversationID
@@ -86,17 +88,17 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
                 selectedHTML = copied.html
             }
         } else if let directChatDocument,
-                  let areaText = AXSupport.string(directChatDocument.area, kAXSelectedTextAttribute),
+                  let areaText = AXSupport.selectedText(directChatDocument.webArea),
                   !areaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selectedText = areaText
-            if directChatDocument.matches(Self.focusedChatDocument(in: appElement)) {
+            if directChatDocument.matches(Self.focusedChatDocument(in: appElement), using: reader) {
                 conversationID = directChatDocument.conversationID
             }
         } else if let fallback = fallbackWindowSelection {
             selectedText = fallback.selectedText
             if let window = AXSupport.focusedWindow(appElement),
-               let rechecked = Self.uniqueSelectedChatDocument(in: window),
-               rechecked.document.matches(fallback.document) {
+               let rechecked = AntigravityAX.uniqueSelectedConversation(in: window, using: reader),
+               rechecked.document.matches(fallback.document, using: reader) {
                 conversationID = fallback.document.conversationID
             }
         } else {
@@ -152,89 +154,13 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
         )
     }
 
-    private struct ChatDocument {
-        let area: AXUIElement
-        let url: URL
-        let conversationID: AntigravityConversationID
-
-        func matches(_ other: ChatDocument?) -> Bool {
-            guard let other else { return false }
-            return CFEqual(area, other.area) && url == other.url
-        }
-    }
-
-    private static func focusedChatDocument(in app: AXUIElement) -> ChatDocument? {
-        chatDocument(owning: AXSupport.focusedElement(app))
-    }
-
-    private static func chatDocument(owning focused: AXUIElement?) -> ChatDocument? {
-        var element = focused
-        var depth = 0
-        while let current = element, depth < 48 {
-            depth += 1
-            let role = AXSupport.role(current)
-            if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXComboBoxRole { return nil }
-            if AXSupport.hasEditableAncestorValue(current) { return nil }
-            if role == "AXWebArea" {
-                if let document = chatDocument(forWebArea: current) {
-                    return document
-                }
-                if AntigravityWebAreaClassification.classify(webArea: current) != .childFrame {
-                    return nil
-                }
-            }
-            element = AXSupport.parent(current)
-        }
-        return nil
-    }
-
-    private static func chatDocument(forWebArea area: AXUIElement) -> ChatDocument? {
-        guard let url = AXSupport.url(area), let id = AntigravityConversationID(webAreaURL: url) else { return nil }
-        return ChatDocument(area: area, url: url, conversationID: id)
-    }
-
-    private static func hasEditableAncestor(_ element: AXUIElement?) -> Bool {
-        var current = element
-        var depth = 0
-        while let node = current, depth < 48 {
-            depth += 1
-            let role = AXSupport.role(node)
-            if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXComboBoxRole { return true }
-            if AXSupport.hasEditableAncestorValue(node) { return true }
-            current = AXSupport.parent(node)
-        }
-        return false
-    }
-
-    private static func uniqueSelectedChatDocument(in window: AXUIElement) -> (document: ChatDocument, selectedText: String)? {
-        var matches: [(document: ChatDocument, selectedText: String)] = []
-        collectSelectedChatDocuments(in: window, depth: 0, into: &matches)
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private static func collectSelectedChatDocuments(
-        in element: AXUIElement,
-        depth: Int,
-        into matches: inout [(document: ChatDocument, selectedText: String)]
-    ) {
-        guard depth < 24, matches.count <= 1 else { return }
-        let role = AXSupport.role(element)
-        if let role, [kAXMenuBarRole, kAXStaticTextRole, kAXImageRole, kAXScrollBarRole, kAXToolbarRole].contains(role) {
-            return
-        }
-        if role == "AXWebArea",
-           !AXSupport.hasEditableAncestorValue(element),
-           let document = chatDocument(forWebArea: element),
-           let selected = AXSupport.string(element, kAXSelectedTextAttribute),
-           !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           !matches.contains(where: { $0.document.matches(document) }) {
-            matches.append((document, selected))
-            if matches.count > 1 { return }
-        }
-        for child in AXSupport.children(element) {
-            collectSelectedChatDocuments(in: child, depth: depth + 1, into: &matches)
-            if matches.count > 1 { return }
-        }
+    @MainActor
+    private static func focusedChatDocument(in app: AXUIElement) -> AntigravityConversationDocument<AXUIElement>? {
+        AntigravityAX.resolveWebArea(
+            for: AXSupport.focusedElement(app),
+            in: nil,
+            using: LiveAXNodeReader.shared
+        ).confirmedConversation
     }
 
     @MainActor
@@ -274,7 +200,7 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
                     return (text, html, false)
                 }
-                return (text, html, beforeCopy.matches(focusedChatDocument(in: appElement)))
+                return (text, html, beforeCopy.matches(focusedChatDocument(in: appElement), using: LiveAXNodeReader.shared))
             }
         }
         return (nil, nil, false)

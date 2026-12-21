@@ -36,36 +36,8 @@ public enum AppBundleID {
     }
 }
 
-package enum AntigravityWebAreaClassification: Equatable, Sendable {
-    case conversation
-    case childFrame
-    case disallowed
-
-    package static func classify(url: URL?) -> AntigravityWebAreaClassification {
-        guard let url else { return .disallowed }
-        if AntigravityConversationID(webAreaURL: url) != nil {
-            return .conversation
-        }
-        if let scheme = url.scheme?.lowercased(), scheme == "data" || scheme == "about" {
-            return .childFrame
-        }
-        return .disallowed
-    }
-
-    package static func classify(rawURLString: String?) -> AntigravityWebAreaClassification {
-        guard let rawURLString, let url = URL(string: rawURLString) else {
-            return .disallowed
-        }
-        return classify(url: url)
-    }
-
-    package static func classify(webArea: AXUIElement) -> AntigravityWebAreaClassification {
-        classify(url: AXSupport.url(webArea))
-    }
-}
-
+@MainActor
 package enum AXSupport {
-    @MainActor
     package static func isTrusted(prompt: Bool = false) -> Bool {
         if prompt {
             let options = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
@@ -141,12 +113,28 @@ package enum AXSupport {
         string(node, kAXIdentifierAttribute)
     }
 
+    package static func domIdentifier(_ node: AXUIElement) -> String? {
+        string(node, "AXDOMIdentifier")
+    }
+
+    package static func domClasses(_ node: AXUIElement) -> [String] {
+        value(node, "AXDOMClassList") as? [String] ?? []
+    }
+
     package static func title(_ node: AXUIElement) -> String? {
         string(node, kAXTitleAttribute)
     }
 
     package static func descriptionText(_ node: AXUIElement) -> String? {
         string(node, kAXDescriptionAttribute)
+    }
+
+    package static func valueText(_ node: AXUIElement) -> String? {
+        string(node, kAXValueAttribute)
+    }
+
+    package static func selectedText(_ node: AXUIElement) -> String? {
+        string(node, kAXSelectedTextAttribute)
     }
 
     package static func url(_ node: AXUIElement) -> URL? {
@@ -157,19 +145,6 @@ package enum AXSupport {
     package static func urlString(_ node: AXUIElement) -> String? {
         let raw = value(node, kAXURLAttribute)
         return (raw as? URL)?.absoluteString ?? (raw as? String)
-    }
-
-    package static func nearestWebArea(_ element: AXUIElement?, maxDepth: Int = 48) -> AXUIElement? {
-        var current = element
-        var depth = 0
-        while let node = current, depth < maxDepth {
-            depth += 1
-            if role(node) == "AXWebArea" {
-                return node
-            }
-            current = parent(node)
-        }
-        return nil
     }
 
     package static func cfRange(_ raw: CFTypeRef?) -> CFRange? {
@@ -197,13 +172,5 @@ package enum AXSupport {
         }
         if let flag = editable as? Bool { return flag }
         return true
-    }
-
-    package static func isGeminiCodeAttachment(_ node: AXUIElement) -> Bool {
-        role(node) == kAXButtonRole && NativeChatCodeBlock.geminiAttachment(
-            identifier: identifier(node),
-            description: descriptionText(node),
-            renderedText: string(node, kAXValueAttribute)
-        ) != nil
     }
 }

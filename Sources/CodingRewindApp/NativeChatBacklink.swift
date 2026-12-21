@@ -17,8 +17,10 @@ enum NativeChatBacklink {
         guard host == .chatGPT || usesChrome else { return nil }
         let before = usesChrome ? browserTabs() : []
         guard let before else { return nil }
-        let originalWebAreas = descendants(window).filter { AXSupport.role($0) == "AXWebArea" }
-        let originalCloseButtons = descendants(window).filter(isCloseTabButton)
+        let reader = LiveAXNodeReader.shared
+        let initialNodes = AXTreeTraversal.nonMenuBarDescendants(from: window, using: reader)
+        let originalWebAreas = initialNodes.filter { reader.role(of: $0) == "AXWebArea" }
+        let originalCloseButtons = initialNodes.filter(isCloseTabButton)
         let previousIDs = Set(before.map(\.id))
         var pid: pid_t = 0
         guard AXUIElementGetPid(application, &pid) == .success,
@@ -26,10 +28,12 @@ enum NativeChatBacklink {
         let button: AXUIElement?
         switch host {
         case .gemini:
-            button = descendants(window).first { AXSupport.identifier($0) == "more_button" }
+            button = initialNodes.first { reader.identifier(of: $0) == "more_button" }
         case .chatGPT:
-            button = descendants(window).first {
-                AXSupport.role($0) == "AXPopUpButton" && AXSupport.title($0) == "Chat actions" && !isSidebarElement($0, window: window)
+            button = initialNodes.first {
+                reader.role(of: $0) == "AXPopUpButton"
+                    && reader.title(of: $0) == "Chat actions"
+                    && !ChatGPTAX.isSidebarElement($0, withinWindow: window, using: reader)
             }
         }
         guard let button else { return nil }
@@ -66,12 +70,12 @@ enum NativeChatBacklink {
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(100))
             if host == .chatGPT {
-                let nodes = descendants(window)
+                let nodes = AXTreeTraversal.nonMenuBarDescendants(from: window, using: reader)
                 let opened = nodes.filter { node in
-                    AXSupport.role(node) == "AXWebArea" && !originalWebAreas.contains { CFEqual($0, node) }
+                    reader.role(of: node) == "AXWebArea" && !originalWebAreas.contains { CFEqual($0, node) }
                 }
                 let urls = opened.compactMap { node -> URL? in
-                    conversationURL(AXSupport.urlString(node) ?? "", host: host)
+                    conversationURL(reader.urlString(of: node) ?? "", host: host)
                 }
                 if urls.count == 1 {
                     let closeButtons = nodes.filter { node in isCloseTabButton(node) && !originalCloseButtons.contains { CFEqual($0, node) } }
@@ -105,9 +109,10 @@ enum NativeChatBacklink {
     }
 
     private static func menuElements(application: AXUIElement, window: AXUIElement) -> [AXUIElement] {
-        AXSupport.children(application).filter {
-            AXSupport.role($0) != kAXWindowRole || CFEqual($0, window)
-        }.flatMap(descendants)
+        let reader = LiveAXNodeReader.shared
+        return AXSupport.children(application).filter {
+            reader.role(of: $0) != kAXWindowRole || CFEqual($0, window)
+        }.flatMap { AXTreeTraversal.nonMenuBarDescendants(from: $0, using: reader) }
     }
 
     static func conversationURL(_ raw: String, host: NativeChatHost) -> URL? {
@@ -165,22 +170,5 @@ enum NativeChatBacklink {
         """
         var error: NSDictionary?
         NSAppleScript(source: script)?.executeAndReturnError(&error)
-    }
-
-    private static func isSidebarElement(_ node: AXUIElement, window: AXUIElement) -> Bool {
-        var parent = AXSupport.parent(node)
-        while let current = parent, !CFEqual(current, window) {
-            if ["AXList", "AXOutline", "AXButton"].contains(AXSupport.role(current) ?? "") ||
-                (AXSupport.subrole(current)?.lowercased().contains("navigation") == true) ||
-                AXSupport.string(current, "AXDOMIdentifier") == "app-shell-sidebar" ||
-                AXSupport.subrole(current) == "AXLandmarkComplementary" { return true }
-            parent = AXSupport.parent(current)
-        }
-        return false
-    }
-
-    private static func descendants(_ root: AXUIElement) -> [AXUIElement] {
-        if AXSupport.role(root) == kAXMenuBarRole { return [] }
-        return [root] + AXSupport.children(root).flatMap(descendants)
     }
 }
