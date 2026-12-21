@@ -799,6 +799,7 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.libraryRecords?.map(\.id) == ["clip-keep"])
         #expect(coord.placeRecords.map(\.id) == ["clip-keep"])
         #expect(coord.browseRecords.map(\.id) == ["clip-keep"])
+        #expect(!coord.hotCache.loadCards(now: now).contains(where: { $0.id == "clip-deleted" }))
 
         await coord.loadPlaceRecords(alphaRef)
         #expect(coord.placeRecords.map(\.id) == ["clip-keep"])
@@ -909,5 +910,183 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(deleteResult == SnippetDeletionResult(id: clipID, deleted: true, disposition: .remoteAndLocal))
         #expect(await store.memo(id: clipID) == nil)
         #expect(!hotCache.loadCards(now: now).contains(where: { $0.id == clipID }))
+    }
+
+    @Test("W2-B3: HotCache remote refresh preserves concurrent disk mutations and new remote cards identically across includeLibrary true and false", arguments: [true, false])
+    @MainActor
+    func hotCacheRemoteRefreshAlignedAcrossIncludeLibraryModes(includeLibrary: Bool) async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date()
+        func makeCard(id: String, title: String, offset: TimeInterval) throws -> RewindCard {
+            let createdAt = now.addingTimeInterval(offset)
+            let raw = "#rewind/ready #source/chatgpt\n\n> **Title:** \(title)\n> **Source:** [Chat](https://chatgpt.com/c/\(id)) · \(MemosWireFormat.formatISO8601UTC(createdAt))\n\nBody \(id)."
+            return try #require(MemosWireFormat.parseMemo(id: id, rawContent: raw, createdAt: createdAt, now: now))
+        }
+
+        let cardA = try makeCard(id: "rw-a", title: "Alpha", offset: -3600)
+        let cardB = try makeCard(id: "rw-b", title: "Beta", offset: -1800)
+        let cardBEditedOnDisk = try makeCard(id: "rw-b", title: "Beta CLI Edited", offset: -1800)
+        let cardBStaleRemote = try makeCard(id: "rw-b", title: "Beta Stale Remote", offset: -1800)
+        let cardCAddedOnDisk = try makeCard(id: "rw-c", title: "Gamma CLI Added", offset: -600)
+        let cardENewRemote = try makeCard(id: "rw-e", title: "Epsilon Remote Added", offset: -300)
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let hotCache = HotCache(fileURL: paths.hotCacheFileURL)
+        try hotCache.saveCards([cardA, cardB], now: now)
+
+        let remotePayload = try JSONEncoder().encode([
+            "memos": [
+                MemoWireDTO(name: "memos/rw-a", content: cardA.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardA.createdAt)),
+                MemoWireDTO(name: "memos/rw-b", content: cardBStaleRemote.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardBStaleRemote.createdAt)),
+                MemoWireDTO(name: "memos/rw-e", content: cardENewRemote.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardENewRemote.createdAt))
+            ]
+        ])
+        let hotCacheURL = paths.hotCacheFileURL
+        ConcurrencyMockURLProtocol.register(suiteID: suiteID) { req, _ in
+            guard req.httpMethod == "GET", req.url?.path == "/api/memos" else { return (404, Data()) }
+            let concurrentCache = HotCache(fileURL: hotCacheURL)
+            try? concurrentCache.upsertCard(cardCAddedOnDisk, now: now)
+            try? concurrentCache.upsertCard(cardBEditedOnDisk, now: now)
+            _ = try? concurrentCache.removeCard(id: "rw-a")
+            return (200, remotePayload)
+        }
+
+        let coord = try makeCoordinator(dir: dir, suiteID: suiteID)
+        await coord.refresh(includeLibrary: includeLibrary)
+
+        let diskAfter = hotCache.loadCards(now: now)
+        #expect(diskAfter.map(\.id) == ["rw-e", "rw-c", "rw-b"])
+        #expect(diskAfter.first(where: { $0.id == "rw-b" })?.title == "Beta CLI Edited")
+        #expect(coord.cards.map(\.id) == ["rw-e", "rw-c", "rw-b"])
+        #expect(coord.cards.first(where: { $0.id == "rw-b" })?.title == "Beta CLI Edited")
+    }
+
+    @Test("W2-B3: Stale remote refresh never overwrites newer local edits or resurrects deleted clips across includeLibrary true and false", arguments: [true, false])
+    @MainActor
+    func staleRemoteRefreshNeverOverwritesNewerLocalEditOrResurrectsDelete(includeLibrary: Bool) async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let keepRaw = "#rewind/ready #source/chatgpt\n\n> **Title:** Original Title\n> **Source:** [Chat](https://chatgpt.com/c/keep) · \(nowISO)\n\nKeep body."
+        let editedRaw = "#rewind/ready #source/chatgpt\n\n> **Title:** Newer Local Title\n> **Source:** [Chat](https://chatgpt.com/c/keep) · \(nowISO)\n\nKeep body."
+        let delRaw = "#rewind/ready #source/chatgpt\n\n> **Title:** Soon Deleted\n> **Source:** [Chat](https://chatgpt.com/c/del) · \(nowISO)\n\nDelete body."
+
+        let gate = ListSuspensionGate()
+        await gate.arm(expectedCalls: 1)
+
+        let stalePayload = try JSONEncoder().encode([
+            "memos": [
+                MemoWireDTO(name: "memos/clip-keep", content: keepRaw, createTime: nowISO),
+                MemoWireDTO(name: "memos/clip-del", content: delRaw, createTime: nowISO)
+            ]
+        ])
+        ConcurrencyMockURLProtocol.register(suiteID: suiteID) { req, _ in
+            if req.httpMethod == "GET" && req.url?.path == "/api/memos" {
+                await gate.suspendIfArmed()
+                return (200, stalePayload)
+            }
+            return (404, Data())
+        }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let keepCard = try #require(MemosWireFormat.parseMemo(id: "clip-keep", rawContent: keepRaw, createdAt: now, now: now))
+        let editedCard = try #require(MemosWireFormat.parseMemo(id: "clip-keep", rawContent: editedRaw, createdAt: now, now: now))
+        let delCard = try #require(MemosWireFormat.parseMemo(id: "clip-del", rawContent: delRaw, createdAt: now, now: now))
+        try HotCache(fileURL: paths.hotCacheFileURL).saveCards([keepCard, delCard], now: now)
+
+        let coord = try makeCoordinator(dir: dir, suiteID: suiteID)
+        let staleRefresh = Task { @MainActor in
+            await coord.refresh(includeLibrary: includeLibrary)
+        }
+        await gate.waitUntilEntered()
+
+        // Local mutation wins and advances localCardsRevision while remote refresh is in flight.
+        coord.deletedClipIDs.insert("clip-del")
+        try PendingRemoteDeleteStore(paths: paths).record("clip-del")
+        coord.updateLocalCards { cards in
+            cards = [editedCard]
+        }
+
+        await gate.release()
+        await staleRefresh.value
+
+        #expect(coord.cards.map(\.id) == ["clip-keep"])
+        #expect(coord.cards.first?.title == "Newer Local Title")
+        let diskCards = HotCache(fileURL: paths.hotCacheFileURL).loadCards(now: now)
+        #expect(diskCards.map(\.id) == ["clip-keep"])
+        #expect(diskCards.first?.title == "Newer Local Title")
+    }
+
+    @Test("W2-B3: SnippetRepository.fetchLibrarySnapshot merges concurrent HotCache writes and respects late pending deletes")
+    func repositoryFetchLibrarySnapshotMergesHotCacheAndFiltersLateDeletes() async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date(timeIntervalSince1970: 1_763_200_000)
+        func makeCard(id: String, title: String, offset: TimeInterval) throws -> RewindCard {
+            let createdAt = now.addingTimeInterval(offset)
+            let raw = "#rewind/ready #source/chatgpt\n\n> **Title:** \(title)\n> **Source:** [Chat](https://chatgpt.com/c/\(id)) · \(MemosWireFormat.formatISO8601UTC(createdAt))\n\nBody \(id)."
+            return try #require(MemosWireFormat.parseMemo(id: id, rawContent: raw, createdAt: createdAt, now: now))
+        }
+
+        let cardA = try makeCard(id: "rw-a", title: "Alpha", offset: -3600)
+        let cardB = try makeCard(id: "rw-b", title: "Beta", offset: -1800)
+        let cardBEdited = try makeCard(id: "rw-b", title: "Beta Local Edit", offset: -1800)
+        let cardCNewLocal = try makeCard(id: "rw-c", title: "Gamma Local", offset: -600)
+        let cardDNewRemote = try makeCard(id: "rw-d", title: "Delta Remote", offset: -300)
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let hotCache = HotCache(fileURL: paths.hotCacheFileURL)
+        try hotCache.saveCards([cardA, cardB], now: now)
+
+        let payload = try JSONEncoder().encode([
+            "memos": [
+                MemoWireDTO(name: "memos/rw-a", content: cardA.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardA.createdAt)),
+                MemoWireDTO(name: "memos/rw-b", content: cardB.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardB.createdAt)),
+                MemoWireDTO(name: "memos/rw-d", content: cardDNewRemote.rawContent, createTime: MemosWireFormat.formatISO8601UTC(cardDNewRemote.createdAt))
+            ]
+        ])
+        ConcurrencyMockURLProtocol.register(suiteID: suiteID) { req, _ in
+            guard req.httpMethod == "GET", req.url?.path == "/api/memos" else { return (404, Data()) }
+            try? HotCache(fileURL: paths.hotCacheFileURL).upsertCard(cardBEdited, now: now)
+            try? HotCache(fileURL: paths.hotCacheFileURL).upsertCard(cardCNewLocal, now: now)
+            try? PendingRemoteDeleteStore(paths: paths).record("rw-a")
+            return (200, payload)
+        }
+
+        let repo = SnippetRepository(
+            paths: paths,
+            environment: [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1",
+                StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).concurrency.mock.local",
+                StoragePaths.memosTokenEnvironmentKey: "qa-repo-merge-token"
+            ],
+            client: makeClient()
+        )
+        _ = try await repo.fetchLibrarySnapshot(now: now)
+
+        let diskCards = hotCache.loadCards(now: now)
+        #expect(diskCards.map(\.id) == ["rw-d", "rw-c", "rw-b"])
+        #expect(diskCards.first(where: { $0.id == "rw-b" })?.title == "Beta Local Edit")
     }
 }

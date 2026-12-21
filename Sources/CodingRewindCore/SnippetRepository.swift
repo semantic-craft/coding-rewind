@@ -299,40 +299,18 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
         self.sessionTopic = sessionTopic
         self.contextSummary = contextSummary
         self.keywordsText = Self.normalizeKeywords(keywords).joined(separator: ", ")
-        var filteredTags: [String] = []
-        var seenTags: Set<String> = []
-        for rawTag in customTags {
-            guard let cleaned = MemosWireFormat.sanitizeCustomTag(rawTag),
-                  !Self.isPlaceNamespaceTag(cleaned),
-                  !SnippetColor.isColorNamespaceTag(cleaned),
-                  !SnippetRole.isRoleNamespaceTag(cleaned),
-                  seenTags.insert(cleaned.lowercased()).inserted else {
-                continue
-            }
-            filteredTags.append(cleaned)
-        }
-        self.customTagsText = filteredTags.joined(separator: " ")
+        self.customTagsText = MemosWireFormat.extractUserCustomTags(fromTags: customTags).joined(separator: " ")
         self.color = color
         self.role = role
     }
 
     public init(card: RewindCard) {
-        let customTags = MemosWireFormat.headerTokens(card.rawContent).compactMap { token -> String? in
-            guard token.hasPrefix("#"),
-                  let cleaned = MemosWireFormat.sanitizeCustomTag(String(token)),
-                  !Self.isPlaceNamespaceTag(cleaned),
-                  !SnippetColor.isColorNamespaceTag(cleaned),
-                  !SnippetRole.isRoleNamespaceTag(cleaned) else {
-                return nil
-            }
-            return cleaned
-        }
         self.init(
             title: card.title ?? "",
             sessionTopic: card.sessionTopic ?? "",
             contextSummary: card.contextSummary ?? "",
             keywords: card.keywords,
-            customTags: customTags,
+            customTags: card.customTags,
             color: card.color,
             role: card.role
         )
@@ -365,7 +343,7 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             guard let cleaned = MemosWireFormat.sanitizeCustomTag(token) else {
                 throw RewindError.invalidMetadataUpdate("Invalid or reserved tag '\(token)'.")
             }
-            if Self.isPlaceNamespaceTag(cleaned) {
+            if MemosWireFormat.isPlaceNamespaceTag(cleaned) {
                 throw RewindError.invalidMetadataUpdate("Place tag '#\(cleaned)' must be managed via Places, not custom tags.")
             }
             if SnippetColor.isColorNamespaceTag(cleaned) {
@@ -418,14 +396,6 @@ public struct SnippetMetadataDraft: Equatable, Sendable {
             archived: nil
         )
         return patch.isEmpty ? nil : patch
-    }
-
-    private static func isPlaceNamespaceTag(_ cleanedTag: String) -> Bool {
-        if PlaceRef(tag: cleanedTag) != nil {
-            return true
-        }
-        let lowered = cleanedTag.lowercased()
-        return PlaceKind.allCases.contains { lowered.hasPrefix("\($0.rawValue)/") }
     }
 
     private static func normalizeSingleLine(_ raw: String) -> String {
@@ -760,7 +730,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func fetchLibrarySnapshot(includeArchivedPlaces: Bool = true, now: Date = Date()) async throws -> LibrarySnapshot {
-        let snapshot = try await loadLibrarySnapshot(now: now, updateHotCache: true)
+        let snapshot = try await loadLibrarySnapshot(now: now, updateHotCache: true, allowCachedSnapshot: false)
         guard !includeArchivedPlaces else { return snapshot }
         return LibrarySnapshot(
             snippets: snapshot.snippets, places: snapshot.places.filter { !$0.archived },
@@ -768,7 +738,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         )
     }
 
-    private func loadLibrarySnapshot(now: Date, updateHotCache: Bool = false) async throws -> LibrarySnapshot {
+    func loadLibrarySnapshot(
+        now: Date = Date(),
+        updateHotCache: Bool = false,
+        allowCachedSnapshot: Bool = true
+    ) async throws -> LibrarySnapshot {
         guard let request = provider.request() else {
             return try buildLibrarySnapshot(now: now, resolution: .localOnly)
         }
@@ -786,18 +760,25 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             return try buildLibrarySnapshot(now: now, resolution: resolution)
         }
 
-        if !updateHotCache, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
+        if allowCachedSnapshot, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
             if try pendingRemoteDeletes.load().isEmpty { return cached.snapshot }
             invalidateSnapshotCache()
         }
         let previousPlaces = try? SidecarFile.read(at: paths.placesCacheFileURL)
-        let previousCards = updateHotCache ? (try? SidecarFile.read(at: paths.hotCacheFileURL)) : nil
+        let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot(now: now) : nil
         do {
             let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
             let snapshot = try buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
             try? placesCache.saveSnapshot(snapshot.places, replacing: previousPlaces)
-            if updateHotCache {
-                try? hotCache.saveSnapshot(snapshot.hotCards, replacing: previousCards)
+            if let hotCacheBaseline {
+                let removedIDs = (try? pendingRemoteDeletes.load()) ?? []
+                _ = try? hotCache.mergeSnapshot(
+                    snapshot.hotCards,
+                    replacing: hotCacheBaseline,
+                    removing: removedIDs,
+                    preferIncomingOnConflict: false,
+                    now: now
+                )
             }
             snapshotCache?.withLock { $0 = (snapshot, ContinuousClock.now + .seconds(5)) }
             return snapshot
@@ -874,6 +855,52 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         return baseRecord.withAttachments(
             conversationContext: parsedComments.context,
             notes: parsedComments.notes
+        )
+    }
+
+    struct CardDetailPlan: Sendable {
+        let localDetail: CardDetail
+        let partial: CardDetail?
+        let localContext: CaptureContext?
+        let recordNotes: [SnippetNote]
+        let remoteCredentials: (baseURL: URL, token: String)?
+
+        var needsRemoteFetch: Bool { remoteCredentials != nil }
+    }
+
+    func prepareCardDetail(
+        id: String, isOfflinePending: Bool, inFlightEntry: OutboxEntry? = nil,
+        recordContext: CaptureContext? = nil, recordNotes: [SnippetNote] = [],
+        existingCached: CardDetail? = nil
+    ) -> CardDetailPlan {
+        let outboxEntry = inFlightEntry ?? outbox.loadEntries().first(where: { $0.clientClipId == id })
+        let localContext = outboxEntry?.commentContent.flatMap(MemosWireFormat.parseContextComment) ?? recordContext
+        let mergedContext = localContext ?? existingCached?.context
+        let mergedNotes = LocalNotesStore.sortAndDeduplicate(
+            (existingCached?.notes ?? []) + localNotesStore.loadNotes(for: id) + recordNotes
+        )
+        let localDetail = CardDetail(context: mergedContext, notes: mergedNotes, isCompleteFromServer: false)
+        let remoteCredentials: (baseURL: URL, token: String)?
+        if !isOfflinePending, outboxEntry == nil,
+           let request = provider.request(), case .resolved(let token) = request.resolution {
+            remoteCredentials = (request.baseURL, token)
+        } else {
+            remoteCredentials = nil
+        }
+        let partial = (existingCached != nil || mergedContext != nil || !mergedNotes.isEmpty) ? localDetail : nil
+        return CardDetailPlan(
+            localDetail: localDetail, partial: partial, localContext: localContext,
+            recordNotes: recordNotes, remoteCredentials: remoteCredentials
+        )
+    }
+
+    func loadCardDetail(id: String, plan: CardDetailPlan, now: Date = Date()) async throws -> CardDetail {
+        guard let (baseURL, token) = plan.remoteCredentials else { return plan.localDetail }
+        let parsed = try await loadSnippetComments(id: id, baseURL: baseURL, token: token, includeContext: true, now: now)
+        return CardDetail(
+            context: parsed.context ?? plan.localContext,
+            notes: LocalNotesStore.sortAndDeduplicate(parsed.notes + plan.recordNotes),
+            isCompleteFromServer: true
         )
     }
 
@@ -1741,11 +1768,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             cards[record.id] = nil
             guard canBeHot, createdAt >= cutoff, record.status != .synthesized else { return }
             cards[record.id] = RewindCard(
-                id: record.id, rawContent: content, status: record.status == .ready ? .ready : .pending,
-                sourcePlatform: record.sourcePlatform, title: record.title, sessionTopic: record.sessionTopic,
-                contextSummary: record.contextSummary, keywords: record.keywords, sourceTitle: record.sourceTitle,
-                sourceURL: record.sourceURL, verbatimText: record.verbatimText, createdAt: record.createdAt,
-                isOfflinePending: origin == .offlinePending, messageAnchor: record.messageAnchor
+                from: record, rawContent: content,
+                status: record.status == .ready ? .ready : .pending,
+                isOfflinePending: origin == .offlinePending
             )
         }
         if let memos {

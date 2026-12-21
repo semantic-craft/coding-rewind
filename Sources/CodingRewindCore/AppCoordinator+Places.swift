@@ -40,6 +40,19 @@ extension AppCoordinator {
         places.filter { !$0.archived }
     }
 
+    public var placeRecords: [SnippetRecord] {
+        let activePlace: PlaceRef?
+        if case .place(let ref) = libraryScope {
+            activePlace = ref
+        } else if case .place(let ref) = hudSection {
+            activePlace = ref
+        } else {
+            activePlace = nil
+        }
+        guard let activePlace else { return [] }
+        return (libraryRecords ?? []).filter { $0.places.contains(activePlace) }
+    }
+
     public func placeTitle(for ref: PlaceRef) -> String {
         places.first { $0.ref == ref }?.title ?? ref.slug.rawValue
     }
@@ -66,7 +79,7 @@ extension AppCoordinator {
         case .unplaced:
             source = (libraryRecords ?? []).filter(\.isUnplaced)
         case .place(let ref):
-            source = (libraryRecords ?? placeRecords).filter { $0.places.contains(ref) }
+            source = (libraryRecords ?? []).filter { $0.places.contains(ref) }
         }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return source }
@@ -99,20 +112,28 @@ extension AppCoordinator {
         _ = try? await refreshLibrarySnapshot(using: placeRepository())
     }
 
-    func refreshLibrarySnapshot(using repository: SnippetRepository) async throws -> LibrarySnapshot? {
+    func refreshLibrarySnapshot(
+        using repository: SnippetRepository,
+        updateHotCache: Bool = true
+    ) async throws -> LibrarySnapshot? {
         libraryRevision += 1
         let revision = libraryRevision
-        let snapshot = try await repository.fetchLibrarySnapshot()
+        let localRevision = localCardsRevision
+        let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot() : nil
+        let snapshot = try await repository.loadLibrarySnapshot(
+            now: Date(),
+            updateHotCache: false,
+            allowCachedSnapshot: false
+        )
         guard !Task.isCancelled, revision == libraryRevision else { return nil }
         places = snapshot.places
+        syncPendingRemoteDeletesFromDisk()
         let records = snapshot.snippets.filter { !deletedClipIDs.contains($0.id) }
         libraryRecords = records
-        if case .place(let ref) = libraryScope {
-            placeRecords = records.filter { $0.places.contains(ref) }
-        } else if case .place(let ref) = hudSection {
-            placeRecords = records.filter { $0.places.contains(ref) }
-        } else {
-            placeRecords = []
+        if let hotCacheBaseline,
+           snapshot.resolution == .online,
+           canPublishLocalCards(matchingRevision: localRevision) {
+            _ = try? commitRemoteHotCacheRefresh(snapshot.hotCards, replacing: hotCacheBaseline)
         }
         return snapshot
     }
@@ -125,9 +146,8 @@ extension AppCoordinator {
     }
 
     func loadPlaceRecords(_ ref: PlaceRef) async {
+        _ = ref
         if libraryRecords == nil { await refreshPlaceLibrary() }
-        guard hudSection == .place(ref) || libraryScope == .place(ref) else { return }
-        placeRecords = (libraryRecords ?? []).filter { $0.places.contains(ref) }
     }
 
     public var placeTargetID: String? {
@@ -268,7 +288,6 @@ extension AppCoordinator {
         let canonicalID = canonicalSnippetID(for: snippetID)
         return cards.first { $0.id == snippetID || $0.id == canonicalID }?.places
             ?? (libraryRecords ?? []).first { $0.id == snippetID || $0.id == canonicalID }?.places
-            ?? placeRecords.first { $0.id == snippetID || $0.id == canonicalID }?.places
             ?? []
     }
 
@@ -336,9 +355,8 @@ extension AppCoordinator {
         let replaceIn: ([SnippetRecord]) -> [SnippetRecord] = { records in
             records.map { matchingIDs.contains($0.id) ? updated : $0 }
         }
-        mutateLibrarySnapshots { library, place in
+        mutateLibrarySnapshots { library in
             library = library.map(replaceIn)
-            place = replaceIn(place)
         }
         if cards.contains(where: { matchingIDs.contains($0.id) }) {
             let refreshed = hotCache.loadCards().first { $0.id == updated.id }

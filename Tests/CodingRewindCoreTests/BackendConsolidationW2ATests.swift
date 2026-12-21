@@ -71,7 +71,7 @@ struct BackendConsolidationW2ATests {
         try FileManager.default.createSymbolicLink(at: paths.hotCacheFileURL, withDestinationURL: target)
         let cache = HotCache(fileURL: paths.hotCacheFileURL)
         #expect(cache.loadSnapshot().rawData == nil)
-        #expect(throws: (any Error).self) { try cache.saveSnapshot([], replacing: nil) }
+        #expect(throws: (any Error).self) { _ = try cache.mergeSnapshot([], replacing: cache.loadSnapshot()) }
     }
 
     @Test func linkedSidecarsCannotBeReadAsEmptyDuringUpdates() throws {

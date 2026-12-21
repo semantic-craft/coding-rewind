@@ -24,10 +24,6 @@ public struct CapturePreferences: Equatable, Sendable {
     }
 
     public static func normalizedTag(_ rawTag: String) -> String? {
-        guard let tag = MemosWireFormat.sanitizeCustomTag(rawTag),
-              PlaceKind(rawValue: tag.prefix { $0 != "/" }.lowercased()) == nil else {
-            return nil
-        }
-        return tag
+        MemosWireFormat.sanitizeUserCustomTag(rawTag)
     }
 }

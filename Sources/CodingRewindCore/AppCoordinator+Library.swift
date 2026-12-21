@@ -7,7 +7,6 @@ extension AppCoordinator {
         LibraryProjector.project(
             hotCards: cards,
             libraryRecords: libraryRecords ?? [],
-            placeRecords: placeRecords,
             activePlaces: activePlaces,
             cachedDetails: cachedCardDetails,
             detailStates: cardDetailStates,
@@ -23,7 +22,6 @@ extension AppCoordinator {
     var allKnownClipIDs: Set<String> {
         var ids = Set(cards.map(\.id))
         ids.formUnion((libraryRecords ?? []).map(\.id))
-        ids.formUnion(placeRecords.map(\.id))
         ids.subtract(deletedClipIDs)
         return ids
     }
@@ -68,9 +66,6 @@ extension AppCoordinator {
             pendingDeleteConfirmation = nil
             if case .place(let ref) = scope {
                 await loadPlaceRecords(ref)
-            } else if case .place = hudSection {
-            } else {
-                placeRecords = []
             }
             libraryFocusedClipID = libraryProjection.visibleItems.first?.id
             ensureLibraryInspectedDetailLoaded()
@@ -420,7 +415,7 @@ extension AppCoordinator {
 
         do {
             let created = try await placeRepository().createSnippet(input, now: Date())
-            mutateLibrarySnapshots { library, place in
+            mutateLibrarySnapshots { library in
                 if var existing = library {
                     if !existing.contains(where: { $0.id == created.id }) {
                         existing.insert(created, at: 0)
@@ -428,11 +423,6 @@ extension AppCoordinator {
                     library = existing
                 } else {
                     library = [created]
-                }
-                if case .place(let activeRef) = libraryScope,
-                   created.places.contains(activeRef),
-                   !place.contains(where: { $0.id == created.id }) {
-                    place.insert(created, at: 0)
                 }
             }
             let newCard = hotCache.loadCards().first(where: { $0.id == created.id })
@@ -453,9 +443,8 @@ extension AppCoordinator {
 
     func removeObsoleteLocalRecordID(_ oldID: String, replacedBy newID: String) {
         guard oldID != newID else { return }
-        mutateLibrarySnapshots { library, place in
+        mutateLibrarySnapshots { library in
             library = library?.filter { $0.id != oldID }
-            place.removeAll { $0.id == oldID }
         }
     }
 
@@ -473,9 +462,8 @@ extension AppCoordinator {
                 return record.id == originalID ? nil : record
             }
         }
-        mutateLibrarySnapshots { library, place in
+        mutateLibrarySnapshots { library in
             library = library.map(replace)
-            place = replace(in: place)
         }
     }
 
@@ -483,9 +471,8 @@ extension AppCoordinator {
         let replaceIn: ([SnippetRecord]) -> [SnippetRecord] = { records in
             records.map { ($0.id == originalID || $0.id == updated.id) ? updated : $0 }
         }
-        mutateLibrarySnapshots { library, place in
+        mutateLibrarySnapshots { library in
             library = library.map(replaceIn)
-            place = replaceIn(place)
         }
     }
 

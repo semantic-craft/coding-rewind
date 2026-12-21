@@ -411,20 +411,6 @@ public struct MemosClient: Sendable {
         }
     }
 
-    public func markSynthesized(
-        card: RewindCard,
-        baseURL: URL,
-        token: String
-    ) async throws {
-        let updated = MemosWireFormat.replacingWithSynthesizedTag(card.rawContent)
-        _ = try await updateMemoContent(
-            id: card.id,
-            content: updated,
-            baseURL: baseURL,
-            token: token
-        )
-    }
-
     public func listAllMemos(
         baseURL: URL,
         token: String,
