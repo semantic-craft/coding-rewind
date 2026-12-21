@@ -49,11 +49,12 @@ struct LibrarySplitRootView: View {
                 isLocked: projection.inspectedItem.map { coordinator.isCardLocked($0.id) } ?? false,
                 placeTitle: { coordinator.placeTitle(for: $0) },
                 language: language,
-                onCopyExcerpt: { coordinator.copyClipText($0) },
-                onCopySessionID: { coordinator.copySessionID($0) },
-                onWakeAntigravity: { coordinator.wakeAntigravity() },
-                onWakeDSH: { coordinator.wakeDSH() },
-                onIntent: dispatchIntent
+                actions: LibraryInspectorActions(
+                    host: .live(coordinator: coordinator),
+                    copyExcerpt: { coordinator.copyClipText($0) },
+                    retryDetail: { coordinator.reloadCardDetail(id: $0) },
+                    dispatchIntent: dispatchIntent
+                )
             )
             .inspectorColumnWidth(min: 300, ideal: 344, max: 440)
         }

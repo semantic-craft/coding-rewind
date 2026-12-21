@@ -66,28 +66,12 @@ public final class QuickPeekHUDPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
 
     public override func cancelOperation(_ sender: Any?) {
-        guard !hasMarkedTextInput else { return }
-        if coordinator.placePicker != nil {
-            resignTextInputIfNeeded()
-            coordinator.closePlacePicker()
-            return
+        switch WorkspaceKeyDecision.decideEscape(surface: .hud, state: keyState) {
+        case .closeHUDPanel:
+            orderOut(sender)
+        case let action:
+            _ = executeEscapeAction(action)
         }
-        if coordinator.pendingDeleteConfirmation != nil {
-            coordinator.cancelDeleteConfirmation()
-            return
-        }
-        if coordinator.conversationDraft != nil {
-            guard !coordinator.isLaunchingConversation else { return }
-            resignTextInputIfNeeded()
-            coordinator.dismissConversationDraft()
-            return
-        }
-        if coordinator.inspectedCardID != nil {
-            resignTextInputIfNeeded()
-            coordinator.closeCardPreview()
-            return
-        }
-        orderOut(sender)
     }
 
     public override func orderFrontRegardless() {
@@ -111,141 +95,138 @@ public final class QuickPeekHUDPanel: NSPanel {
         guard isVisible, event.type == .keyDown else {
             return super.performKeyEquivalent(with: event)
         }
-        let modifiers = relevantModifiers(for: event)
-        if hasMarkedTextInput {
-            if modifiers.isEmpty || event.keyCode == 53 {
-                return false
-            }
-            return super.performKeyEquivalent(with: event)
-        }
-        if event.keyCode == 53, modifiers.isEmpty {
-            if coordinator.placePicker != nil {
-                resignTextInputIfNeeded()
-                coordinator.closePlacePicker()
-                return true
-            }
-            if coordinator.pendingDeleteConfirmation != nil {
-                coordinator.cancelDeleteConfirmation()
-                return true
-            }
-            if coordinator.conversationDraft != nil {
-                if !coordinator.isLaunchingConversation {
-                    resignTextInputIfNeeded()
-                    coordinator.dismissConversationDraft()
-                }
-                return true
-            }
-            if coordinator.inspectedCardID != nil {
-                resignTextInputIfNeeded()
-                coordinator.closeCardPreview()
-                return true
+        let keyEvent = WorkspaceKeyEvent(event: event)
+        let state = keyState
+        if state.hasMarkedText {
+            switch WorkspaceKeyDecision.decideMarkedTextPerformKeyEquivalent(surface: .hud, event: keyEvent) {
+            case .ignoreWithoutSuper: return false
+            case .deferToSuper: return super.performKeyEquivalent(with: event)
             }
         }
-        if event.charactersIgnoringModifiers?.lowercased() == "p", modifiers == [.command], coordinator.conversationDraft == nil {
-            if coordinator.placePicker == nil {
-                resignTextInputIfNeeded()
-                coordinator.openPlacePicker()
+        if keyEvent.isEscape, keyEvent.modifiers.isEmpty {
+            let escape = WorkspaceKeyDecision.decideEscape(surface: .hud, state: state)
+            if escape.consumesTransientOverlay {
+                return executeEscapeAction(escape)
             }
+        }
+        if let shared = WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(
+            surface: .hud,
+            event: keyEvent,
+            state: state
+        ) {
+            return executeSharedShortcut(shared)
+        }
+        if !state.isEditingTextInput, !state.hasConversationDraft,
+           keyEvent.normalizedCharacter == "i", keyEvent.modifiers == [.command] {
+            coordinator.toggleFocusedCardPreview()
             return true
-        }
-        if (event.keyCode == 36 || event.keyCode == 76), modifiers == [.command] {
-            if coordinator.conversationDraft != nil {
-                guard !coordinator.isLaunchingConversation else { return true }
-                commitDraftEditorIfPresent()
-                resignTextInputIfNeeded()
-                let command: AppCommand = coordinator.effectiveConversationHost.prefersDirectDraftAction
-                    ? .sendConversationDraft
-                    : .copyDraftAndWakeHost
-                onCommand(command)
-                return true
-            }
-            if !coordinator.checkedCardIDs.isEmpty || coordinator.hasActiveHandoffConversation {
-                onCommand(.launchConversation)
-                return true
-            }
-        }
-        if !isEditingTextInput, coordinator.conversationDraft == nil {
-            if event.keyCode == 51 || event.keyCode == 117 {
-                if modifiers == [.command] {
-                    Task { @MainActor [weak self] in
-                        await self?.coordinator.requestDeleteTargetCards(bypassConfirmation: false)
-                    }
-                    return true
-                }
-                if modifiers == [.command, .option] {
-                    Task { @MainActor [weak self] in
-                        await self?.coordinator.requestDeleteTargetCards(bypassConfirmation: true)
-                    }
-                    return true
-                }
-            }
-            if event.charactersIgnoringModifiers?.lowercased() == "e", modifiers == [.command] {
-                Task { @MainActor [weak self] in
-                    await self?.coordinator.archiveTargetCards()
-                }
-                return true
-            }
-            if event.charactersIgnoringModifiers?.lowercased() == "i", modifiers == [.command] {
-                coordinator.toggleFocusedCardPreview()
-                return true
-            }
         }
         return super.performKeyEquivalent(with: event)
     }
 
     public override func sendEvent(_ event: NSEvent) {
-        if isVisible,
-           event.type == .keyDown,
-           !hasMarkedTextInput {
-            let modifiers = relevantModifiers(for: event)
-            if event.keyCode == 53, modifiers.isEmpty, coordinator.placePicker != nil {
-                resignTextInputIfNeeded()
-                coordinator.closePlacePicker()
-                return
-            }
-            if event.keyCode == 53,
-               modifiers.isEmpty,
-               coordinator.conversationDraft != nil {
-                if !coordinator.isLaunchingConversation {
-                    resignTextInputIfNeeded()
-                    coordinator.dismissConversationDraft()
+        if isVisible, event.type == .keyDown {
+            let keyEvent = WorkspaceKeyEvent(event: event)
+            let state = keyState
+            if !state.hasMarkedText, keyEvent.modifiers.isEmpty {
+                if keyEvent.isEscape {
+                    let escape = WorkspaceKeyDecision.decideEscape(surface: .hud, state: state)
+                    if escape.consumesTransientOverlay, executeEscapeAction(escape) {
+                        return
+                    }
                 }
-                return
-            }
-            if !isEditingTextInput,
-               coordinator.pendingDeleteConfirmation != nil,
-               event.keyCode == 36 || event.keyCode == 76,
-               modifiers.isEmpty {
-                Task { @MainActor [weak self] in
-                    await self?.coordinator.confirmPendingDelete()
+                if let shared = WorkspaceKeyDecision.decideSharedUnmodifiedReturn(event: keyEvent, state: state),
+                   executeSharedShortcut(shared) {
+                    return
                 }
-                return
-            }
-            if !isEditingTextInput,
-               coordinator.conversationDraft == nil,
-               coordinator.placePicker == nil,
-               event.keyCode == 49,
-               !event.isARepeat,
-               modifiers.isEmpty {
-                coordinator.toggleFocusedCardCheck()
-                return
+                if !state.isEditingTextInput,
+                   !state.hasConversationDraft,
+                   !state.hasPlacePicker,
+                   keyEvent.isSpace,
+                   !keyEvent.isARepeat {
+                    coordinator.toggleFocusedCardCheck()
+                    return
+                }
             }
         }
         super.sendEvent(event)
     }
 
     private var isEditingTextInput: Bool {
-        (firstResponder is NSText) || ((firstResponder as? NSTextField)?.isEditable == true)
+        WorkspaceKeyInput.isEditingTextInput(responder: firstResponder)
     }
 
-    private var hasMarkedTextInput: Bool {
-        (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    private var keyState: WorkspaceKeyState {
+        WorkspaceKeyState(
+            hasMarkedText: WorkspaceKeyInput.hasMarkedTextInput(responder: firstResponder),
+            isEditingTextInput: isEditingTextInput,
+            hasPlacePicker: coordinator.placePicker != nil,
+            hasPendingDeleteConfirmation: coordinator.pendingDeleteConfirmation != nil,
+            hasConversationDraft: coordinator.conversationDraft != nil,
+            isLaunchingConversation: coordinator.isLaunchingConversation,
+            prefersDirectDraftAction: coordinator.effectiveConversationHost.prefersDirectDraftAction,
+            hasInspectedCard: coordinator.inspectedCardID != nil,
+            canLaunchFromHUD: !coordinator.checkedCardIDs.isEmpty || coordinator.hasActiveHandoffConversation
+        )
     }
 
-    private func relevantModifiers(for event: NSEvent) -> NSEvent.ModifierFlags {
-        event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad, .function])
+    @discardableResult
+    private func executeEscapeAction(_ action: WorkspaceEscapeAction) -> Bool {
+        switch action {
+        case .closePlacePicker:
+            resignTextInputIfNeeded()
+            coordinator.closePlacePicker()
+            return true
+        case .cancelDeleteConfirmation:
+            coordinator.cancelDeleteConfirmation()
+            return true
+        case .dismissConversationDraft:
+            resignTextInputIfNeeded()
+            coordinator.dismissConversationDraft()
+            return true
+        case .blockWhileLaunchingDraft:
+            return true
+        case .closeCardPreview:
+            resignTextInputIfNeeded()
+            coordinator.closeCardPreview()
+            return true
+        case .passThroughForMarkedText, .closeHUDPanel, .closeCompareBench, .resignTextInput, .unhandled:
+            return false
+        }
+    }
+
+    private func executeSharedShortcut(_ shortcut: WorkspaceSharedShortcut) -> Bool {
+        switch shortcut {
+        case .consumeNoOp:
+            return true
+        case .openPlacePicker:
+            resignTextInputIfNeeded()
+            coordinator.openPlacePicker()
+            return true
+        case .submitConversationDraft(let command):
+            commitDraftEditorIfPresent()
+            resignTextInputIfNeeded()
+            onCommand(command)
+            return true
+        case .launchConversation:
+            onCommand(.launchConversation)
+            return true
+        case .requestDelete(let immediate):
+            Task { @MainActor [weak self] in
+                await self?.coordinator.requestDeleteTargetCards(bypassConfirmation: immediate)
+            }
+            return true
+        case .archive:
+            Task { @MainActor [weak self] in
+                await self?.coordinator.archiveTargetCards()
+            }
+            return true
+        case .confirmPendingDelete:
+            Task { @MainActor [weak self] in
+                await self?.coordinator.confirmPendingDelete()
+            }
+            return true
+        }
     }
 
     @objc private func handleApplicationDidHide(_ notification: Notification) {
@@ -313,21 +294,11 @@ public final class QuickPeekHUDPanel: NSPanel {
     }
 
     private func resignTextInputIfNeeded() {
-        guard isEditingTextInput else { return }
-        if !makeFirstResponder(nil) {
-            endEditing(for: nil)
-        }
+        WorkspaceKeyInput.resignTextInputIfNeeded(in: self)
     }
 
     private func resignHostedFirstResponderIfNeeded() {
-        guard let hosting = hostingView,
-              let responder = firstResponder as? NSView,
-              responder.isDescendant(of: hosting) else {
-            return
-        }
-        if !makeFirstResponder(nil) {
-            endEditing(for: nil)
-        }
+        WorkspaceKeyInput.resignHostedFirstResponderIfNeeded(in: self, hostingView: hostingView)
     }
 
     private func unmountContentIfNeeded() {
@@ -409,29 +380,11 @@ public final class QuickPeekHUDPanel: NSPanel {
     public func focusDraftEditorIfPresent() {
         mountContentIfNeeded()
         frosted.layoutSubtreeIfNeeded()
-        guard let editor = Self.findDraftTextView(in: frosted) else { return }
-        _ = makeFirstResponder(editor)
+        WorkspaceKeyInput.focusDraftTextView(in: self, container: frosted)
     }
 
     public func commitDraftEditorIfPresent() {
-        guard let editor = Self.findDraftTextView(in: frosted),
-              editor.hasMarkedText() else {
-            return
-        }
-        editor.unmarkText()
-        coordinator.updateConversationDraftText(editor.string)
-    }
-
-    private static func findDraftTextView(in view: NSView) -> DraftPromptTextView? {
-        if let draft = view as? DraftPromptTextView {
-            return draft
-        }
-        for child in view.subviews {
-            if let found = findDraftTextView(in: child) {
-                return found
-            }
-        }
-        return nil
+        WorkspaceKeyInput.commitDraftTextViewIfMarked(in: frosted, coordinator: coordinator)
     }
 
     public func toggle(anchorFrame: NSRect? = nil) {
@@ -640,32 +593,32 @@ public struct QuickPeekHUDRootView: View {
                         card: inspectedCard,
                         detailState: coordinator.cardDetailState(for: inspectedCard.id),
                         language: lang,
-                        onCopyText: { coordinator.copyClipText(inspectedCard.verbatimText) },
-                        onSourceAction: { coordinator.performSourceAction(for: inspectedCard) },
-                        onExportOriginal: {
-                            Task { await coordinator.exportOriginal(clipID: inspectedCard.id) }
-                        },
-                        onWakeAntigravity: { coordinator.wakeAntigravity() },
-                        onWakeDSH: { coordinator.wakeDSH() },
-                        onCopySessionID: { coordinator.copySessionID($0) },
-                        onRetry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
-                        onClose: { coordinator.closeCardPreview() },
                         isLocked: coordinator.isCardLocked(inspectedCard.id),
-                        onUpdateMetadata: { patch in
-                            let targetID = inspectedCard.id
-                            Task { @MainActor in
-                                _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
+                        actions: HUDCardInspectorActions(
+                            host: .live(coordinator: coordinator),
+                            copyText: { coordinator.copyClipText(inspectedCard.verbatimText) },
+                            sourceAction: { coordinator.performSourceAction(for: inspectedCard) },
+                            exportOriginal: {
+                                Task { await coordinator.exportOriginal(clipID: inspectedCard.id) }
+                            },
+                            retry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
+                            close: { coordinator.closeCardPreview() },
+                            updateMetadata: { patch in
+                                let targetID = inspectedCard.id
+                                Task { @MainActor in
+                                    _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
+                                }
+                            },
+                            editingMetadataChanged: { isEditing in
+                                guard isEditingInspectorMetadata != isEditing else { return }
+                                isEditingInspectorMetadata = isEditing
+                                if isEditing {
+                                    onRequestKeyFocus()
+                                } else {
+                                    onResignTextInput()
+                                }
                             }
-                        },
-                        onEditingMetadataChanged: { isEditing in
-                            guard isEditingInspectorMetadata != isEditing else { return }
-                            isEditingInspectorMetadata = isEditing
-                            if isEditing {
-                                onRequestKeyFocus()
-                            } else {
-                                onResignTextInput()
-                            }
-                        }
+                        )
                     )
                     .id(inspectedCard.id)
                 }
@@ -834,7 +787,7 @@ public struct QuickPeekHUDRootView: View {
         .onKeyPress(.space) {
             guard !isSearchFocused,
                   !isEditingInspectorMetadata,
-                  !(NSApp.keyWindow?.firstResponder is NSText),
+                  !WorkspaceKeyInput.isEditingTextInput(responder: NSApp.keyWindow?.firstResponder),
                   coordinator.conversationDraft == nil,
                   coordinator.placePicker == nil else {
                 return .ignored
@@ -941,42 +894,43 @@ public struct QuickPeekHUDRootView: View {
             isMutating: coordinator.isMutatingCards,
             isPendingDelete: isPendingDelete,
             language: lang,
-            placeTitle: coordinator.placeTitle(for:),
-            onRemovePlace: { ref in
-                Task { @MainActor in await coordinator.removePlace(ref, from: card.id) }
-            },
-            onToggleSelect: {
-                coordinator.focusedCardID = card.id
-                coordinator.toggleCheck(for: card.id)
-            },
-            onTogglePreview: {
-                coordinator.toggleCardPreview(id: card.id)
-            },
-            onCopyText: {
-                coordinator.copyClipText(card.verbatimText)
-            },
-            onSourceAction: {
-                coordinator.performSourceAction(for: card)
-            },
-            onWakeAntigravity: {
-                coordinator.wakeAntigravity()
-            },
-            onWakeDSH: {
-                coordinator.wakeDSH()
-            },
-            onCopySessionID: {
-                coordinator.copySessionID($0)
-            },
-            onArchive: {
-                Task { @MainActor in
-                    await coordinator.archiveCards(ids: [card.id])
+            actions: HUDCardRowActions(
+                host: .live(coordinator: coordinator),
+                placeTitle: coordinator.placeTitle(for:),
+                removePlace: { ref in
+                    Task { @MainActor in await coordinator.removePlace(ref, from: card.id) }
+                },
+                toggleSelect: {
+                    coordinator.focusedCardID = card.id
+                    coordinator.toggleCheck(for: card.id)
+                },
+                togglePreview: { coordinator.toggleCardPreview(id: card.id) },
+                copyText: { coordinator.copyClipText(card.verbatimText) },
+                sourceAction: { coordinator.performSourceAction(for: card) },
+                archive: {
+                    Task { @MainActor in
+                        await coordinator.archiveCards(ids: [card.id])
+                    }
+                },
+                delete: { bypass in
+                    requestDeleteCards(ids: [card.id], bypassConfirmation: bypass)
                 }
-            },
-            onDelete: { bypass in
-                requestDeleteCards(ids: [card.id], bypassConfirmation: bypass)
-            }
+            )
         )
     }
+}
+
+@MainActor
+private struct HUDCardRowActions {
+    let host: ClipHostActions
+    let placeTitle: (PlaceRef) -> String
+    let removePlace: @MainActor (PlaceRef) -> Void
+    let toggleSelect: @MainActor () -> Void
+    let togglePreview: @MainActor () -> Void
+    let copyText: @MainActor () -> Void
+    let sourceAction: @MainActor () -> Void
+    let archive: @MainActor () -> Void
+    let delete: @MainActor (Bool) -> Void
 }
 
 @MainActor
@@ -988,17 +942,7 @@ private struct HUDCardRowView: View {
     let isMutating: Bool
     let isPendingDelete: Bool
     let language: AppLanguage
-    let placeTitle: (PlaceRef) -> String
-    let onRemovePlace: (PlaceRef) -> Void
-    let onToggleSelect: () -> Void
-    let onTogglePreview: () -> Void
-    let onCopyText: () -> Void
-    let onSourceAction: () -> Void
-    let onWakeAntigravity: () -> Void
-    let onWakeDSH: () -> Void
-    let onCopySessionID: (String) -> Void
-    let onArchive: () -> Void
-    let onDelete: (Bool) -> Void
+    let actions: HUDCardRowActions
 
     @State private var isHovered = false
 
@@ -1027,9 +971,7 @@ private struct HUDCardRowView: View {
                 }
                 Spacer()
                 HStack(spacing: 4) {
-                    Button {
-                        onTogglePreview()
-                    } label: {
+                    Button(action: actions.togglePreview) {
                         Text(AppStrings.contextPreviewButton(in: language))
                             .font(.system(size: 10, weight: isInspected ? .semibold : .regular))
                             .padding(.horizontal, 4)
@@ -1045,18 +987,14 @@ private struct HUDCardRowView: View {
                     .help(AppStrings.contextPreviewHelp(isInspected: isInspected, in: language))
 
                     if let locator = card.sourceLocator {
-                        Button(AppStrings.sourceActionButton(for: locator, in: language)) {
-                            onSourceAction()
-                        }
-                        .rewindButtonRole(.toolbar)
-                        .focusEffectDisabled()
-                        .font(.system(size: 10))
-                        .accessibilityIdentifier(AXID.HUD.cardSource(card.id))
+                        Button(AppStrings.sourceActionButton(for: locator, in: language), action: actions.sourceAction)
+                            .rewindButtonRole(.toolbar)
+                            .focusEffectDisabled()
+                            .font(.system(size: 10))
+                            .accessibilityIdentifier(AXID.HUD.cardSource(card.id))
                     }
 
-                    Button {
-                        onArchive()
-                    } label: {
+                    Button(action: actions.archive) {
                         Image(systemName: "archivebox")
                             .font(.system(size: 11))
                             .frame(width: 20, height: 20)
@@ -1072,7 +1010,7 @@ private struct HUDCardRowView: View {
                     .disabled(isLocked || isMutating)
 
                     Button {
-                        onDelete(isOptionKeyHeld())
+                        actions.delete(isOptionKeyHeld())
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 11))
@@ -1096,9 +1034,9 @@ private struct HUDCardRowView: View {
                 snippetID: card.id,
                 refs: card.places,
                 namespace: .hud,
-                title: placeTitle,
+                title: actions.placeTitle,
                 language: language,
-                onRemove: onRemovePlace
+                onRemove: actions.removePlace
             )
             if let ctx = card.contextSummary {
                 Text(ctx).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
@@ -1131,45 +1069,33 @@ private struct HUDCardRowView: View {
         .accessibilityIdentifier(AXID.HUD.card(card.id))
         .accessibilityAddTraits(isChecked ? [.isSelected] : [])
         .onTapGesture {
-            onToggleSelect()
+            actions.toggleSelect()
         }
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button(AppStrings.toggleContextMenu(isInspected: isInspected, in: language)) {
-                onTogglePreview()
-            }
+            Button(AppStrings.toggleContextMenu(isInspected: isInspected, in: language), action: actions.togglePreview)
 
-            Button(AppStrings.copyClipTextMenu(in: language)) {
-                onCopyText()
-            }
+            Button(AppStrings.copyClipTextMenu(in: language), action: actions.copyText)
 
             if let locator = card.sourceLocator {
-                Button(AppStrings.sourceActionButton(for: locator, in: language)) {
-                    onSourceAction()
-                }
+                Button(AppStrings.sourceActionButton(for: locator, in: language), action: actions.sourceAction)
                 if case .antigravitySession = locator {
-                    Button(AppStrings.wakeAntigravityButton(in: language)) {
-                        onWakeAntigravity()
-                    }
+                    Button(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity)
                 } else if case .dshSession(let sessionID) = locator {
                     Button(AppStrings.copySessionIDButton(in: language)) {
-                        onCopySessionID(sessionID)
+                        actions.host.copySessionID(sessionID)
                     }
-                    Button(AppStrings.wakeDSHButton(in: language)) {
-                        onWakeDSH()
-                    }
+                    Button(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH)
                 }
             }
 
-            Button(AppStrings.archiveClipLabel(in: language)) {
-                onArchive()
-            }
-            .disabled(isLocked || isMutating)
+            Button(AppStrings.archiveClipLabel(in: language), action: actions.archive)
+                .disabled(isLocked || isMutating)
 
             Divider()
 
             Button(AppStrings.deleteClipMenuEllipsis(in: language), role: .destructive) {
-                onDelete(false)
+                actions.delete(false)
             }
             .disabled(isLocked || isMutating)
         }

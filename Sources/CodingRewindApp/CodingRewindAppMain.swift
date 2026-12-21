@@ -437,44 +437,25 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             presentQuickCapture()
         case .launchConversation:
             guard let coord = coordinator, !coord.isLaunchingConversation else { return }
-            let isLibraryVisible = libraryWindowController?.window?.isVisible == true
 
             if coord.hasActiveHandoffConversation {
                 Task { @MainActor [weak self] in
                     let outcome = await coord.launchChecked()
                     guard let self else { return }
                     self.statusItemController?.refreshIcon()
-                    if (outcome == nil || coord.isErrorBanner) && self.libraryWindowController?.window?.isVisible != true {
+                    if (outcome == nil || coord.isErrorBanner) && !self.isLibraryWindowVisible {
                         self.presentHUDNonActivating()
                     }
                 }
                 return
             }
 
-            if coord.conversationDraft != nil {
-                if isLibraryVisible {
-                    libraryWindowController?.presentAndFocus()
-                    libraryWindowController?.focusDraftEditorIfPresent()
-                } else {
-                    hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
-                    hudPanel?.focusDraftEditorIfPresent()
-                }
-                statusItemController?.refreshIcon()
-                return
-            }
-
-            if coord.openConversationDraft() {
-                if isLibraryVisible {
-                    libraryWindowController?.presentAndFocus()
-                    libraryWindowController?.focusDraftEditorIfPresent()
-                } else {
-                    hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
-                    hudPanel?.focusDraftEditorIfPresent()
-                }
+            if coord.conversationDraft != nil || coord.openConversationDraft() {
+                presentDraftEditor()
                 statusItemController?.refreshIcon()
             } else {
                 statusItemController?.refreshIcon()
-                if !isLibraryVisible {
+                if !isLibraryWindowVisible {
                     if coord.cards.isEmpty {
                         hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
                     } else {
@@ -484,25 +465,23 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             }
         case .copyDraftAndWakeHost:
             guard let coord = coordinator, !coord.isLaunchingConversation else { return }
-            hudPanel?.commitDraftEditorIfPresent()
-            libraryWindowController?.commitDraftEditorIfPresent()
+            commitDraftEditorsIfPresent()
             let woke = coord.copyConversationDraftAndWakeHost()
             statusItemController?.refreshIcon()
             if woke {
                 hudPanel?.orderOut(nil)
-            } else if libraryWindowController?.window?.isVisible != true {
+            } else if !isLibraryWindowVisible {
                 presentHUDNonActivating()
             }
         case .sendConversationDraft:
             guard let coord = coordinator, !coord.isLaunchingConversation else { return }
-            hudPanel?.commitDraftEditorIfPresent()
-            libraryWindowController?.commitDraftEditorIfPresent()
+            commitDraftEditorsIfPresent()
             Task { @MainActor [weak self] in
                 let outcome = await coord.sendConversationDraft()
                 guard let self else { return }
                 self.statusItemController?.refreshIcon()
                 if outcome == nil || coord.isErrorBanner {
-                    if self.libraryWindowController?.window?.isVisible != true {
+                    if !self.isLibraryWindowVisible {
                         self.presentHUDNonActivating()
                     }
                 } else if case .succeeded(let reference) = outcome, reference.host == .dsh {
@@ -615,6 +594,25 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
         let outcome = await coord.captureSelection()
         statusItemController?.refreshIcon()
         return outcome
+    }
+
+    private var isLibraryWindowVisible: Bool {
+        libraryWindowController?.window?.isVisible == true
+    }
+
+    private func presentDraftEditor() {
+        if isLibraryWindowVisible {
+            libraryWindowController?.presentAndFocus()
+            libraryWindowController?.focusDraftEditorIfPresent()
+        } else {
+            hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
+            hudPanel?.focusDraftEditorIfPresent()
+        }
+    }
+
+    private func commitDraftEditorsIfPresent() {
+        hudPanel?.commitDraftEditorIfPresent()
+        libraryWindowController?.commitDraftEditorIfPresent()
     }
 
     private func presentHUDNonActivating() {

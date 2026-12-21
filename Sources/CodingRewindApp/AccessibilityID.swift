@@ -48,6 +48,39 @@ package enum AXID {
         }
     }
 
+    package enum ProvenanceNamespace: CaseIterable, Sendable {
+        case hudInspector
+        case libraryInspector
+
+        package var loading: String {
+            switch self {
+            case .hudInspector: return HUD.Inspector.loading
+            case .libraryInspector: return Library.Inspector.loading
+            }
+        }
+
+        package var retry: String {
+            switch self {
+            case .hudInspector: return HUD.Inspector.retry
+            case .libraryInspector: return Library.Inspector.retry
+            }
+        }
+
+        package var copySessionID: String {
+            switch self {
+            case .hudInspector: return HUD.Inspector.copySessionID
+            case .libraryInspector: return Library.Inspector.provenanceCopySessionID
+            }
+        }
+
+        package var toggleTurns: String {
+            switch self {
+            case .hudInspector: return HUD.Inspector.toggleTurns
+            case .libraryInspector: return Library.Inspector.toggleTurns
+            }
+        }
+    }
+
     package enum HUD {
         package static let root = "hud.root"
         package static let capture = "hud.capture"
@@ -391,6 +424,8 @@ package enum AXID {
             package static let wakeAntigravity = "library.inspector.wakeAntigravity"
             package static let wakeDSH = "library.inspector.wakeDSH"
             package static let copySessionID = "library.inspector.copySessionID"
+            package static let loading = "library.inspector.loading"
+            package static let retry = "library.inspector.retry"
             package static let provenanceCopySessionID = "library.inspector.provenance.copySessionID"
             package static let toggleTurns = "library.inspector.toggleTurns"
             package static let copyExcerpt = "library.inspector.copyExcerpt"
@@ -714,6 +749,8 @@ package enum AXID {
         Library.Inspector.wakeAntigravity,
         Library.Inspector.wakeDSH,
         Library.Inspector.copySessionID,
+        Library.Inspector.loading,
+        Library.Inspector.retry,
         Library.Inspector.provenanceCopySessionID,
         Library.Inspector.toggleTurns,
         Library.Inspector.copyExcerpt,

@@ -33,87 +33,6 @@ package enum SelectionPopupHost: Equatable, Sendable {
     }
 }
 
-package enum ChatGPTWebAreaClassification: Equatable, Sendable {
-    case shell
-    case disallowed
-
-    package static func classify(rawURLString: String?) -> Self {
-        guard let rawURLString else { return .disallowed }
-        if rawURLString == "app://-/index.html"
-            || rawURLString.hasPrefix("app://-/index.html#") {
-            return .shell
-        }
-        guard rawURLString.hasPrefix("app://-/index.html?") else {
-            return .disallowed
-        }
-        let afterQuery = rawURLString.dropFirst("app://-/index.html?".count)
-        let queryString = String(afterQuery.prefix(while: { $0 != "#" }))
-        let queryItems = URLComponents(string: "https://localhost/?" + queryString)?.queryItems ?? []
-        let hasCodexView = queryItems.contains {
-            $0.name.lowercased() == "view" && $0.value?.lowercased() == "codex"
-        }
-        return hasCodexView ? .disallowed : .shell
-    }
-
-    package static func classify(webArea: AXUIElement) -> Self {
-        classify(rawURLString: AXSupport.urlString(webArea))
-    }
-
-    package static func findShellWebArea(in root: AXUIElement, depth: Int = 0) -> AXUIElement? {
-        guard depth < 24 else { return nil }
-        let role = AXSupport.role(root) ?? ""
-        if [kAXMenuBarRole, kAXStaticTextRole, kAXImageRole, kAXScrollBarRole, kAXToolbarRole].contains(role) {
-            return nil
-        }
-        if role == "AXWebArea", classify(webArea: root) == .shell {
-            return root
-        }
-        for child in AXSupport.children(root) {
-            if let found = findShellWebArea(in: child, depth: depth + 1) {
-                return found
-            }
-        }
-        return nil
-    }
-}
-
-package enum ChatGPTSurfaceClassification {
-    package static func isSelectableContainer(
-        role: String?,
-        subrole: String?,
-        title: String?,
-        domClasses: [String]
-    ) -> Bool {
-        if subrole == "AXLandmarkRegion" && (title == "Conversation" || title == "对话") {
-            return true
-        }
-        return domClasses.contains { $0.hasPrefix("MarkdownRoot-") || $0.hasPrefix("CodeSurface-") }
-    }
-
-    package static func isDisallowedNode(
-        role: String?,
-        subrole: String?,
-        title: String?,
-        domClasses: [String],
-        hasEditableAncestor: Bool,
-        isAllowedCodeEditor: Bool
-    ) -> Bool {
-        if isAllowedCodeEditor {
-            return false
-        }
-        if let role, [kAXTextFieldRole, kAXComboBoxRole, kAXOutlineRole, kAXTextAreaRole].contains(role) {
-            return true
-        }
-        if hasEditableAncestor {
-            return true
-        }
-        if let subrole, ["AXLandmarkNavigation", "AXLandmarkComplementary", "AXLandmarkBanner"].contains(subrole) {
-            return true
-        }
-        return false
-    }
-}
-
 package enum SelectionPopupStyleMetrics {
     package static let pillHeight: CGFloat = 26
     package static let shadowOutset: CGFloat = 8
@@ -427,34 +346,29 @@ enum SelectionPopupAXProbe {
         primaryScreenHeight: CGFloat
     ) -> Result? {
         _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let reader = LiveAXNodeReader.shared
         let focused = AXSupport.focusedElement(appElement)
-        guard !hasDisallowedAntigravityAncestor(focused),
-              !hasDisallowedAntigravityAncestor(hitUp) else {
-            return nil
-        }
-
         let window = AXSupport.focusedWindow(appElement)
-        let rawHitWebArea = AXSupport.nearestWebArea(hitUp)
-        if let rawHitWebArea, !isAllowedAntigravityWebArea(rawHitWebArea, in: window) {
-            return nil
-        }
-        let rawFocusedWebArea = AXSupport.nearestWebArea(focused)
-        if let rawFocusedWebArea, !isAllowedAntigravityWebArea(rawFocusedWebArea, in: window) {
+
+        let hitResolution = AntigravityAX.resolveWebArea(for: hitUp, in: window, using: reader)
+        let focusedResolution = AntigravityAX.resolveWebArea(for: focused, in: window, using: reader)
+        guard !hitResolution.isDisallowed, !focusedResolution.isDisallowed else {
             return nil
         }
 
-        let directWebArea = owningWebArea(hitUp, in: window) ?? owningWebArea(focused, in: window)
-        let parentConversationArea = directWebArea.flatMap(enclosingConversationWebArea(of:))
+        let primaryResolution = hitResolution.isPopupEligible ? hitResolution : focusedResolution
+        let directWebArea = primaryResolution.popupEligibleWebArea
+        let parentConversationArea = primaryResolution.confirmedConversation?.webArea
         var resolvedWebArea = directWebArea
-        var hasSelection = hasNonEmptySelectedText(hitUp)
-            || hasNonEmptySelectedText(focused)
-            || hasNonEmptySelectedText(directWebArea)
-            || hasNonEmptySelectedText(parentConversationArea)
+        var hasSelection = reader.hasNonEmptySelectedText(of: hitUp)
+            || reader.hasNonEmptySelectedText(of: focused)
+            || reader.hasNonEmptySelectedText(of: directWebArea)
+            || reader.hasNonEmptySelectedText(of: parentConversationArea)
 
         if !hasSelection,
            directWebArea == nil,
            let window,
-           let uniqueArea = uniqueSelectedWebArea(in: window) {
+           let uniqueArea = AntigravityAX.uniqueSelectedPopupWebArea(in: window, using: reader) {
             resolvedWebArea = uniqueArea
             hasSelection = true
         }
@@ -473,9 +387,10 @@ enum SelectionPopupAXProbe {
         sample: SelectionGestureEvaluator.Sample,
         primaryScreenHeight: CGFloat
     ) -> Result? {
+        let reader = LiveAXNodeReader.shared
         let focused = AXSupport.focusedElement(appElement)
-        guard !hasDisallowedGeminiAncestor(focused),
-              !hasDisallowedGeminiAncestor(hitUp) else {
+        guard !GeminiAX.hasDisallowedAncestor(of: focused, using: reader),
+              !GeminiAX.hasDisallowedAncestor(of: hitUp, using: reader) else {
             return nil
         }
 
@@ -488,10 +403,10 @@ enum SelectionPopupAXProbe {
         let menuCopyConfirmed = editState.copyEnabled
         let gestureConfirmed: Bool = {
             guard sample.dragDistance >= 8.0 || sample.clickCount >= 2 else { return false }
-            guard isGeminiMessageContentElement(hitUp) else { return false }
+            guard GeminiAX.isMessageContentElement(hitUp, using: reader) else { return false }
             if sample.dragDistance >= 8.0 {
                 guard case .element(let hitDown) = hitTestElement(at: quartzDown, expectedPID: pid, appElement: appElement),
-                      isGeminiMessageContentElement(hitDown) else {
+                      GeminiAX.isMessageContentElement(hitDown, using: reader) else {
                     return false
                 }
             }
@@ -516,57 +431,45 @@ enum SelectionPopupAXProbe {
         primaryScreenHeight: CGFloat
     ) -> Outcome {
         _ = AXSupport.value(appElement, "AXEnhancedUserInterface")
+        let reader = LiveAXNodeReader.shared
         let window = AXSupport.focusedWindow(appElement)
         let focused = AXSupport.focusedElement(appElement)
 
-        if let hitWebArea = AXSupport.nearestWebArea(hitUp, maxDepth: 64),
-           ChatGPTWebAreaClassification.classify(webArea: hitWebArea) == .disallowed {
-            return .none
-        }
-        if let focusedWebArea = AXSupport.nearestWebArea(focused, maxDepth: 64),
-           ChatGPTWebAreaClassification.classify(webArea: focusedWebArea) == .disallowed {
+        guard !ChatGPTAX.hasDisallowedWebArea(for: hitUp, using: reader),
+              !ChatGPTAX.hasDisallowedWebArea(for: focused, using: reader) else {
             return .none
         }
 
-        let shellWebArea = owningChatGPTShellWebArea(hitUp)
-            ?? owningChatGPTShellWebArea(focused)
-            ?? window.flatMap { ChatGPTWebAreaClassification.findShellWebArea(in: $0) }
+        let shellWebArea = ChatGPTAX.owningShellWebArea(for: hitUp, using: reader)
+            ?? ChatGPTAX.owningShellWebArea(for: focused, using: reader)
+            ?? window.flatMap { ChatGPTWebAreaClassification.findShellWebArea(in: $0, using: reader) }
         guard let shellWebArea else {
-            if let window, !containsAnyWebArea(in: window) {
+            if let window, !ChatGPTWebAreaClassification.containsAnyWebArea(in: window, using: reader) {
                 return .warmingUp
             }
             return .none
         }
 
-        let focusedInspection = inspectChatGPTAncestry(focused, shellWebArea: shellWebArea)
-        let hitUpInspection = inspectChatGPTAncestry(hitUp, shellWebArea: shellWebArea)
+        let focusedInspection = ChatGPTAX.inspectAncestry(of: focused, shellWebArea: shellWebArea, using: reader)
+        let hitUpInspection = ChatGPTAX.inspectAncestry(of: hitUp, shellWebArea: shellWebArea, using: reader)
         guard !focusedInspection.hasDisallowedAncestor,
               !hitUpInspection.hasDisallowedAncestor else {
             return .none
         }
 
-        var hitDownInspection = ChatGPTAncestryInspection(
-            hasDisallowedAncestor: false,
-            hasSelectableContainer: false,
-            allowedCodeEditor: nil
-        )
+        var hitDownInspection: ChatGPTAX.AncestryInspection<AXUIElement> = .empty
         if !hitUpInspection.hasSelectableContainer, isPointerSample {
             if case .element(let downEl) = hitTestElement(at: quartzDown, expectedPID: pid, appElement: appElement) {
-                if let downWebArea = AXSupport.nearestWebArea(downEl, maxDepth: 64),
-                   ChatGPTWebAreaClassification.classify(webArea: downWebArea) == .disallowed {
+                if ChatGPTAX.hasDisallowedWebArea(for: downEl, using: reader) {
                     return .none
                 }
-                hitDownInspection = inspectChatGPTAncestry(downEl, shellWebArea: shellWebArea)
+                hitDownInspection = ChatGPTAX.inspectAncestry(of: downEl, shellWebArea: shellWebArea, using: reader)
             }
         }
 
         let markerRect = markerSelectionBounds(on: shellWebArea, primaryScreenHeight: primaryScreenHeight)
 
-        var keyboardHitInspection = ChatGPTAncestryInspection(
-            hasDisallowedAncestor: false,
-            hasSelectableContainer: false,
-            allowedCodeEditor: nil
-        )
+        var keyboardHitInspection: ChatGPTAX.AncestryInspection<AXUIElement> = .empty
         if !isPointerSample,
            !focusedInspection.hasSelectableContainer,
            let markerRect {
@@ -575,11 +478,10 @@ enum SelectionPopupAXProbe {
                 primaryScreenHeight: primaryScreenHeight
             )
             if case .element(let midEl) = hitTestElement(at: midQuartz, expectedPID: pid, appElement: appElement) {
-                if let midWebArea = AXSupport.nearestWebArea(midEl, maxDepth: 64),
-                   ChatGPTWebAreaClassification.classify(webArea: midWebArea) == .disallowed {
+                if ChatGPTAX.hasDisallowedWebArea(for: midEl, using: reader) {
                     return .none
                 }
-                keyboardHitInspection = inspectChatGPTAncestry(midEl, shellWebArea: shellWebArea)
+                keyboardHitInspection = ChatGPTAX.inspectAncestry(of: midEl, shellWebArea: shellWebArea, using: reader)
                 if keyboardHitInspection.hasDisallowedAncestor {
                     return .none
                 }
@@ -599,9 +501,9 @@ enum SelectionPopupAXProbe {
             ?? (hitDownInspection.hasDisallowedAncestor ? nil : hitDownInspection.allowedCodeEditor)
             ?? keyboardHitInspection.allowedCodeEditor
 
-        let hasSelection = hasNonEmptySelectedText(hitUp)
-            || hasNonEmptySelectedText(focused)
-            || hasNonEmptySelectedText(shellWebArea)
+        let hasSelection = reader.hasNonEmptySelectedText(of: hitUp)
+            || reader.hasNonEmptySelectedText(of: focused)
+            || reader.hasNonEmptySelectedText(of: shellWebArea)
             || hasNonEmptySelectedTextOrRange(codeEditor)
         guard hasSelection else {
             return .none
@@ -614,290 +516,9 @@ enum SelectionPopupAXProbe {
         return .matched(Result(selectionRect: rect))
     }
 
-    private struct ChatGPTAncestryInspection {
-        let hasDisallowedAncestor: Bool
-        let hasSelectableContainer: Bool
-        let allowedCodeEditor: AXUIElement?
-    }
-
-    private static func owningChatGPTShellWebArea(_ element: AXUIElement?) -> AXUIElement? {
-        guard let webArea = AXSupport.nearestWebArea(element, maxDepth: 64),
-              ChatGPTWebAreaClassification.classify(webArea: webArea) == .shell else {
-            return nil
-        }
-        return webArea
-    }
-
-    private static func containsAnyWebArea(in root: AXUIElement, depth: Int = 0) -> Bool {
-        guard depth < 24 else { return false }
-        let role = AXSupport.role(root) ?? ""
-        if [kAXMenuBarRole, kAXStaticTextRole, kAXImageRole, kAXScrollBarRole, kAXToolbarRole].contains(role) {
-            return false
-        }
-        if role == "AXWebArea" {
-            return true
-        }
-        for child in AXSupport.children(root) {
-            if containsAnyWebArea(in: child, depth: depth + 1) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func inspectChatGPTAncestry(
-        _ element: AXUIElement?,
-        shellWebArea: AXUIElement
-    ) -> ChatGPTAncestryInspection {
-        guard let element, !CFEqual(element, shellWebArea) else {
-            return ChatGPTAncestryInspection(
-                hasDisallowedAncestor: false,
-                hasSelectableContainer: false,
-                allowedCodeEditor: nil
-            )
-        }
-
-        struct NodeSnapshot {
-            let element: AXUIElement
-            let role: String?
-            let subrole: String?
-            let title: String?
-            let domClasses: [String]
-            let hasEditableAncestor: Bool
-            let isSelectable: Bool
-            let isCodeEditorCandidate: Bool
-        }
-
-        var chain: [NodeSnapshot] = []
-        var reachedShell = false
-        var current: AXUIElement? = element
-        var depth = 0
-        while let node = current, depth < 64 {
-            depth += 1
-            if CFEqual(node, shellWebArea) {
-                reachedShell = true
-                break
-            }
-            let role = AXSupport.role(node)
-            let subrole = AXSupport.subrole(node)
-            let title = AXSupport.title(node)
-            let domClasses = AXSupport.value(node, "AXDOMClassList") as? [String] ?? []
-            let hasEditableAncestor = AXSupport.hasEditableAncestorValue(node)
-            let isSelectable = ChatGPTSurfaceClassification.isSelectableContainer(
-                role: role,
-                subrole: subrole,
-                title: title,
-                domClasses: domClasses
-            )
-            let isCodeEditorCandidate = NativeChatCodeBlock.isEditor(
-                role: role,
-                title: title,
-                classes: domClasses
-            )
-            chain.append(NodeSnapshot(
-                element: node,
-                role: role,
-                subrole: subrole,
-                title: title,
-                domClasses: domClasses,
-                hasEditableAncestor: hasEditableAncestor,
-                isSelectable: isSelectable,
-                isCodeEditorCandidate: isCodeEditorCandidate
-            ))
-            if role == "AXWebArea" {
-                break
-            }
-            current = AXSupport.parent(node)
-        }
-
-        let editorIndex: Int? = if reachedShell,
-                                   let idx = chain.firstIndex(where: \.isCodeEditorCandidate),
-                                   chain[idx...].contains(where: \.isSelectable) {
-            idx
-        } else {
-            nil
-        }
-
-        for (index, item) in chain.enumerated() {
-            let insideAllowedEditor = if let editorIndex { index <= editorIndex } else { false }
-            if ChatGPTSurfaceClassification.isDisallowedNode(
-                role: item.role,
-                subrole: item.subrole,
-                title: item.title,
-                domClasses: item.domClasses,
-                hasEditableAncestor: item.hasEditableAncestor,
-                isAllowedCodeEditor: insideAllowedEditor
-            ) {
-                return ChatGPTAncestryInspection(
-                    hasDisallowedAncestor: true,
-                    hasSelectableContainer: false,
-                    allowedCodeEditor: nil
-                )
-            }
-        }
-
-        return ChatGPTAncestryInspection(
-            hasDisallowedAncestor: false,
-            hasSelectableContainer: reachedShell && chain.contains(where: \.isSelectable),
-            allowedCodeEditor: editorIndex.map { chain[$0].element }
-        )
-    }
-
-    private static func hasDisallowedAntigravityAncestor(_ element: AXUIElement?) -> Bool {
-        var current = element
-        var depth = 0
-        while let node = current, depth < 48 {
-            depth += 1
-            let role = AXSupport.role(node) ?? ""
-            if [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role) {
-                return true
-            }
-            if AXSupport.hasEditableAncestorValue(node) {
-                return true
-            }
-            if role == "AXWebArea" {
-                return false
-            }
-            current = AXSupport.parent(node)
-        }
-        return false
-    }
-
-    private static func hasDisallowedGeminiAncestor(_ element: AXUIElement?) -> Bool {
-        let rejectedRoles: Set<String> = [
-            kAXTextAreaRole,
-            kAXTextFieldRole,
-            kAXOutlineRole,
-            kAXToolbarRole,
-            kAXScrollBarRole,
-            kAXSplitterRole
-        ]
-        var current = element
-        var depth = 0
-        while let node = current, depth < 48 {
-            depth += 1
-            if let role = AXSupport.role(node), rejectedRoles.contains(role) {
-                return true
-            }
-            if AXSupport.hasEditableAncestorValue(node) {
-                return true
-            }
-            current = AXSupport.parent(node)
-        }
-        return false
-    }
-
-    private static func enclosingConversationWebArea(of area: AXUIElement) -> AXUIElement? {
-        var current: AXUIElement? = area
-        var depth = 0
-        while let node = current, depth < 48 {
-            depth += 1
-            if AXSupport.role(node) == "AXWebArea",
-               AntigravityWebAreaClassification.classify(webArea: node) == .conversation {
-                return node
-            }
-            current = AXSupport.parent(node)
-        }
-        return nil
-    }
-
-    private static func containsActiveConversationWebArea(in element: AXUIElement, depth: Int) -> Bool {
-        guard depth < 24 else { return false }
-        let role = AXSupport.role(element) ?? ""
-        if [kAXMenuBarRole, kAXStaticTextRole, kAXImageRole, kAXScrollBarRole, kAXToolbarRole].contains(role) {
-            return false
-        }
-        if role == "AXWebArea",
-           !AXSupport.hasEditableAncestorValue(element),
-           AntigravityWebAreaClassification.classify(webArea: element) == .conversation {
-            return true
-        }
-        for child in AXSupport.children(element) {
-            if containsActiveConversationWebArea(in: child, depth: depth + 1) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func isAllowedAntigravityWebArea(_ webArea: AXUIElement, in window: AXUIElement?) -> Bool {
-        switch AntigravityWebAreaClassification.classify(webArea: webArea) {
-        case .conversation:
-            return true
-        case .disallowed:
-            return false
-        case .childFrame:
-            var parent = AXSupport.parent(webArea)
-            var depth = 0
-            while let node = parent, depth < 48 {
-                depth += 1
-                if AXSupport.role(node) == "AXWebArea" {
-                    switch AntigravityWebAreaClassification.classify(webArea: node) {
-                    case .conversation:
-                        return true
-                    case .disallowed:
-                        return false
-                    case .childFrame:
-                        break
-                    }
-                }
-                parent = AXSupport.parent(node)
-            }
-            guard let window else { return false }
-            return containsActiveConversationWebArea(in: window, depth: 0)
-        }
-    }
-
-    private static func owningWebArea(_ element: AXUIElement?, in window: AXUIElement?) -> AXUIElement? {
-        guard let rawArea = AXSupport.nearestWebArea(element),
-              isAllowedAntigravityWebArea(rawArea, in: window) else {
-            return nil
-        }
-        return rawArea
-    }
-
-    private static func uniqueSelectedWebArea(in window: AXUIElement) -> AXUIElement? {
-        var matches: [AXUIElement] = []
-        collectSelectedWebAreas(in: window, rootWindow: window, depth: 0, into: &matches)
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private static func collectSelectedWebAreas(
-        in element: AXUIElement,
-        rootWindow: AXUIElement,
-        depth: Int,
-        into matches: inout [AXUIElement]
-    ) {
-        guard depth < 24, matches.count <= 1 else { return }
-        let role = AXSupport.role(element) ?? ""
-        if [kAXMenuBarRole, kAXStaticTextRole, kAXImageRole, kAXScrollBarRole, kAXToolbarRole].contains(role) {
-            return
-        }
-        if role == "AXWebArea",
-           !AXSupport.hasEditableAncestorValue(element),
-           isAllowedAntigravityWebArea(element, in: rootWindow),
-           hasNonEmptySelectedText(element),
-           !matches.contains(where: { CFEqual($0, element) }) {
-            matches.append(element)
-            if matches.count > 1 { return }
-        }
-        for child in AXSupport.children(element) {
-            collectSelectedWebAreas(in: child, rootWindow: rootWindow, depth: depth + 1, into: &matches)
-            if matches.count > 1 { return }
-        }
-    }
-
-    private static func hasNonEmptySelectedText(_ element: AXUIElement?) -> Bool {
-        guard let element,
-              let text = AXSupport.string(element, kAXSelectedTextAttribute) else {
-            return false
-        }
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     private static func hasNonEmptySelectedTextOrRange(_ element: AXUIElement?) -> Bool {
         guard let element else { return false }
-        if hasNonEmptySelectedText(element) {
+        if LiveAXNodeReader.shared.hasNonEmptySelectedText(of: element) {
             return true
         }
         if let cfRange = AXSupport.cfRange(AXSupport.value(element, kAXSelectedTextRangeAttribute)),
@@ -934,66 +555,6 @@ enum SelectionPopupAXProbe {
             }
         }
         return (cutEnabled, copyEnabled)
-    }
-
-    private static func isGeminiMessageContentElement(_ element: AXUIElement?) -> Bool {
-        guard let element else { return false }
-        let rejectedIdentifiers: Set<String> = [
-            "copy-button",
-            "thumb-up-unselected",
-            "thumb-down-unselected"
-        ]
-        let rejectedLabels: Set<String> = [
-            "更多操作",
-            "重新生成",
-            "More actions",
-            "More options",
-            "Regenerate",
-            "Redo"
-        ]
-
-        var matchedMessageContent = false
-        var insideConversationRow = false
-        var current: AXUIElement? = element
-        var depth = 0
-        while let node = current, depth < 40 {
-            depth += 1
-            let role = AXSupport.role(node) ?? ""
-            let identifier = AXSupport.identifier(node) ?? ""
-            let title = AXSupport.title(node) ?? ""
-            let desc = AXSupport.descriptionText(node) ?? ""
-
-            if rejectedIdentifiers.contains(identifier)
-                || rejectedLabels.contains(title)
-                || rejectedLabels.contains(desc) {
-                return false
-            }
-            if [kAXButtonRole, kAXMenuButtonRole, kAXPopUpButtonRole].contains(role),
-               !AXSupport.isGeminiCodeAttachment(node) {
-                return false
-            }
-            if role == kAXStaticTextRole,
-               let text = AXSupport.string(node, kAXValueAttribute),
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                matchedMessageContent = true
-            } else if role == "AXHeading",
-                      !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                matchedMessageContent = true
-            } else if AXSupport.isGeminiCodeAttachment(node) {
-                matchedMessageContent = true
-            }
-
-            if role == kAXRowRole,
-               let parent = AXSupport.parent(node),
-               AXSupport.children(parent).contains(where: {
-                   AXSupport.role($0) == kAXColumnRole && AXSupport.identifier($0) == "content"
-               }) {
-                insideConversationRow = true
-                break
-            }
-            current = AXSupport.parent(node)
-        }
-        return matchedMessageContent && insideConversationRow
     }
 
     private static func markerSelectionBounds(

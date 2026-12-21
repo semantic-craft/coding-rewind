@@ -19,9 +19,7 @@ final class DraftPromptTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad, .function])
+        let flags = WorkspaceKeyInput.relevantModifiers(for: event)
         let hadMarked = hasMarkedText()
         super.keyDown(with: event)
         if hadMarked, event.keyCode == 53, flags.isEmpty, hasMarkedText() {
@@ -35,9 +33,7 @@ final class DraftPromptTextView: NSTextView {
               !hasMarkedText() else {
             return super.performKeyEquivalent(with: event)
         }
-        let flags = event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.capsLock, .numericPad, .function])
+        let flags = WorkspaceKeyInput.relevantModifiers(for: event)
         guard let key = event.charactersIgnoringModifiers?.lowercased() else {
             return super.performKeyEquivalent(with: event)
         }
