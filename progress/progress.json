@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "e2bed6747e91700c9fd5b5ce639a7aa1b1f7584b",
+    "main": "7b99bf2283760a624af1a7f5b80503f118acb1bc",
     "open_pulls": [],
     "pulls": [
       {
@@ -683,9 +683,56 @@
         "merged": true,
         "number": 86,
         "state": "closed"
+      },
+      {
+        "base": "b35b86560f62a9cbc0b872c39d294cc25bd72b60",
+        "head": "3fb9b857c622e03b4496511fc4581a79b34ae2f4",
+        "merge_commit": "d51925e33329ba291fb8841017d9f8d0e1c534cb",
+        "merged": true,
+        "number": 87,
+        "state": "closed"
+      },
+      {
+        "base": "d51925e33329ba291fb8841017d9f8d0e1c534cb",
+        "head": "0ceecbcd68b2d800c3a0b051324d4fb2b95105aa",
+        "merge_commit": "2a6482539547149278fd163bfbef23fde592fe96",
+        "merged": true,
+        "number": 88,
+        "state": "closed"
+      },
+      {
+        "base": "2a6482539547149278fd163bfbef23fde592fe96",
+        "head": "eb9440ef5156daf7671804ec404ca6b3bc1c61cc",
+        "merge_commit": "9c7d4302a1ec36af3a32a8ab6362b03010268573",
+        "merged": true,
+        "number": 89,
+        "state": "closed"
+      },
+      {
+        "base": "9c7d4302a1ec36af3a32a8ab6362b03010268573",
+        "head": "41d9afad7d75ec2c461311716de0d34f0ba76a31",
+        "merge_commit": "b01a9d3c2935932b9e10a1964edd0c1fef7fe6d0",
+        "merged": true,
+        "number": 90,
+        "state": "closed"
+      },
+      {
+        "base": "b01a9d3c2935932b9e10a1964edd0c1fef7fe6d0",
+        "head": "18b5c56a092f3f3fdf50cd6b23cf4f94da82de24",
+        "merge_commit": "7b99bf2283760a624af1a7f5b80503f118acb1bc",
+        "merged": true,
+        "number": 91,
+        "state": "closed"
       }
     ],
     "releases": [
+      {
+        "draft": false,
+        "id": 491116933,
+        "prerelease": false,
+        "published_at": "2026-12-21T11:38:54Z",
+        "tag": "v0.11.1"
+      },
       {
         "draft": false,
         "id": 482845205,
@@ -783,7 +830,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-15T07:50:54.965741Z",
+  "observed_at": "2026-12-21T11:41:34.326909Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -801,6 +848,84 @@
   "repository": "semantic-craft/coding-rewind",
   "schema_version": 1,
   "sections": [
+    {
+      "id": "architecture-deepening-v0-11-1",
+      "items": [
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "Wave 1：抽离经典/ESM 兼容的 clipper_policy.js 并修复划词浮标范围迁移；引入穷尽式 SnippetOperation 只读/写删门控并对齐 CLI/MCP 校验；Antigravity 侧栏改为单向请求编码、补齐 private-fs.mjs / handoff-client.mjs 并修复 JSON 导入导出丢失 #role/* 标签（合并提交 d51925e）",
+              "ref": 87
+            },
+            {
+              "kind": "pull",
+              "note": "Wave 2.1：统一 SidecarFileLock 有界锁读写与按请求实时 Keychain 凭据解析；修复归档丢边与标题、集中 PendingRemoteDeleteStore 墓碑，并引入按规范 ID 串行化的 SnippetMutationQueue 关闭极速删除与并发写删竞态（合并提交 2a64825）",
+              "ref": 88
+            },
+            {
+              "kind": "pull",
+              "note": "Wave 2.2：统一 CardDetailPlan 详情加载与 HotCache mergeSnapshot/commitMergedSnapshot 持久化，清理未用 markSynthesized；将 places/customTags/color/role/links/hasOriginal 直接结构化存于 RewindCard（删除 buildSynthesizedRawContent 与冗余 placeRecords 双数组）并统一 MemosWireFormat 自定义标签过滤（合并提交 9c7d430）",
+              "ref": 89
+            },
+            {
+              "kind": "pull",
+              "note": "Wave 3：抽离只读 @MainActor 无障碍树接口 AXNodeReader.swift / HostAccessibilityTree.swift 解除 5 文件循环引用并隔离浮标可用与确认归属语义；统一浮窗/资料库 WorkspaceKeyDecision.swift 与 ClipProvenanceSectionView.swift，并为资料库检视栏 .failed 态补齐绑定 reloadCardDetail(id:) 的重试按钮与 AXID.Library.Inspector.{loading,retry}（合并提交 b01a9d3）",
+              "ref": 90
+            },
+            {
+              "kind": "note",
+              "note": "PR #87 至 #90 均通过本地 ./scripts/check 7/7 门禁（PR #90 起为 424 项 Swift 单测 / 53 套件、12 项静态门禁、36 项增强器、89 项网页剪藏、11 项 DSH、89 项侧栏、7+21 项真实 SQLite Memos E2E 与编排单测）、独立 0% 上下文审查及 Linux/macOS GitHub Actions CI。",
+              "ref": "2026-12-21 四波架构深化自动化验证与独立审查"
+            }
+          ],
+          "id": "architecture-deepening-waves-1-to-3",
+          "next": "无",
+          "status": "done",
+          "summary": "合入 PR #87 至 #90，完成三波全栈架构深化与缺陷修复：收窄跨端策略、锁、凭据、变更队列、详情加载、结构化卡片元数据、无障碍树只读边界与浮窗/资料库按键及出处共享层，全套 7/7 自动化门禁与独立审查均通过。",
+          "title": "全栈三波架构深化与缺陷修复（PR #87 至 #90）"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "版本号与 22 处跨端常量升级至 v0.11.1（build 15 / Chrome 扩展 0.11.1.0），本地 ./scripts/check 7/7（424 Swift 单测）与 GitHub Actions Linux 40s / macOS 11m39s 双端 CI 通过（合并提交 7b99bf2）",
+              "ref": 91
+            },
+            {
+              "kind": "release",
+              "note": "Apple 公证通过（submission_id 603d78f4-8520-4dfe-b023-6c69aa07ac24，Accepted / stapler validate / spctl Notarized Developer ID），发布 macOS arm64、Chrome 扩展与 SHA256SUMS.txt 三件资产（CodingRewind-v0.11.1-macos-arm64.zip SHA-256 f9d8268a...3a0dd；CodingRewind-WebClipper-v0.11.1.zip b5ba8d3c...f94774，已核验内含 clipper_policy.js）。",
+              "ref": "v0.11.1"
+            },
+            {
+              "kind": "note",
+              "note": "干净退出旧版进程并从公证包解压替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；Info.plist 为 0.11.1（build 15）；启动后 PID 85764 运行正常，verify-app-presence.swift 确认 Dock activation policy 为 visible，~/Library/Application Support/CodingRewind/bin/coding-rewind --version --json 与 ~/.gemini/config/plugins/coding-rewind/plugin.json 均已刷新为 0.11.1，无 dist/ 或 QA plist 残留。",
+              "ref": "2026-12-21 本机公证包替换与存活健康检查"
+            }
+          ],
+          "id": "v0-11-1-notarized-release-and-install",
+          "next": "无",
+          "status": "done",
+          "summary": "合入 PR #91（7b99bf2），完成 v0.11.1（build 15）Developer ID 签名、Apple 公证、GitHub Release 发布与本机 /Applications/CodingRewind.app 干净替换和存活/CLI 版本核验。",
+          "title": "v0.11.1 公证打包、GitHub Release 与本机安装"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "note",
+              "note": "本轮发布仅执行了 7/7 自动化门禁、公证签名校验、本机应用启动与 CLI/插件版本检查，尚未在本机真实桌面界面重跑交互式 GUI 验收（如资料库检视栏失败态重试按钮、Antigravity/ChatGPT/Gemini 划词捕获），也未在 Chrome 中解压覆盖并重载包含 clipper_policy.js 的新版 Web Clipper。",
+              "ref": "2026-12-21 实机 GUI 与 Chrome 扩展验收边界"
+            }
+          ],
+          "id": "v0-11-1-live-gui-and-clipper-acceptance",
+          "next": "按需在日常使用或专轮验收中解压 CodingRewind-WebClipper-v0.11.1.zip 覆盖原扩展目录并点击重新加载，并实机抽检资料库详情重试与跨宿主划词捕获。",
+          "status": "unverified",
+          "summary": "v0.11.1 已完成自动化门禁、公证发版与本机安装启动，但实机桌面交互 GUI 验收与 Chrome 解包扩展重载（验证 clipper_policy.js 运行态）尚未在本轮执行。",
+          "title": "v0.11.1 实机 GUI 与 Chrome 扩展重载验收"
+        }
+      ],
+      "title": "全栈架构深化与 v0.11.1 公证发版（PR #87 至 #91）"
+    },
     {
       "id": "agent-friendly-upgrade",
       "items": [
@@ -4452,7 +4577,12 @@
       83,
       84,
       85,
-      86
+      86,
+      87,
+      88,
+      89,
+      90,
+      91
     ]
   }
 }

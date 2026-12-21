@@ -3,8 +3,25 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-15T07:50:54.965741Z</p>
-<p>Main: <code>main: e2bed6747e91700c9fd5b5ce639a7aa1b1f7584b</code></p>
+<p>Observed: 2026-12-21T11:41:34.326909Z</p>
+<p>Main: <code>main: 7b99bf2283760a624af1a7f5b80503f118acb1bc</code></p>
+<section id="architecture-deepening-v0-11-1"><h2>全栈架构深化与 v0.11.1 公证发版（PR #87 至 #91）</h2>
+<article id="architecture-deepening-waves-1-to-3"><h3>全栈三波架构深化与缺陷修复（PR #87 至 #90）</h3><span class="badge">done</span><p>合入 PR #87 至 #90，完成三波全栈架构深化与缺陷修复：收窄跨端策略、锁、凭据、变更队列、详情加载、结构化卡片元数据、无障碍树只读边界与浮窗/资料库按键及出处共享层，全套 7/7 自动化门禁与独立审查均通过。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/87">pull 87: Wave 1：抽离经典/ESM 兼容的 clipper_policy.js 并修复划词浮标范围迁移；引入穷尽式 SnippetOperation 只读/写删门控并对齐 CLI/MCP 校验；Antigravity 侧栏改为单向请求编码、补齐 private-fs.mjs / handoff-client.mjs 并修复 JSON 导入导出丢失 #role/* 标签（合并提交 d51925e）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/88">pull 88: Wave 2.1：统一 SidecarFileLock 有界锁读写与按请求实时 Keychain 凭据解析；修复归档丢边与标题、集中 PendingRemoteDeleteStore 墓碑，并引入按规范 ID 串行化的 SnippetMutationQueue 关闭极速删除与并发写删竞态（合并提交 2a64825）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/89">pull 89: Wave 2.2：统一 CardDetailPlan 详情加载与 HotCache mergeSnapshot/commitMergedSnapshot 持久化，清理未用 markSynthesized；将 places/customTags/color/role/links/hasOriginal 直接结构化存于 RewindCard（删除 buildSynthesizedRawContent 与冗余 placeRecords 双数组）并统一 MemosWireFormat 自定义标签过滤（合并提交 9c7d430）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/90">pull 90: Wave 3：抽离只读 @MainActor 无障碍树接口 AXNodeReader.swift / HostAccessibilityTree.swift 解除 5 文件循环引用并隔离浮标可用与确认归属语义；统一浮窗/资料库 WorkspaceKeyDecision.swift 与 ClipProvenanceSectionView.swift，并为资料库检视栏 .failed 态补齐绑定 reloadCardDetail(id:) 的重试按钮与 AXID.Library.Inspector.{loading,retry}（合并提交 b01a9d3）</a></li>
+<li>note 2026-12-21 四波架构深化自动化验证与独立审查: PR #87 至 #90 均通过本地 ./scripts/check 7/7 门禁（PR #90 起为 424 项 Swift 单测 / 53 套件、12 项静态门禁、36 项增强器、89 项网页剪藏、11 项 DSH、89 项侧栏、7+21 项真实 SQLite Memos E2E 与编排单测）、独立 0% 上下文审查及 Linux/macOS GitHub Actions CI。</li>
+</ul><p>Next: 无</p></article>
+<article id="v0-11-1-notarized-release-and-install"><h3>v0.11.1 公证打包、GitHub Release 与本机安装</h3><span class="badge">done</span><p>合入 PR #91（7b99bf2），完成 v0.11.1（build 15）Developer ID 签名、Apple 公证、GitHub Release 发布与本机 /Applications/CodingRewind.app 干净替换和存活/CLI 版本核验。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/91">pull 91: 版本号与 22 处跨端常量升级至 v0.11.1（build 15 / Chrome 扩展 0.11.1.0），本地 ./scripts/check 7/7（424 Swift 单测）与 GitHub Actions Linux 40s / macOS 11m39s 双端 CI 通过（合并提交 7b99bf2）</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.1">release v0.11.1: Apple 公证通过（submission_id 603d78f4-8520-4dfe-b023-6c69aa07ac24，Accepted / stapler validate / spctl Notarized Developer ID），发布 macOS arm64、Chrome 扩展与 SHA256SUMS.txt 三件资产（CodingRewind-v0.11.1-macos-arm64.zip SHA-256 f9d8268a...3a0dd；CodingRewind-WebClipper-v0.11.1.zip b5ba8d3c...f94774，已核验内含 clipper_policy.js）。</a></li>
+<li>note 2026-12-21 本机公证包替换与存活健康检查: 干净退出旧版进程并从公证包解压替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；Info.plist 为 0.11.1（build 15）；启动后 PID 85764 运行正常，verify-app-presence.swift 确认 Dock activation policy 为 visible，~/Library/Application Support/CodingRewind/bin/coding-rewind --version --json 与 ~/.gemini/config/plugins/coding-rewind/plugin.json 均已刷新为 0.11.1，无 dist/ 或 QA plist 残留。</li>
+</ul><p>Next: 无</p></article>
+<article id="v0-11-1-live-gui-and-clipper-acceptance"><h3>v0.11.1 实机 GUI 与 Chrome 扩展重载验收</h3><span class="badge">unverified</span><p>v0.11.1 已完成自动化门禁、公证发版与本机安装启动，但实机桌面交互 GUI 验收与 Chrome 解包扩展重载（验证 clipper_policy.js 运行态）尚未在本轮执行。</p><ul>
+<li>note 2026-12-21 实机 GUI 与 Chrome 扩展验收边界: 本轮发布仅执行了 7/7 自动化门禁、公证签名校验、本机应用启动与 CLI/插件版本检查，尚未在本机真实桌面界面重跑交互式 GUI 验收（如资料库检视栏失败态重试按钮、Antigravity/ChatGPT/Gemini 划词捕获），也未在 Chrome 中解压覆盖并重载包含 clipper_policy.js 的新版 Web Clipper。</li>
+</ul><p>Next: 按需在日常使用或专轮验收中解压 CodingRewind-WebClipper-v0.11.1.zip 覆盖原扩展目录并点击重新加载，并实机抽检资料库详情重试与跨宿主划词捕获。</p></article>
+</section>
 <section id="agent-friendly-upgrade"><h2>全面 Agent 友好化改造与 4/4 实机验收（PR #80 至 #85）</h2>
 <article id="agent-friendly-wave1-cli-mcp-ax-enricher"><h3>CI 止血、CLI/MCP 契约、集中式 AXID 与增强器消毒（PR #80 至 #83）</h3><span class="badge">done</span><p>合入波次一 4 条 PR（#81、#83、#80、#82），完成 macOS CI 止血、CLI/MCP 确定性契约与 Token 预算控制、集中式 macOS AXID 注册表与静态防回归门禁，以及 VPS 增强器输入消毒与侧栏无障碍标签。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/pull/81">pull 81: 修复 main 既有 macos-26 run_live_e2e.py _terminate_process_group killpg PermissionError，Linux 与 macOS CI 双绿（合并提交 7a12c9a）</a></li>
@@ -788,6 +805,7 @@
 </section>
 <section><h2>Open pull requests</h2><ul>
 </ul><h2>Recent releases</h2><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.1">v0.11.1</a> 2026-12-21T11:38:54Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.0">v0.11.0</a> 2026-12-15T07:47:57Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.10.0">v0.10.0</a> 2026-12-10T03:59:56Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.9.0">v0.9.0</a> 2026-12-06T16:47:58Z (draft: False, prerelease: False)</li>
