@@ -603,6 +603,74 @@ public protocol SnippetQuerying: Sendable {
     ) async throws -> KnowledgeTensionsResult
 }
 
+// Hold a slot across suspension, including the GET preceding a PATCH. Only
+// live queues retain aliases, so unrelated stores and snippets stay independent.
+private actor SnippetMutationQueue {
+    static let shared = SnippetMutationQueue()
+
+    private struct Key: Hashable {
+        let directory: String
+        let id: String
+    }
+
+    private final class Queue {
+        var target: Key
+        var keys: Set<Key>
+        var waiters: ArraySlice<CheckedContinuation<Void, Never>> = []
+
+        init(_ key: Key) {
+            target = key
+            keys = [key]
+        }
+    }
+
+    private var queues: [Key: Queue] = [:]
+
+    func run<T: Sendable>(
+        directory: String, id: String, operation: @Sendable (String) async throws -> T
+    ) async throws -> T {
+        let key = Key(directory: directory, id: id)
+        if let queue = queues[key] {
+            await withCheckedContinuation { queue.waiters.append($0) }
+        } else {
+            queues[key] = Queue(key)
+        }
+        // Delivery can replace the queue while this caller is waiting.
+        defer { release(key) }
+        try Task.checkCancellation()
+        return try await operation(queues[key]!.target.id)
+    }
+
+    private func release(_ key: Key) {
+        guard let queue = queues[key] else { return }
+        if let next = queue.waiters.popFirst() {
+            next.resume()
+        } else {
+            for alias in queue.keys { queues.removeValue(forKey: alias) }
+        }
+    }
+
+    // Move the current writer and its followers together before reading the
+    // delivered memo. If the server ID is busy, join it without holding a second slot.
+    func redirect(directory: String, from id: String, to targetID: String) async {
+        let key = Key(directory: directory, id: id)
+        let target = Key(directory: directory, id: targetID)
+        guard let source = queues[key], !source.keys.contains(target) else { return }
+        if let destination = queues[target] {
+            destination.keys.formUnion(source.keys)
+            for alias in source.keys { queues[alias] = destination }
+            await withCheckedContinuation {
+                destination.waiters.append($0)
+                destination.waiters.append(contentsOf: source.waiters)
+            }
+        } else {
+            source.target = target
+            source.keys.insert(target)
+            queues[target] = source
+        }
+    }
+}
+
 public struct SnippetRepository: SnippetQuerying, Sendable {
     private let provider: MemosCredentialProvider
     private let snapshotCache: LibrarySnapshotCache?
@@ -941,12 +1009,31 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         }
     }
 
+    private var mutationDirectory: String {
+        paths.dataDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private func mutate<T: Sendable>(
+        id: String, operation: @Sendable (String) async throws -> T
+    ) async throws -> T {
+        try await SnippetMutationQueue.shared.run(
+            directory: mutationDirectory, id: MemosWireFormat.normalizeSnippetID(id), operation: operation
+        )
+    }
+
     public func updateSnippetMetadata(
         id: String,
         patch: SnippetMetadataPatch,
         now: Date = Date()
     ) async throws -> SnippetRecord {
-        let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
+        try await mutate(id: id) { targetID in
+            try await updateMetadataUnlocked(normalizedID: targetID, patch: patch, now: now)
+        }
+    }
+
+    private func updateMetadataUnlocked(
+        normalizedID: String, patch: SnippetMetadataPatch, now: Date
+    ) async throws -> SnippetRecord {
         guard !patch.isEmpty else {
             throw RewindError.invalidMetadataUpdate("At least one metadata field or tag change is required.")
         }
@@ -1066,7 +1153,14 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         input: SnippetNoteInput,
         now: Date = Date()
     ) async throws -> SnippetRecord {
-        let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
+        try await mutate(id: id) { targetID in
+            try await appendNoteUnlocked(normalizedID: targetID, input: input, now: now)
+        }
+    }
+
+    private func appendNoteUnlocked(
+        normalizedID: String, input: SnippetNoteInput, now: Date
+    ) async throws -> SnippetRecord {
         let commentMarkdown = try MemosWireFormat.formatNoteComment(
             note: input.note,
             author: input.author,
@@ -1119,8 +1213,16 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     func archiveSnippet(
         id: String, pendingCapture: OutboxEntry?
     ) async throws -> (record: SnippetRecord, deliveredCapture: OutboxEntry?) {
-        let normalizedID = try MemosWireFormat.normalizeSnippetID(id)
+        try await mutate(id: id) { targetID in
+            try await archiveUnlocked(
+                normalizedID: targetID, pendingCapture: pendingCapture?.clientClipId == targetID ? pendingCapture : nil
+            )
+        }
+    }
 
+    private func archiveUnlocked(
+        normalizedID: String, pendingCapture: OutboxEntry?
+    ) async throws -> (record: SnippetRecord, deliveredCapture: OutboxEntry?) {
         guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }
@@ -1168,6 +1270,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             try? outbox.removeEntry(matching: delivered.entry)
             targetID = delivered.card.id
             if targetID != id {
+                await SnippetMutationQueue.shared.redirect(directory: mutationDirectory, from: id, to: targetID)
                 try? localNotesStore.remapCardID(from: id, to: targetID)
                 _ = try? hotCache.removeCard(id: id)
             }

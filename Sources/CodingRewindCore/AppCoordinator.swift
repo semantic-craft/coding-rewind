@@ -591,7 +591,7 @@ public final class AppCoordinator {
         pendingDeleteConfirmation = nil
     }
 
-    func reconcilePendingDeleteConfirmation(idRemapping: [String: String] = [:]) {
+    func reconcilePendingDeleteConfirmation() {
         guard let current = pendingDeleteConfirmation else { return }
         var visibleByID = Dictionary(uniqueKeysWithValues: filteredCards.map { ($0.id, $0) })
         if libraryRecords != nil || !placeRecords.isEmpty {
@@ -605,8 +605,7 @@ public final class AppCoordinator {
         }
         var seen: Set<String> = []
         var updatedCards: [RewindCard] = []
-        for rawID in current.cardIDs {
-            let resolvedID = idRemapping[rawID] ?? rawID
+        for resolvedID in current.cardIDs {
             guard let card = visibleByID[resolvedID],
                   seen.insert(resolvedID).inserted else {
                 continue
@@ -1012,17 +1011,11 @@ public final class AppCoordinator {
                     cards.removeAll { $0.id == clientClipId || $0.id == saved.id }
                     cards.insert(saved, at: 0)
                 }
-                checkedCardIDs.remove(clientClipId)
+                reconcileIDRemap(from: clientClipId, to: saved.id)
+                removeObsoleteLocalRecordID(clientClipId, replacedBy: saved.id)
                 checkedCardIDs.insert(saved.id)
                 focusedCardID = saved.id
-                let idRemap = (saved.id == clientClipId) ? [:] : [clientClipId: saved.id]
-                if saved.id != clientClipId {
-                    try? LocalNotesStore(fileURL: paths.localNotesFileURL).remapCardID(from: clientClipId, to: saved.id)
-                    removeObsoleteLocalRecordID(clientClipId, replacedBy: saved.id)
-                }
-                remapCardDetailState(from: clientClipId, to: saved.id)
-                reconcilePendingDeleteConfirmation(idRemapping: idRemap)
-                reconcileConversationDraftState(idRemapping: idRemap)
+                reconcilePublishedCardActions()
                 reconcileInspectedCardVisibility()
                 if inspectedCardID == saved.id, cachedCardDetails[saved.id]?.isCompleteFromServer != true {
                     reloadCardDetail(id: saved.id)
@@ -1213,28 +1206,10 @@ public final class AppCoordinator {
             reconcilePendingDeleteConfirmation()
             return
         }
-        let localNotesStore = LocalNotesStore(fileURL: paths.localNotesFileURL)
-        var remappedIDs: [String: String] = [:]
-        var flushedTargetIDs: Set<String> = []
+        let flushedTargetIDs = Set(activeFlushed.map(\.card.id))
         for item in activeFlushed {
-            remappedIDs[item.clientClipId] = item.card.id
-            flushedTargetIDs.insert(item.card.id)
-            if item.clientClipId != item.card.id {
-                recordSnippetIDRemap(from: item.clientClipId, to: item.card.id)
-                remapCompareBenchClipID(from: item.clientClipId, to: item.card.id)
-                try? localNotesStore.remapCardID(from: item.clientClipId, to: item.card.id)
-                removeObsoleteLocalRecordID(item.clientClipId, replacedBy: item.card.id)
-            }
-            if checkedCardIDs.remove(item.clientClipId) != nil {
-                checkedCardIDs.insert(item.card.id)
-            }
-            if focusedCardID == item.clientClipId {
-                focusedCardID = item.card.id
-            }
-            if lockedConversationCardIDs.contains(item.clientClipId) {
-                lockedConversationCardIDs.insert(item.card.id)
-            }
-            remapCardDetailState(from: item.clientClipId, to: item.card.id)
+            reconcileIDRemap(from: item.clientClipId, to: item.card.id)
+            removeObsoleteLocalRecordID(item.clientClipId, replacedBy: item.card.id)
         }
         let previousCards = cards
         let pendingEntries = activeOutboxEntries()
@@ -1255,8 +1230,7 @@ public final class AppCoordinator {
         if focusedCardID == nil {
             focusedCardID = cards.first?.id
         }
-        reconcilePendingDeleteConfirmation(idRemapping: remappedIDs)
-        reconcileConversationDraftState(idRemapping: remappedIDs)
+        reconcilePublishedCardActions()
         reconcileInspectedCardVisibility()
         if let currentInspected = inspectedCardID,
            flushedTargetIDs.contains(currentInspected),
@@ -1748,7 +1722,9 @@ public final class AppCoordinator {
     private func archiveRemoteCard(
         id: String, using repository: SnippetRepository, pendingCapture: OutboxEntry?
     ) async throws -> SnippetRecord {
-        let (archived, deliveredCapture) = try await repository.archiveSnippet(id: id, pendingCapture: pendingCapture)
+        let targetID = canonicalSnippetID(for: id)
+        let (archived, deliveredCapture) = try await repository.archiveSnippet(id: targetID, pendingCapture: pendingCapture)
+        reconcileIDRemap(from: id, to: archived.id)
         archivedClipIDs.formUnion([id, archived.id])
         if let deliveredCapture { try? outbox.removeEntry(matching: deliveredCapture) }
         return archived
@@ -2266,23 +2242,11 @@ public final class AppCoordinator {
         placePicker = nil
     }
 
-    private func remapAndDeduplicateCardIDs(_ rawIDs: [String], idRemapping: [String: String]) -> [String] {
-        var seen: Set<String> = []
-        var remapped: [String] = []
-        for rawID in rawIDs {
-            let resolved = idRemapping[rawID] ?? rawID
-            if seen.insert(resolved).inserted {
-                remapped.append(resolved)
-            }
-        }
-        return remapped
-    }
-
-    func reconcileConversationDraftState(idRemapping: [String: String] = [:]) {
+    func reconcileConversationDraftState() {
         let allCards = resolvableCardsForHandoff()
         let liveIDSet = Set(allCards.map(\.id))
         if var stashed = stashedEditedDraft {
-            let mapped = remapAndDeduplicateCardIDs(stashed.cardIDs, idRemapping: idRemapping)
+            let mapped = stashed.cardIDs
                 .filter { liveIDSet.contains($0) }
             if mapped.isEmpty {
                 stashedEditedDraft = nil
@@ -2292,8 +2256,7 @@ public final class AppCoordinator {
             }
         }
         guard var draft = conversationDraft else { return }
-        let mappedIDs = remapAndDeduplicateCardIDs(draft.cardIDs, idRemapping: idRemapping)
-        let liveIDs = mappedIDs.filter { liveIDSet.contains($0) }
+        let liveIDs = draft.cardIDs.filter { liveIDSet.contains($0) }
         if draft.isEdited {
             draft.cardIDs = liveIDs
             conversationDraft = draft
@@ -2340,22 +2303,6 @@ public final class AppCoordinator {
             if case .loading(let partial) = state {
                 cardDetailStates[id] = partial.map { .loaded($0) } ?? .idle
             }
-        }
-    }
-
-    func remapCardDetailState(from oldID: String, to newID: String) {
-        guard oldID != newID else { return }
-        if let cached = cachedCardDetails.removeValue(forKey: oldID) {
-            cachedCardDetails[newID] = cached
-        }
-        if let existingState = cardDetailStates.removeValue(forKey: oldID) {
-            cardDetailStates[newID] = existingState
-        }
-        if inspectedCardID == oldID {
-            inspectedCardID = newID
-        }
-        if libraryFocusedClipID == oldID {
-            libraryFocusedClipID = newID
         }
     }
 
@@ -2747,12 +2694,56 @@ public final class AppCoordinator {
         return current
     }
 
-    func recordSnippetIDRemap(from oldID: String, to newID: String) {
-        guard oldID != newID else { return }
-        remappedSnippetIDs[oldID] = newID
-        if let existingTail = pendingPlacePatchTasks[oldID], pendingPlacePatchTasks[newID] == nil {
-            pendingPlacePatchTasks[newID] = existingTail
+    // Visibility and generated prompt text depend on the published cards.
+    // A flush must finish remapping the whole batch before filtering its IDs.
+    func reconcilePublishedCardActions() {
+        reconcilePendingDeleteConfirmation()
+        if conversationDraft != nil || stashedEditedDraft != nil {
+            reconcileConversationDraftState()
         }
+    }
+
+    @MainActor
+    func reconcileIDRemap(from originalID: String, to newID: String) {
+        let oldID = canonicalSnippetID(for: originalID)
+        guard oldID != newID, canonicalSnippetID(for: newID) == newID else { return }
+        remappedSnippetIDs[oldID] = newID
+        if let tail = pendingPlacePatchTasks.removeValue(forKey: oldID), pendingPlacePatchTasks[newID] == nil {
+            pendingPlacePatchTasks[newID] = tail
+        }
+        if checkedCardIDs.remove(oldID) != nil { checkedCardIDs.insert(newID) }
+        if lockedConversationCardIDs.contains(oldID) { lockedConversationCardIDs.insert(newID) }
+        if focusedCardID == oldID { focusedCardID = newID }
+        if focusedRecordID == oldID { focusedRecordID = newID }
+        if inspectedCardID == oldID { inspectedCardID = newID }
+        if libraryFocusedClipID == oldID { libraryFocusedClipID = newID }
+
+        if case .loading = cardDetailStates[oldID] { cancelActiveDetailTask() }
+        benchDetailTasks.removeValue(forKey: oldID)?.cancel()
+        if let cached = cachedCardDetails.removeValue(forKey: oldID) {
+            cachedCardDetails[newID] = cached
+        }
+        if let state = cardDetailStates.removeValue(forKey: oldID) {
+            cardDetailStates[newID] = state
+        }
+
+        func mapped(_ ids: [String]) -> [String] {
+            var seen: Set<String> = []
+            return ids.map { $0 == oldID ? newID : $0 }.filter { seen.insert($0).inserted }
+        }
+        if libraryCompareBenchClipIDs.contains(oldID) {
+            let bench = mapped(libraryCompareBenchClipIDs)
+            libraryCompareBenchClipIDs = bench.count >= 2 ? Array(bench.prefix(4)) : []
+        }
+        if let picker = placePicker, picker.targetIDs.contains(oldID) {
+            placePicker = PlacePickerState(targetIDs: mapped(picker.targetIDs), query: picker.query)
+        }
+        if let pending = pendingDeleteConfirmation, pending.cardIDs.contains(oldID) {
+            pendingDeleteConfirmation = PendingDeleteConfirmation(cardIDs: mapped(pending.cardIDs), allOfflinePending: false)
+        }
+        if let draft = conversationDraft { conversationDraft?.cardIDs = mapped(draft.cardIDs) }
+        if let draft = stashedEditedDraft { stashedEditedDraft?.cardIDs = mapped(draft.cardIDs) }
+        try? LocalNotesStore(fileURL: paths.localNotesFileURL).remapCardID(from: oldID, to: newID)
     }
 
     func updateLocalCards(_ change: (inout [RewindCard]) -> Void) {

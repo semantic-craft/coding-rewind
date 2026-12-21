@@ -331,27 +331,8 @@ extension AppCoordinator {
             setErrorBanner(error)
             return .failed(error)
         }
-        if updated.id != targetID {
-            recordSnippetIDRemap(from: targetID, to: updated.id)
-        }
-        if updated.id != originalID {
-            recordSnippetIDRemap(from: originalID, to: updated.id)
-        }
-        let previousIDs = Set([originalID, targetID])
-        for oldID in previousIDs where oldID != updated.id {
-            remapCardDetailState(from: oldID, to: updated.id)
-            remapCompareBenchClipID(from: oldID, to: updated.id)
-            if checkedCardIDs.remove(oldID) != nil {
-                checkedCardIDs.insert(updated.id)
-            }
-            if focusedCardID == oldID {
-                focusedCardID = updated.id
-            }
-            if focusedRecordID == oldID {
-                focusedRecordID = updated.id
-            }
-        }
-        let matchingIDs = previousIDs.union([updated.id])
+        reconcileIDRemap(from: originalID, to: updated.id)
+        let matchingIDs: Set<String> = [originalID, targetID, updated.id]
         let replaceIn: ([SnippetRecord]) -> [SnippetRecord] = { records in
             records.map { matchingIDs.contains($0.id) ? updated : $0 }
         }
@@ -368,6 +349,7 @@ extension AppCoordinator {
                 }
             }
         }
+        reconcilePublishedCardActions()
         if clearErrorBannerOnSuccess && isErrorBanner {
             bannerMessage = nil
             isErrorBanner = false

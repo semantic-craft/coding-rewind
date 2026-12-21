@@ -343,16 +343,7 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.placeClipCounts[alphaRef] == 500)
     }
 
-    @Test("Concurrent removePlace calls on the same snippet serialize so neither removal is overwritten")
-    @MainActor
-    func concurrentDualPlaceRemovalPreservesBothRemovals() async throws {
-        let dir = try makeTestDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let suiteID = UUID().uuidString.lowercased()
-        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
-
-        let now = Date()
-        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+    private func registerDualClip(suiteID: String, nowISO: String) throws -> (MockMemoStore, PatchConcurrencyGate) {
         let alphaRef = try #require(PlaceRef(tag: "project/alpha"))
         let betaRef = try #require(PlaceRef(tag: "topic/beta"))
         let alphaPlace = PlaceRecord(ref: alphaRef, title: "Alpha")
@@ -375,6 +366,9 @@ struct LibraryConcurrencyAndBoundsTests {
                 let list = await store.allMemos()
                 return (200, (try? enc.encode(["memos": list])) ?? Data())
             }
+            if method == "POST", path == "/api/memos", let dto = await store.memo(id: "clip-dual") {
+                return (200, (try? enc.encode(dto)) ?? Data())
+            }
             if path == "/api/memos/clip-dual" {
                 if method == "GET" {
                     await gate.recordGet()
@@ -393,6 +387,81 @@ struct LibraryConcurrencyAndBoundsTests {
             }
             return (404, Data())
         }
+
+        return (store, gate)
+    }
+
+    enum FollowUp: CaseIterable, Sendable {
+        case archive, graph, archiveViaLocalID, archiveViaServerID
+    }
+
+    @Test("Independent repositories serialize archive and graph writes behind metadata", .timeLimit(.minutes(1)),
+          arguments: FollowUp.allCases)
+    @MainActor
+    func concurrentRepositoryWrites(write: FollowUp) async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+        let (store, gate) = try registerDualClip(suiteID: suiteID, nowISO: MemosWireFormat.formatISO8601UTC(Date()))
+        let coord = try makeCoordinator(dir: dir, suiteID: suiteID)
+        let first = coord.placeRepository()
+        let second = coord.placeRepository()
+        let remaps = write == .archiveViaLocalID || write == .archiveViaServerID
+        let editID = remaps ? "local-dual" : "memos/clip-dual"
+        if remaps {
+            let dto = try #require(await store.memo(id: "clip-dual"))
+            try coord.outbox.enqueue(OutboxEntry(
+                clientClipId: editID, memoContent: dto.content, commentContent: nil, createdAt: Date()
+            ))
+        }
+        let edit = Task {
+            try await first.updateSnippetMetadata(id: editID, patch: .init(title: "Edited"))
+        }
+        await gate.waitUntilFirstPatchEntered()
+        // Start the follow-up on this task. A queued MainActor task could
+        // otherwise start only after the release timer has drained the alias.
+        let release = Task { @MainActor in
+            let overlap = await gate.waitBrieflyForConcurrentGet(milliseconds: 500)
+            await gate.releaseFirstPatch()
+            return overlap
+        }
+        if write == .graph {
+            let result = try await second.applyKnowledgeGraph(.init(setRoles: [.init(clipID: "clip-dual", role: .claim)]))
+            #expect(result.updatedClipIDs == ["clip-dual"])
+        } else {
+            let archiveID = write == .archiveViaLocalID ? editID : "clip-dual"
+            let archived = try await second.archiveSnippet(id: archiveID)
+            #expect(archived.id == "clip-dual")
+        }
+        _ = try await edit.value
+        let overlap = await release.value
+        #expect(!overlap)
+        let memo = try #require(await store.memo(id: "clip-dual"))
+        let final = try #require(MemosWireFormat.parseSnippetRecord(
+            id: memo.name, rawContent: memo.content, createdAt: Date(), dataOrigin: .remote
+        ))
+        #expect(final.title == "Edited")
+        if write == .graph {
+            #expect(final.role == .claim)
+        } else {
+            #expect(final.status == .synthesized)
+        }
+    }
+
+    @Test("Concurrent removePlace calls on the same snippet serialize so neither removal is overwritten")
+    @MainActor
+    func concurrentDualPlaceRemovalPreservesBothRemovals() async throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { ConcurrencyMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let alphaRef = try #require(PlaceRef(tag: "project/alpha"))
+        let betaRef = try #require(PlaceRef(tag: "topic/beta"))
+        let (store, gate) = try registerDualClip(suiteID: suiteID, nowISO: nowISO)
 
         let coord = try makeCoordinator(dir: dir, suiteID: suiteID)
         await coord.refreshPlaceLibrary()
@@ -513,9 +582,14 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.libraryRecords?.first(where: { $0.id == "clip-archive" })?.status == .synthesized)
     }
 
-    @Test("Queued place patch follows server ID remap produced by an earlier in-flight place patch")
+    enum RemapView: CaseIterable, Sendable {
+        case preview, editedDraft, unplacedInbox
+    }
+
+    @Test("Queued place patch follows server ID remap produced by an earlier in-flight place patch",
+          arguments: RemapView.allCases)
     @MainActor
-    func serializedPlacePatchesFollowRemappedServerID() async throws {
+    func serializedPlacePatchesFollowRemappedServerID(view: RemapView) async throws {
         let dir = try makeTestDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suiteID = UUID().uuidString.lowercased()
@@ -577,6 +651,31 @@ struct LibraryConcurrencyAndBoundsTests {
             )
         )
         coord.libraryRecords = [localRecord]
+        coord.updateLocalCards { $0 = [LibraryProjector.synthesizeRewindCard(from: localRecord)] }
+        coord.checkedCardIDs = [localID]
+        coord.focusedCardID = localID
+        coord.focusedRecordID = localID
+        coord.libraryFocusedClipID = localID
+        coord.libraryCompareBenchClipIDs = [localID, "other", serverID]
+        if view == .preview {
+            coord.toggleCardPreview(id: localID)
+        } else {
+            try #require(coord.openConversationDraft())
+            if view == .editedDraft {
+                coord.updateConversationDraftText("Edited draft")
+            } else {
+                coord.hudSection = .unplaced
+                coord.libraryScope = .unplacedInbox
+                #expect(coord.libraryProjection.visibleItems.map(\.id) == [localID])
+            }
+        }
+        coord.pendingDeleteConfirmation = PendingDeleteConfirmation(cardIDs: [localID], allOfflinePending: true)
+        let notes = LocalNotesStore(fileURL: coord.paths.localNotesFileURL)
+        let note = SnippetNote(id: "n1", author: "user", content: "Local note", createdAt: now)
+        try notes.appendNote(note, for: localID)
+        let detail = CardDetail(notes: [note], isCompleteFromServer: false)
+        coord.cachedCardDetails[localID] = detail
+        coord.cardDetailStates[localID] = .loaded(detail)
 
         let firstPatch = Task { @MainActor in
             await coord.addPlace(alphaRef, to: localID)
@@ -606,6 +705,36 @@ struct LibraryConcurrencyAndBoundsTests {
         #expect(coord.libraryRecords?.first?.places == [alphaRef, betaRef])
         #expect(coord.pendingPlacePatchTasks.isEmpty)
         #expect(coord.remappedSnippetIDs[localID] == serverID)
+        #expect(coord.checkedCardIDs == [serverID])
+        #expect(coord.focusedCardID == serverID)
+        #expect(coord.focusedRecordID == serverID)
+        #expect(coord.libraryFocusedClipID == serverID)
+        #expect(coord.libraryCompareBenchClipIDs == [serverID, "other"])
+        if view == .preview {
+            #expect(coord.inspectedCardID == serverID)
+        } else {
+            #expect(coord.conversationDraft?.cardIDs == [serverID])
+            if view == .editedDraft {
+                #expect(coord.conversationDraft?.text == "Edited draft")
+            } else {
+                let prompt = try #require(coord.conversationDraft?.text)
+                #expect(prompt.contains(serverID))
+                #expect(!prompt.contains(localID))
+            }
+        }
+        if view == .unplacedInbox {
+            #expect(coord.libraryProjection.visibleItems.isEmpty)
+            #expect(coord.pendingDeleteConfirmation == nil)
+        } else {
+            #expect(coord.pendingDeleteConfirmation?.cardIDs == [serverID])
+            #expect(coord.pendingDeleteConfirmation?.allOfflinePending == false)
+        }
+        #expect(coord.cachedCardDetails[localID] == nil)
+        #expect(coord.cachedCardDetails[serverID] == detail)
+        #expect(coord.cardDetailState(for: localID) == .idle)
+        #expect(coord.cardDetailState(for: serverID) == .loaded(detail))
+        #expect(notes.loadNotes(for: localID).isEmpty)
+        #expect(notes.loadNotes(for: serverID).map(\.content) == ["Local note"])
     }
 
     @Test("refreshPlaceLibrary and loadPlaceRecords filter deletedClipIDs even when server still returns a locally deleted clip")

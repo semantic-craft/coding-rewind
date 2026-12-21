@@ -28,19 +28,6 @@ extension AppCoordinator {
         return ids
     }
 
-    func remapCompareBenchClipID(from oldID: String, to newID: String) {
-        guard oldID != newID, !libraryCompareBenchClipIDs.isEmpty else { return }
-        var seen: Set<String> = []
-        var updated: [String] = []
-        for id in libraryCompareBenchClipIDs {
-            let resolved = (id == oldID) ? newID : id
-            if seen.insert(resolved).inserted {
-                updated.append(resolved)
-            }
-        }
-        libraryCompareBenchClipIDs = updated.count >= 2 ? Array(updated.prefix(4)) : []
-    }
-
     func reconcileCompareBenchClipIDs() {
         guard !libraryCompareBenchClipIDs.isEmpty else { return }
         let known = allKnownClipIDs
@@ -292,12 +279,7 @@ extension AppCoordinator {
                             patch: SnippetMetadataPatch(archived: true),
                             now: Date()
                         )
-                        if updated.id != targetID {
-                            recordSnippetIDRemap(from: targetID, to: updated.id)
-                        }
-                        if updated.id != id {
-                            recordSnippetIDRemap(from: id, to: updated.id)
-                        }
+                        reconcileIDRemap(from: id, to: updated.id)
                         archivedClipIDs.insert(id)
                         archivedClipIDs.insert(targetID)
                         archivedClipIDs.insert(updated.id)
@@ -305,6 +287,7 @@ extension AppCoordinator {
                         checkedCardIDs.remove(targetID)
                         checkedCardIDs.remove(updated.id)
                         storeArchivedSnippet(updated, matchingID: id)
+                        reconcilePublishedCardActions()
                         succeeded += 1
                     } catch {
                         lastError = error
@@ -338,16 +321,12 @@ extension AppCoordinator {
                     patch: SnippetMetadataPatch(archived: false),
                     now: Date()
                 )
-                if updated.id != targetID {
-                    recordSnippetIDRemap(from: targetID, to: updated.id)
-                }
-                if updated.id != id {
-                    recordSnippetIDRemap(from: id, to: updated.id)
-                }
+                reconcileIDRemap(from: id, to: updated.id)
                 archivedClipIDs.remove(id)
                 archivedClipIDs.remove(targetID)
                 archivedClipIDs.remove(updated.id)
                 updateStoredSnippetRecord(updated, matchingID: id)
+                reconcilePublishedCardActions()
                 anySucceeded = true
             } catch {
                 lastError = error
@@ -372,22 +351,9 @@ extension AppCoordinator {
                 author: nil,
                 now: Date()
             )
-            if updated.id != resolvedClipID {
-                recordSnippetIDRemap(from: resolvedClipID, to: updated.id)
-                remapCompareBenchClipID(from: resolvedClipID, to: updated.id)
-            }
-            if updated.id != clipID {
-                recordSnippetIDRemap(from: clipID, to: updated.id)
-                remapCardDetailState(from: clipID, to: updated.id)
-                remapCompareBenchClipID(from: clipID, to: updated.id)
-                if checkedCardIDs.remove(clipID) != nil {
-                    checkedCardIDs.insert(updated.id)
-                }
-                if focusedCardID == clipID {
-                    focusedCardID = updated.id
-                }
-            }
+            reconcileIDRemap(from: clipID, to: updated.id)
             updateStoredSnippetRecord(updated, matchingID: clipID)
+            reconcilePublishedCardActions()
             let targetID = updated.id
             let existingDetail = cachedCardDetails[targetID]
             let mergedContext = existingDetail?.context ?? updated.conversationContext
@@ -487,7 +453,6 @@ extension AppCoordinator {
 
     func removeObsoleteLocalRecordID(_ oldID: String, replacedBy newID: String) {
         guard oldID != newID else { return }
-        recordSnippetIDRemap(from: oldID, to: newID)
         mutateLibrarySnapshots { library, place in
             library = library?.filter { $0.id != oldID }
             place.removeAll { $0.id == oldID }
