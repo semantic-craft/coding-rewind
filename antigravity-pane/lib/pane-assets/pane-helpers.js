@@ -15,6 +15,10 @@
 
   var I18N = {
     'zh-CN': {
+      ariaSearchInput: '搜索片段',
+      ariaPlaceFilter: '按位置筛选',
+      ariaSourceFilter: '按来源筛选',
+      ariaStatusFilter: '按状态筛选',
       connected: '已连接主窗口',
       sidecarUi: '官方侧栏',
       browseOnly: '仅浏览',
@@ -127,6 +131,10 @@
       langSwitch: 'En'
     },
     en: {
+      ariaSearchInput: 'Search snippets',
+      ariaPlaceFilter: 'Filter by place',
+      ariaSourceFilter: 'Filter by source',
+      ariaStatusFilter: 'Filter by status',
       connected: 'CDP Connected',
       sidecarUi: 'Sidecar UI',
       browseOnly: 'Browse Only',
@@ -320,6 +328,8 @@
       cleaned.indexOf('rewind/') === 0 ||
       cleaned === 'source' ||
       cleaned.indexOf('source/') === 0 ||
+      cleaned === 'role' ||
+      cleaned.indexOf('role/') === 0 ||
       cleaned === 'color' ||
       cleaned.indexOf('color/') === 0
     );

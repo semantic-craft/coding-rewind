@@ -3,14 +3,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isSafeRequestId, readPrivateActionFile } from './action-queue.mjs';
+import { isSafeRequestId } from './action-queue.mjs';
 import {
   buildPromptForSnippet,
   buildQuoteForSnippet,
   buildSnippetJumpTarget,
-  buildUpdateArgs,
   compareSnippetsByPosition,
   exportSnippetsJson,
   exportSnippetsMarkdown,
@@ -24,12 +23,11 @@ import {
 } from './cli-bridge.mjs';
 import { DEFAULT_PANE_SETTINGS, normalizePaneSettings } from './pane-settings.mjs';
 import { findPreloadJs, manualLaunchCommand } from './paths.mjs';
-import { getCurrentUid, validatePrivateDir } from './private-fs.mjs';
+import { readHandoffReceiptFile } from './handoff-client.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_SSE_CLIENTS = 16;
 const DEFAULT_PANE_ACTION_TIMEOUT_MS = 1500;
-const HANDOFF_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PANE_ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'pane-assets');
 const PANE_CSS = fs.readFileSync(join(PANE_ASSETS_DIR, 'pane.css'), 'utf8');
 const PANE_LOGO_SVG = fs.readFileSync(join(PANE_ASSETS_DIR, 'logo.svg'), 'utf8');
@@ -122,66 +120,6 @@ function assertObjectBody(body) {
 function isTruthyParam(value) {
   const norm = String(value || '').trim().toLowerCase();
   return norm === '1' || norm === 'true' || norm === 'yes';
-}
-
-function checkPrivateDirIfPresent(dirPath) {
-  try {
-    validatePrivateDir(dirPath, 'Unsafe directory');
-    return { status: 'ok' };
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { status: 'missing' };
-    return { status: 'unsafe', error: error?.message || 'Directory check failed' };
-  }
-}
-
-function readHandoffReceiptFile(baseDataDir, rawRequestId) {
-  const resolvedRoot = resolve(baseDataDir);
-  let rootStat;
-  try {
-    rootStat = fs.lstatSync(resolvedRoot);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return { ok: true, pending: true };
-    throw makeHttpError(500, error?.message || 'Failed to inspect data directory');
-  }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory() || rootStat.uid !== getCurrentUid()) {
-    throw makeHttpError(500, 'Unsafe data directory');
-  }
-  const rootReal = fs.realpathSync(resolvedRoot);
-  const handoffDir = join(rootReal, 'handoff');
-  const handoffCheck = checkPrivateDirIfPresent(handoffDir);
-  if (handoffCheck.status === 'missing') return { ok: true, pending: true };
-  if (handoffCheck.status !== 'ok') throw makeHttpError(500, handoffCheck.error);
-
-  const receiptsDir = join(handoffDir, 'receipts');
-  const receiptsCheck = checkPrivateDirIfPresent(receiptsDir);
-  if (receiptsCheck.status === 'missing') return { ok: true, pending: true };
-  if (receiptsCheck.status !== 'ok') throw makeHttpError(500, receiptsCheck.error);
-
-  const upper = rawRequestId.toUpperCase();
-  const candidates = [upper];
-  if (rawRequestId !== upper) candidates.push(rawRequestId);
-  const lower = rawRequestId.toLowerCase();
-  if (!candidates.includes(lower)) candidates.push(lower);
-
-  for (const stem of candidates) {
-    const filePath = join(receiptsDir, `${stem}.json`);
-    const readRes = readPrivateActionFile(filePath);
-    if (readRes.status === 'missing') continue;
-    if (readRes.status !== 'ok') {
-      throw makeHttpError(502, readRes.error || 'Invalid handoff receipt');
-    }
-    if (!readRes.value || typeof readRes.value !== 'object' || Array.isArray(readRes.value)) {
-      throw makeHttpError(502, 'Invalid handoff receipt payload');
-    }
-    if (
-      typeof readRes.value.requestId !== 'string' ||
-      readRes.value.requestId.trim().toUpperCase() !== upper
-    ) {
-      throw makeHttpError(502, 'Handoff receipt requestId mismatch');
-    }
-    return { ok: true, receipt: readRes.value };
-  }
-  return { ok: true, pending: true };
 }
 
 function isSnippetNotFoundError(err) {
@@ -789,6 +727,16 @@ export async function startWebUi({
   const isBridgeReadOnly = () =>
     Boolean(cliBridge && typeof cliBridge.isReadOnly === 'function' && cliBridge.isReadOnly());
 
+  function rejectReadOnlyWrite(res) {
+    if (!isBridgeReadOnly()) return false;
+    sendJson(res, 403, {
+      ok: false,
+      error: 'Write access is disabled in read-only mode',
+      readOnly: true,
+    });
+    return true;
+  }
+
   function sendMappedWriteError(res, err, fallbackMessage) {
     if (err && typeof err.statusCode === 'number') {
       sendJson(res, err.statusCode, { ok: false, error: err.message || fallbackMessage });
@@ -1111,14 +1059,7 @@ export async function startWebUi({
             sendJson(res, 503, { ok: false, error: 'CLI bridge unavailable' });
             return;
           }
-          if (isBridgeReadOnly()) {
-            sendJson(res, 403, {
-              ok: false,
-              error: 'Write access is disabled in read-only mode',
-              readOnly: true,
-            });
-            return;
-          }
+          if (rejectReadOnlyWrite(res)) return;
           const body = await readJsonBody(req, MAX_IMPORT_BODY_BYTES);
           parseImportPayload(body);
 
@@ -1156,14 +1097,7 @@ export async function startWebUi({
           }
           const id = assertValidSnippetIdParam(noteMatch[1]);
           const body = assertObjectBody(await readJsonBody(req));
-          if (isBridgeReadOnly()) {
-            sendJson(res, 403, {
-              ok: false,
-              error: 'Write access is disabled in read-only mode',
-              readOnly: true,
-            });
-            return;
-          }
+          if (rejectReadOnlyWrite(res)) return;
           const text = typeof body.text === 'string' ? body.text : '';
           if (!text.trim() || text.includes('\0') || Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
             sendJson(res, 400, { ok: false, error: 'Invalid note text' });
@@ -1221,15 +1155,7 @@ export async function startWebUi({
           }
           const id = assertValidSnippetIdParam(snippetMatch[1]);
           const body = assertObjectBody(await readJsonBody(req));
-          if (isBridgeReadOnly()) {
-            sendJson(res, 403, {
-              ok: false,
-              error: 'Write access is disabled in read-only mode',
-              readOnly: true,
-            });
-            return;
-          }
-          buildUpdateArgs(id, body);
+          if (rejectReadOnlyWrite(res)) return;
           try {
             const snippet = await cliBridge.updateSnippet(id, body);
             await notifyMutation('snippets.changed', { id });
@@ -1246,14 +1172,7 @@ export async function startWebUi({
             return;
           }
           const id = assertValidSnippetIdParam(snippetMatch[1]);
-          if (isBridgeReadOnly()) {
-            sendJson(res, 403, {
-              ok: false,
-              error: 'Write access is disabled in read-only mode',
-              readOnly: true,
-            });
-            return;
-          }
+          if (rejectReadOnlyWrite(res)) return;
           try {
             const result = await cliBridge.deleteSnippet(id);
             await notifyMutation('snippets.changed', { id });
@@ -1430,14 +1349,6 @@ export async function startWebUi({
         const handoffMatch = /^\/api\/handoff\/([^/]+)$/.exec(pathname);
         if (method === 'GET' && handoffMatch) {
           const requestId = safeDecodeParam(handoffMatch[1]).trim();
-          if (!HANDOFF_UUID_RE.test(requestId)) {
-            sendJson(res, 400, { ok: false, error: 'Invalid handoff requestId UUID' });
-            return;
-          }
-          if (!effectiveDataDir) {
-            sendJson(res, 503, { ok: false, error: 'Handoff data directory unavailable' });
-            return;
-          }
           const result = readHandoffReceiptFile(effectiveDataDir, requestId);
           sendJson(res, 200, result);
           return;

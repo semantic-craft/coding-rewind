@@ -11,7 +11,7 @@ import { buildPromptForSnippet, createCliBridge } from '../lib/cli-bridge.mjs';
 import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
 
 function fakeCli(t, mode = 'mcp') {
-  const buildDir = new URL('../../.build/', import.meta.url);
+  const buildDir = new URL('./.build/', import.meta.url);
   mkdirSync(buildDir, { recursive: true });
   const dir = mkdtempSync(fileURLToPath(new URL('slice3-', buildDir)));
   const cliBin = join(dir, 'cli.mjs');
@@ -33,7 +33,7 @@ if (args[0] !== 'mcp') {
     const { id, method, params } = JSON.parse(line);
     record({ method, params });
     if (id === undefined || ${JSON.stringify(mode)} === 'timeout') continue;
-    if (params?.arguments?.query === 'crash') process.exit(9);
+    if (params?.arguments?.query === 'crash' || params?.arguments?.title === 'crash') process.exit(9);
     const payload = params?.name === 'list_places' ? { places: [] }
       : params?.name?.endsWith('_snippets') ? { snippets: [] } : params?.arguments;
     const result = method === 'initialize'
@@ -46,7 +46,8 @@ if (args[0] !== 'mcp') {
   const bridge = createCliBridge({
     dataDir: dir,
     cliBin,
-    timeoutMs: mode === 'timeout' ? 1200 : 4000,
+    // The same timeout also covers starting the fallback CLI under parallel test load.
+    timeoutMs: 4000,
     env: { ...process.env, SIDECAR_TOKEN: 'fixture', ANTIGRAVITY_SIDECAR_UI_TOKEN: 'fixture' },
   });
   t.after(async () => {
@@ -106,6 +107,32 @@ for (const mode of ['cli', 'timeout']) {
     ]);
   });
 }
+
+test('update encodes typed MCP fields and equivalent CLI flags after handshake failure', async (t) => {
+  const patch = {
+    sessionTopic: ' A=B ', contextSummary: null, keywords: ['a,b', 'c'],
+    addTags: ['#One', 'one', 'two'], removeTags: ['old'], archived: false, color: null,
+  };
+  const mcp = fakeCli(t);
+  assert.deepEqual(await mcp.bridge.updateSnippet('clip', patch), {
+    id: 'clip', session_topic: 'A=B', context_summary: '', keywords: ['a,b', 'c'],
+    add_tags: ['One', 'two'], remove_tags: ['old'], archived: false, clear_color: true,
+  });
+  const cli = fakeCli(t, 'cli');
+  await cli.bridge.updateSnippet('clip', patch);
+  assert.deepEqual(cli.calls().at(-1).args, [
+    'update', 'clip', '--session=A=B', '--context=', '--keywords=a,b,c',
+    '--add-tag=One', '--add-tag=two', '--remove-tag=old', '--unarchive', '--clear-color', '--json',
+  ]);
+});
+
+test('a lost MCP write response never triggers CLI replay', async (t) => {
+  const { bridge, calls } = fakeCli(t);
+  await assert.rejects(bridge.updateSnippet('clip', { title: 'crash' }));
+  assert.deepEqual(calls().filter(({ method }) => method === 'tools/call').map(c => c.params.name),
+    ['update_snippet_metadata']);
+  assert.deepEqual(calls().filter(c => c.args).map(c => c.args), [['mcp']]);
+});
 
 test('bridge rejects interrupted MCP calls and respawns on the next request', async (t) => {
   const { bridge, calls } = fakeCli(t);

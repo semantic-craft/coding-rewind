@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import * as privateFs from '../lib/private-fs.mjs';
 import {
   MAX_ACTION_FILE_BYTES,
   buildTargetFromRequest,
@@ -25,6 +26,23 @@ function writeRequest(requestsDir, payload, mode = 0o600) {
   }
   return filePath;
 }
+
+test('private JSON reads enforce byte caps and neither read nor removal follows symlinks', (t) => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'data.json');
+  const link = join(dir, 'link.json');
+  fs.writeFileSync(file, '"好"', { mode: 0o600 });
+  fs.symlinkSync(file, link);
+  assert.equal(privateFs.readPrivateJsonFile(link).status, 'unsafe');
+  assert.equal(privateFs.removePrivateFile(link), false);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.equal(privateFs.readPrivateJsonFile(file, { maxBytes: 4 }).status, 'oversize');
+  assert.equal(privateFs.readPrivateJsonFile(file, { maxBytes: 5 }).value, '好');
+  assert.equal(privateFs.removePrivateFile(file), true);
+  assert.equal(privateFs.readPrivateJsonFile(file).status, 'missing');
+  assert.equal(privateFs.removePrivateFile(file), false);
+});
 
 test('actionQueue processes jumpToSnippet and insertQuote, writes atomic 0600 receipts, and removes processed requests', async () => {
   const dataDir = makeTempDir();

@@ -82,6 +82,81 @@ export function fsyncDirectoryBestEffort(dirPath) {
   }
 }
 
+export function readPrivateJsonFile(filePath, { maxBytes = 262144, requirePrivateMode = true } = {}) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'unsafe', error: error?.message || 'lstat failed' };
+  }
+
+  const isSafe = (stat) => stat.isFile() && stat.uid === getCurrentUid() && stat.nlink === 1 &&
+    (!requirePrivateMode || isPrivateMode(stat.mode));
+  if (!isSafe(st)) {
+    return { status: 'unsafe', error: `Unsafe private file: ${filePath}` };
+  }
+
+  if (st.size > maxBytes) {
+    return { status: 'oversize', error: `Request file exceeds ${maxBytes} bytes` };
+  }
+
+  let fd;
+  try {
+    const flags =
+      fs.constants.O_RDONLY |
+      (fs.constants.O_NOFOLLOW || 0) |
+      (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(filePath, flags);
+    const fst = fs.fstatSync(fd);
+    if (!isSafe(fst) || fst.dev !== st.dev || fst.ino !== st.ino) {
+      return { status: 'unsafe', error: `Unsafe private descriptor: ${filePath}` };
+    }
+    if (fst.size > maxBytes) {
+      return { status: 'oversize', error: `Request file exceeds ${maxBytes} bytes` };
+    }
+
+    const buf = Buffer.alloc(fst.size);
+    let offset = 0;
+    while (offset < fst.size) {
+      const n = fs.readSync(fd, buf, offset, fst.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    const text = buf.subarray(0, offset).toString('utf8');
+    try {
+      return { status: 'ok', value: JSON.parse(text), size: fst.size };
+    } catch (parseErr) {
+      return { status: 'malformed', error: parseErr?.message || 'Invalid JSON' };
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'unsafe', error: error?.message || 'Read failed' };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+
+export function removePrivateFile(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.uid !== getCurrentUid()) {
+      return false;
+    }
+    fs.unlinkSync(filePath);
+    fsyncDirectoryBestEffort(path.dirname(filePath));
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 export function writePrivateJsonAtomic(filePath, value, { maxBytes = 262144, pretty = false, sizeError = `Payload exceeds ${maxBytes} bytes` } = {}) {
   const dir = path.dirname(filePath);
   const uid = getCurrentUid();

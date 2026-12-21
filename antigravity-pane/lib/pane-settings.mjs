@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeSnippetColor, VALID_COLORS } from './cli-bridge.mjs';
-import { ensureRootDataDir, getCurrentUid, writePrivateJsonAtomic } from './private-fs.mjs';
+import { ensureRootDataDir, readPrivateJsonFile, writePrivateJsonAtomic } from './private-fs.mjs';
 
 export const SETTINGS_FILENAME = 'antigravity-pane-settings.json';
 export const MAX_SETTINGS_BYTES = 65536;
@@ -24,64 +23,12 @@ function makeValidationError(message) {
 }
 
 function readPrivateSettingsFile(filePath) {
-  let st;
-  try {
-    st = fs.lstatSync(filePath);
-  } catch {
-    return null;
-  }
-
-  const uid = getCurrentUid();
-  if (
-    st.isSymbolicLink() ||
-    !st.isFile() ||
-    st.uid !== uid ||
-    st.nlink > 1 ||
-    st.size > MAX_SETTINGS_BYTES
-  ) {
-    return null;
-  }
-
-  let fd;
-  try {
-    const flags =
-      fs.constants.O_RDONLY |
-      (fs.constants.O_NOFOLLOW || 0) |
-      (fs.constants.O_NONBLOCK || 0);
-    fd = fs.openSync(filePath, flags);
-    const fst = fs.fstatSync(fd);
-    if (
-      !fst.isFile() ||
-      fst.uid !== uid ||
-      fst.nlink > 1 ||
-      fst.size > MAX_SETTINGS_BYTES
-    ) {
-      return null;
-    }
-
-    const buf = Buffer.alloc(fst.size);
-    let offset = 0;
-    while (offset < fst.size) {
-      const n = fs.readSync(fd, buf, offset, fst.size - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    const text = buf.subarray(0, offset).toString('utf8');
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-      }
-    }
-  }
+  // Older settings may be user-owned but group/world readable.
+  const { value } = readPrivateJsonFile(filePath, {
+    maxBytes: MAX_SETTINGS_BYTES,
+    requirePrivateMode: false,
+  });
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
 export function normalizePaneSettings(raw, fallback = DEFAULT_PANE_SETTINGS) {
