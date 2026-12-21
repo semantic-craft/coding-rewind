@@ -5,6 +5,7 @@ import CodingRewindCore
 import Darwin
 import Foundation
 import Testing
+import os
 
 @Suite("CodingRewind Embedded MCP Server Suite")
 struct SnippetMCPServerTests {
@@ -414,7 +415,7 @@ struct SnippetMCPServerTests {
     }
 
     @Test("MCP refreshes credentials after a URL change, credential file change or removal, or HTTP 401", arguments: ["url", "changed", "removed", "unauthorized"])
-    func mcpInvalidatesCachedCredentials(change: String) async throws {
+    func testBackendConsolidationMCPInvalidatesCachedCredentials(change: String) async throws {
         let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let paths = try StoragePaths(dataDirectoryURL: dir)
@@ -429,13 +430,24 @@ struct SnippetMCPServerTests {
         let memo = MemoWireDTO(name: "memos/memo", content: "#rewind/ready #source/macos\n\nClip")
         let memoData = try JSONEncoder().encode(memo)
         let commentsData = Data(#"{"memos":[]}"#.utf8)
+        let listRequests = OSAllocatedUnfairLock(initialState: [String]())
+        let page = Data(#"{"memos":[],"nextPageToken":""}"#.utf8)
         let newHost = try LoopbackMemosHTTPServer { req in
             #expect(req.authorization == "Bearer new-token")
             guard req.authorization == "Bearer new-token" else { return (401, Data()) }
+            if req.target.hasPrefix("/api/memos?") {
+                listRequests.withLock { $0.append("new") }
+                return (200, page)
+            }
             return (200, req.target.hasPrefix("/api/memos/memo/comments?") ? commentsData : memoData)
         }
         defer { newHost.shutdown() }
         let oldHost = try LoopbackMemosHTTPServer { req in
+            if req.target.hasPrefix("/api/memos?") {
+                #expect(req.authorization == "Bearer old-token" || req.authorization == "Bearer new-token")
+                listRequests.withLock { $0.append(req.authorization == "Bearer old-token" ? "old" : "new") }
+                return (200, page)
+            }
             if req.target.hasPrefix("/api/memos/memo/comments?") { return (200, commentsData) }
             if (try? String(contentsOf: tokenFile, encoding: .utf8)) == "old-token" {
                 #expect(req.authorization == "Bearer old-token")
@@ -464,7 +476,9 @@ struct SnippetMCPServerTests {
         let input = Pipe()
         let output = Pipe()
         let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_snippet","arguments":{"id":"memo"}}}"# + "\n"
-        try input.fileHandleForWriting.write(contentsOf: Data((request + request).utf8))
+        let list = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_snippets","arguments":{}}}"# + "\n"
+        let requests = change == "removed" ? request + request : list + list + request + request + list
+        try input.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
         try input.fileHandleForWriting.close()
         let exit = await CLIRunner.run(
             arguments: ["coding-rewind", "mcp", "--data-dir", dir.path],
@@ -485,7 +499,12 @@ struct SnippetMCPServerTests {
             }
             return isError
         }
-        #expect(errors == [change == "unauthorized", change == "removed"])
+        if change == "removed" {
+            #expect(errors == [false, true])
+        } else {
+            #expect(errors == [false, false, change == "unauthorized", false, false])
+            #expect(listRequests.withLock { $0 } == ["old", "new"])
+        }
     }
 
     @Test("Real coding-rewind CLI and MCP subprocesses integrate with live SnippetRepository pagination, >72h/synthesized queries, verbatim archive, and credential isolation")
@@ -805,5 +824,275 @@ struct SnippetMCPServerTests {
         } else {
             Issue.record("Expected offlineFallback when DeveloperCredentials.plist is invalid without personal Keychain fallback, got \(isolatedRes.resolution)")
         }
+    }
+
+    @Test("B4: Rotating Keychain token on the same Memos base URL immediately switches MCP account and invalidates snapshot cache (standard & QA)", arguments: [false, true])
+    func mcpKeychainTokenRotationSwitchesAccountAndInvalidatesSnapshotCache(qaMode: Bool) async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let now = Date()
+        let isoNow = MemosWireFormat.formatISO8601UTC(now)
+        let accountAMemo = MemoWireDTO(
+            name: "memos/rw-acct-a",
+            content: "#rewind/ready #source/macos\n> **Title:** Account A\n> **Source:** [A](https://example.com/a) · \(isoNow)\n\nBody A",
+            createTime: isoNow
+        )
+        let accountBMemo = MemoWireDTO(
+            name: "memos/rw-acct-b",
+            content: "#rewind/ready #source/macos\n> **Title:** Account B\n> **Source:** [B](https://example.com/b) · \(isoNow)\n\nBody B",
+            createTime: isoNow
+        )
+
+        let listAuthHistory = OSAllocatedUnfairLock(initialState: [String]())
+        let rejectAccountA = OSAllocatedUnfairLock(initialState: false)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let pageA = try encoder.encode(["memos": [accountAMemo]])
+        let pageB = try encoder.encode(["memos": [accountBMemo]])
+        let memoAData = try encoder.encode(accountAMemo)
+
+        let server = try LoopbackMemosHTTPServer { req in
+            let auth = req.authorization ?? ""
+            if req.method == "GET", req.target.hasPrefix("/api/memos?") {
+                if auth == "Bearer keychain-acct-a" {
+                    if rejectAccountA.withLock({ $0 }) {
+                        return (401, Data(#"{"message":"revoked"}"#.utf8))
+                    }
+                    listAuthHistory.withLock { $0.append("A") }
+                    return (200, pageA)
+                }
+                if auth == "Bearer keychain-acct-b" {
+                    listAuthHistory.withLock { $0.append("B") }
+                    return (200, pageB)
+                }
+                return (401, Data(#"{"message":"unauthorized"}"#.utf8))
+            }
+            if req.method == "GET", req.target == "/api/memos/rw-acct-a" {
+                if auth == "Bearer keychain-acct-a" && !rejectAccountA.withLock({ $0 }) {
+                    return (200, memoAData)
+                }
+                return (401, Data(#"{"message":"revoked"}"#.utf8))
+            }
+            return (404, Data())
+        }
+        defer { server.shutdown() }
+
+        let dataDir = dir.appendingPathComponent("Data", isDirectory: true)
+        let paths = try StoragePaths(dataDirectoryURL: dataDir)
+        try paths.saveMemosURLString(server.baseURLString)
+        if qaMode {
+            // Prove QA isolation ignores even an invalid personal DeveloperCredentials.plist.
+            try AtomicFile.writeUTF8("invalid-plist", to: paths.developerCredentialsFileURL, permissions: 0o600)
+        }
+
+        let keychainToken = OSAllocatedUnfairLock<String?>(initialState: "keychain-acct-a")
+        let mcpIn = Pipe()
+        let mcpOut = Pipe()
+        let errCollector = OutputCollector()
+        var env: [String: String] = ["PATH": "/usr/bin:/bin"]
+        if qaMode {
+            env[StoragePaths.qaEnvironmentKey] = "1"
+        }
+
+        let runTask = Task {
+            await CLIRunner.run(
+                arguments: ["coding-rewind", "mcp", "--data-dir", dataDir.path],
+                environment: env,
+                inputFD: mcpIn.fileHandleForReading.fileDescriptor,
+                writeStderr: errCollector.append,
+                mcpOutputFD: mcpOut.fileHandleForWriting.fileDescriptor,
+                keychainTokenReader: { _ in keychainToken.withLock { $0 } }
+            )
+        }
+
+        func readLine(from fd: Int32) async -> Data? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var buffer = Data()
+                    var byte: UInt8 = 0
+                    while true {
+                        let count = Darwin.read(fd, &byte, 1)
+                        if count == 1 {
+                            buffer.append(byte)
+                            if byte == 0x0A { break }
+                        } else if count < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+                    continuation.resume(returning: buffer.isEmpty ? nil : buffer)
+                }
+            }
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        func callList(id: Int) async throws -> (isError: Bool, result: SnippetQueryResult?) {
+            let line = #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"list_snippets","arguments":{}}}"# + "\n"
+            _ = CLIRunner.writeUTF8(line, to: mcpIn.fileHandleForWriting.fileDescriptor)
+            let responseData = try #require(await readLine(from: mcpOut.fileHandleForReading.fileDescriptor))
+            guard case .object(let obj) = try JSONValue.decode(from: responseData),
+                  case .object(let res) = obj["result"],
+                  case .bool(let isError) = res["isError"],
+                  case .array(let content) = res["content"],
+                  case .object(let first) = content.first,
+                  case .string(let text) = first["text"] else {
+                Issue.record("Unexpected MCP list response")
+                return (true, nil)
+            }
+            let parsed = isError ? nil : (try? decoder.decode(SnippetQueryResult.self, from: Data(text.utf8)))
+            return (isError, parsed)
+        }
+
+        // 1) First call populates snapshotCache for Account A.
+        let r1 = try await callList(id: 1)
+        #expect(!r1.isError)
+        #expect(r1.result?.snippets.map(\.id) == ["rw-acct-a"])
+        #expect(listAuthHistory.withLock { $0 } == ["A"])
+
+        // 2) Second call with unchanged Keychain token hits Account A's snapshotCache.
+        let r2 = try await callList(id: 2)
+        #expect(!r2.isError)
+        #expect(r2.result?.snippets.map(\.id) == ["rw-acct-a"])
+        #expect(listAuthHistory.withLock { $0 } == ["A"])
+
+        // 3) Rotate Keychain token on the SAME base URL from Account A -> Account B (while A is still valid!).
+        keychainToken.withLock { $0 = "keychain-acct-b" }
+        let r3 = try await callList(id: 3)
+        #expect(!r3.isError)
+        #expect(r3.result?.snippets.map(\.id) == ["rw-acct-b"])
+        #expect(listAuthHistory.withLock { $0 } == ["A", "B"])
+
+        // 4) Subsequent call under Account B hits Account B's fresh snapshotCache.
+        let r4 = try await callList(id: 4)
+        #expect(!r4.isError)
+        #expect(r4.result?.snippets.map(\.id) == ["rw-acct-b"])
+        #expect(listAuthHistory.withLock { $0 } == ["A", "B"])
+
+        // 5) Rotate back to Account A, verify 401 still invalidates Keychain snapshotCache.
+        keychainToken.withLock { $0 = "keychain-acct-a" }
+        let r5 = try await callList(id: 5)
+        #expect(!r5.isError)
+        #expect(r5.result?.snippets.map(\.id) == ["rw-acct-a"])
+        #expect(listAuthHistory.withLock { $0 } == ["A", "B", "A"])
+
+        rejectAccountA.withLock { $0 = true }
+        let getRevoked = #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_snippet","arguments":{"id":"rw-acct-a"}}}"# + "\n"
+        _ = CLIRunner.writeUTF8(getRevoked, to: mcpIn.fileHandleForWriting.fileDescriptor)
+        let getRevokedData = try #require(await readLine(from: mcpOut.fileHandleForReading.fileDescriptor))
+        if case .object(let obj) = try JSONValue.decode(from: getRevokedData),
+           case .object(let res) = obj["result"] {
+            #expect(res["isError"] == .bool(true))
+        } else {
+            Issue.record("Expected error response on 401 get_snippet")
+        }
+        // Snapshot cache was invalidated by 401, so list_snippets must NOT serve stale Account A cache.
+        let r7 = try await callList(id: 7)
+        #expect(!r7.isError)
+        if case .offlineFallback = r7.result?.resolution {
+            #expect(r7.result?.snippets.isEmpty == true)
+        } else {
+            Issue.record("Expected offlineFallback after 401 invalidated Keychain snapshot cache, got \(String(describing: r7.result?.resolution))")
+        }
+
+        // 6) Clear Keychain token -> must drop cached snapshots and never serve Account A or B.
+        keychainToken.withLock { $0 = nil }
+        let r8 = try await callList(id: 8)
+        if qaMode {
+            // QA mode fails closed with missingCredentials instead of silently falling back to localOnly.
+            #expect(r8.isError)
+        } else {
+            #expect(!r8.isError)
+            #expect(r8.result?.resolution == .localOnly)
+            #expect(r8.result?.snippets.isEmpty == true)
+        }
+        #expect(listAuthHistory.withLock { $0 } == ["A", "B", "A"])
+
+        try? mcpIn.fileHandleForWriting.close()
+        let exitCode = await runTask.value
+        try? mcpOut.fileHandleForWriting.close()
+        try? mcpIn.fileHandleForReading.close()
+        #expect(exitCode == 0)
+        #expect(errCollector.value().isEmpty)
+    }
+
+    @Test("B4: Invalid DeveloperCredentials.plist preserves developerCredentialsFailed distinction and never invokes Keychain reader in MCP")
+    func mcpDeveloperCredentialsFailureNeverFallsBackToKeychainReader() async throws {
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dataDir = dir.appendingPathComponent("Data", isDirectory: true)
+        let paths = try StoragePaths(dataDirectoryURL: dataDir)
+        try paths.saveMemosURLString("https://example.invalid")
+        try AtomicFile.writeUTF8("not-a-valid-plist", to: paths.developerCredentialsFileURL, permissions: 0o600)
+
+        let keychainReads = OSAllocatedUnfairLock(initialState: 0)
+        let mcpIn = Pipe()
+        let mcpOut = Pipe()
+        let request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_snippet","arguments":{"text":"blocked"}}}"# + "\n"
+        try mcpIn.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+        try mcpIn.fileHandleForWriting.close()
+
+        let exitCode = await CLIRunner.run(
+            arguments: ["coding-rewind", "mcp", "--data-dir", dataDir.path],
+            environment: ["PATH": "/usr/bin:/bin"],
+            inputFD: mcpIn.fileHandleForReading.fileDescriptor,
+            mcpOutputFD: mcpOut.fileHandleForWriting.fileDescriptor,
+            keychainTokenReader: { _ in
+                keychainReads.withLock { $0 += 1 }
+                return "personal-keychain-sentinel"
+            }
+        )
+        try? mcpOut.fileHandleForWriting.close()
+        try? mcpIn.fileHandleForReading.close()
+        let outData = mcpOut.fileHandleForReading.readDataToEndOfFile()
+        #expect(exitCode == 0)
+        #expect(keychainReads.withLock { $0 } == 0)
+
+        if case .object(let obj) = try JSONValue.decode(from: outData),
+           case .object(let res) = obj["result"],
+           case .array(let content) = res["content"],
+           case .object(let first) = content.first,
+           case .string(let text) = first["text"] {
+            #expect(res["isError"] == .bool(true))
+            #expect(text.contains(#""code":"auth_error""#))
+            #expect(!text.contains("personal-keychain-sentinel"))
+        } else {
+            Issue.record("Expected DeveloperCredentials.plist auth_error response")
+        }
+        #expect(OfflineOutbox(fileURL: paths.outboxFileURL).loadEntries().isEmpty)
+
+        // Contrast: removing invalid plist makes resolution .missing (distinct from .developerCredentialsFailed),
+        // allowing non-QA local queueing without touching credentials when Keychain returns nil.
+        try FileManager.default.removeItem(at: paths.developerCredentialsFileURL)
+        let missingIn = Pipe()
+        let missingOut = Pipe()
+        try missingIn.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+        try missingIn.fileHandleForWriting.close()
+        let missingExit = await CLIRunner.run(
+            arguments: ["coding-rewind", "mcp", "--data-dir", dataDir.path],
+            environment: ["PATH": "/usr/bin:/bin"],
+            inputFD: missingIn.fileHandleForReading.fileDescriptor,
+            mcpOutputFD: missingOut.fileHandleForWriting.fileDescriptor,
+            keychainTokenReader: { _ in
+                keychainReads.withLock { $0 += 1 }
+                return nil
+            }
+        )
+        try? missingOut.fileHandleForWriting.close()
+        try? missingIn.fileHandleForReading.close()
+        let missingOutData = missingOut.fileHandleForReading.readDataToEndOfFile()
+        #expect(missingExit == 0)
+        #expect(keychainReads.withLock { $0 } == 1)
+        if case .object(let obj) = try JSONValue.decode(from: missingOutData),
+           case .object(let res) = obj["result"] {
+            #expect(res["isError"] == .bool(false))
+        } else {
+            Issue.record("Expected .missing credentials to queue offline in non-QA mode")
+        }
+        #expect(OfflineOutbox(fileURL: paths.outboxFileURL).loadEntries().count == 1)
     }
 }

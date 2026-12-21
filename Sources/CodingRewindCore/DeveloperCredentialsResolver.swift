@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import CryptoKit
 import Darwin
 import Foundation
 import Security
@@ -295,6 +296,24 @@ public enum DeveloperCredentialsResolver {
         timeoutSeconds: TimeInterval = 10.0,
         executableValidator: ExecutableValidator = isTrustedOnePasswordCLI
     ) -> TokenResolution {
+        resolveToken(
+            paths: paths,
+            environment: environment,
+            bundledDeveloperCredentialsURL: bundledDeveloperCredentialsURL,
+            timeoutSeconds: timeoutSeconds,
+            executableValidator: executableValidator,
+            keychainTokenReader: KeychainTokenStore.resolveToken
+        )
+    }
+
+    static func resolveToken(
+        paths: StoragePaths,
+        environment: [String: String],
+        bundledDeveloperCredentialsURL: URL?,
+        timeoutSeconds: TimeInterval,
+        executableValidator: ExecutableValidator,
+        keychainTokenReader: MemosCredentialProvider.KeychainTokenReader
+    ) -> TokenResolution {
         if let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !envToken.isEmpty {
             return .resolved(envToken)
@@ -334,7 +353,8 @@ public enum DeveloperCredentialsResolver {
             }
         }
 
-        if let keychainToken = KeychainTokenStore.resolveToken(environment: environment) {
+        if let keychainToken = keychainTokenReader(environment)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !keychainToken.isEmpty {
             return .resolved(keychainToken)
         }
         return .missing
@@ -441,5 +461,122 @@ public enum DeveloperCredentialsResolver {
     private static func fileOrSymlinkExists(atPath path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0
+    }
+}
+
+/// A configured endpoint can have missing credentials or a failed developer lookup.
+/// Only a missing endpoint produces a nil request.
+package struct MemosCredentialContext: Sendable {
+    package let baseURL: URL
+    package let resolution: DeveloperCredentialsResolver.TokenResolution
+
+    func requiredToken() throws -> String {
+        switch resolution {
+        case .resolved(let token): return token
+        case .missing: throw RewindError.missingCredentials
+        case .developerCredentialsFailed(let failure): throw failure
+        }
+    }
+}
+
+package struct MemosCredentialProvider: Sendable {
+    package typealias KeychainTokenReader = @Sendable ([String: String]) -> String?
+
+    let paths: StoragePaths
+    let environment: [String: String]
+    let bundledURL: URL?
+    let timeoutSeconds: TimeInterval
+    private let executableValidator: DeveloperCredentialsResolver.ExecutableValidator
+    private let keychainTokenReader: KeychainTokenReader
+    private enum Source: Sendable {
+        case live
+        case fixed(MemosCredentialContext?)
+    }
+
+    private var source: Source
+
+    package init(
+        paths: StoragePaths,
+        environment: [String: String],
+        bundledURL: URL? = nil,
+        timeoutSeconds: TimeInterval = 10,
+        executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI,
+        keychainTokenReader: @escaping KeychainTokenReader = KeychainTokenStore.resolveToken
+    ) {
+        self.paths = paths
+        self.environment = environment
+        self.bundledURL = bundledURL
+        self.timeoutSeconds = timeoutSeconds
+        self.executableValidator = executableValidator
+        self.keychainTokenReader = keychainTokenReader
+        self.source = .live
+    }
+
+    package var baseURL: URL? { paths.resolveMemosBaseURL(environment: environment) }
+
+    package var usesKeychain: Bool {
+        let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !envToken.isEmpty { return false }
+        if environment[StoragePaths.qaEnvironmentKey] == "1" { return true }
+        if bundledURL != nil { return false }
+        let url = paths.developerCredentialsFileURL
+        var metadata = stat()
+        return lstat(url.path, &metadata) != 0 && !FileManager.default.fileExists(atPath: url.path)
+    }
+
+    package func fixed(_ context: MemosCredentialContext?) -> Self {
+        var copy = self
+        copy.source = .fixed(context)
+        return copy
+    }
+
+    func request() -> MemosCredentialContext? {
+        switch source {
+        case .fixed(let context): return context
+        case .live: return baseURL.map { request(for: $0) }
+        }
+    }
+
+    package func request(for url: URL, cachedToken: String? = nil) -> MemosCredentialContext {
+        let resolution = cachedToken.map(DeveloperCredentialsResolver.TokenResolution.resolved)
+            ?? DeveloperCredentialsResolver.resolveToken(
+                paths: paths, environment: environment, bundledDeveloperCredentialsURL: bundledURL,
+                timeoutSeconds: timeoutSeconds, executableValidator: executableValidator,
+                keychainTokenReader: keychainTokenReader
+            )
+        return MemosCredentialContext(baseURL: url, resolution: resolution)
+    }
+
+    package func keychainSessionFingerprint(for resolution: DeveloperCredentialsResolver.TokenResolution) -> String {
+        let suffix: String
+        if case .resolved(let token) = resolution {
+            suffix = SHA256.hash(data: Data(token.utf8)).description
+        } else {
+            suffix = "missing"
+        }
+        return "\(fingerprint):\(suffix)"
+    }
+
+    // The GUI already handled developer credentials at bootstrap. Never retry op here.
+    func guiRequest() -> MemosCredentialContext? {
+        let resolution = keychainTokenReader(environment)
+            .flatMap { token in
+                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            .map(DeveloperCredentialsResolver.TokenResolution.resolved) ?? .missing
+        return baseURL.map { MemosCredentialContext(baseURL: $0, resolution: resolution) }
+    }
+
+    package var fingerprint: String {
+        let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !envToken.isEmpty { return SHA256.hash(data: Data(envToken.utf8)).description }
+        if environment[StoragePaths.qaEnvironmentKey] == "1" { return "qa:keychain" }
+        let url = bundledURL ?? paths.developerCredentialsFileURL
+        var metadata = stat()
+        guard lstat(url.path, &metadata) == 0 else { return "keychain" }
+        return "\(url.path):\(metadata.st_mtimespec.tv_sec):\(metadata.st_mtimespec.tv_nsec):\(metadata.st_size):\(metadata.st_ctimespec.tv_sec):\(metadata.st_ctimespec.tv_nsec)"
     }
 }

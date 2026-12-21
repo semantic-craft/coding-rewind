@@ -73,6 +73,38 @@ struct BackendConsolidationSlice2Tests {
     }
 
     @Test @MainActor
+    func captureResponsePreservesAnotherWritersPendingDelete() async throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".test-data/w2a-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = try StoragePaths(dataDirectoryURL: root)
+        let otherWriter = PendingRemoteDeleteStore(paths: paths)
+        let (url, client) = fixture { url in
+            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "memoId" }?.value ?? "saved"
+            do {
+                try otherWriter.record(id)
+                return try JSONEncoder().encode(MemoWireDTO(
+                    name: "memos/\(id)", content: "#rewind/ready #source/macos\n\nfixture"
+                ))
+            } catch {
+                Issue.record(error)
+                return Data()
+            }
+        }
+        defer { cleanup(url) }
+        let coordinator = try AppCoordinator(
+            paths: paths, environment: environment(url), memosClient: client, capturer: Slice2Capturer()
+        )
+        guard case .saved(let id, _) = await coordinator.captureSelection() else {
+            Issue.record("Expected a successful capture")
+            return
+        }
+        #expect(try otherWriter.load().contains(id))
+    }
+
+    @Test @MainActor
     func placeWorkspaceScansMemosOnce() async throws {
         let ref = try #require(PlaceRef(tag: "project/swift"))
         let requests = OSAllocatedUnfairLock(initialState: 0)

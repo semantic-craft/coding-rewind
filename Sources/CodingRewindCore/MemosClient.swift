@@ -155,6 +155,28 @@ public struct MemosClient: Sendable {
         fallbackCreatedAt: Date = Date(),
         original: ClipOriginal? = nil
     ) async throws -> RewindCard {
+        try await createClip(
+            clientClipId: clientClipId,
+            content: content,
+            contextComment: contextComment,
+            baseURL: baseURL,
+            token: token,
+            fallbackCreatedAt: fallbackCreatedAt,
+            original: original,
+            onRemoteMemoCreated: nil
+        )
+    }
+
+    func createClip(
+        clientClipId: String,
+        content: String,
+        contextComment: String?,
+        baseURL: URL,
+        token: String,
+        fallbackCreatedAt: Date = Date(),
+        original: ClipOriginal? = nil,
+        onRemoteMemoCreated: (@Sendable (String) -> Void)?
+    ) async throws -> RewindCard {
         guard MemosWireFormat.isValidMemoID(clientClipId) else {
             throw RewindError.invalidClipID(clientClipId)
         }
@@ -175,7 +197,13 @@ public struct MemosClient: Sendable {
         let visibility: String?
 
         if (200..<300).contains(status) {
-            let dto = try JSONDecoder().decode(MemoWireDTO.self, from: data)
+            let dto: MemoWireDTO
+            do {
+                dto = try JSONDecoder().decode(MemoWireDTO.self, from: data)
+            } catch {
+                onRemoteMemoCreated?(clientClipId)
+                throw error
+            }
             serverId = Self.parseServerMemoID(from: dto.name) ?? (dto.name.isEmpty ? clientClipId : dto.name)
             createdDate = dto.createTime.flatMap(MemosWireFormat.parseISO8601) ?? fallbackCreatedAt
             storedContent = dto.content.isEmpty ? content : dto.content
@@ -204,6 +232,9 @@ public struct MemosClient: Sendable {
         } else {
             throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
         }
+
+        let validatedServerID = (try? MemosWireFormat.normalizeSnippetID(serverId)) ?? clientClipId
+        onRemoteMemoCreated?(validatedServerID)
 
         let encodedServerID = try Self.encodedMemoPathComponent(from: serverId)
         if let comment = contextComment, !comment.isEmpty {
