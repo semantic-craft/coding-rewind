@@ -18,6 +18,7 @@ export const MAX_IMPORT_ITEMS = 500;
 export const VALID_COLORS = Object.freeze(['amber', 'blue', 'green', 'purple', 'rose']);
 
 const VALID_COLOR_SET = new Set(VALID_COLORS);
+const SNIPPET_ROLES = new Set(['question', 'claim', 'evidence', 'decision']);
 const ALLOWED_STATUS_FILTERS = new Set(['active', 'ready', 'pending', 'synthesized', 'all']);
 const ALLOWED_UPDATE_KEYS = new Set([
   'title',
@@ -151,6 +152,27 @@ export function extractSnippetColor(snippet) {
     }
   }
   return '';
+}
+
+function normalizeSnippetRole(value) {
+  if (typeof value !== 'string') return undefined;
+  const role = value.trim().toLowerCase();
+  return SNIPPET_ROLES.has(role) ? role : undefined;
+}
+
+function extractSnippetRole(item) {
+  // Match SnippetRecord: the first valid role tag wins over the decoded field.
+  if (Array.isArray(item.tags)) {
+    for (const tag of item.tags) {
+      if (typeof tag !== 'string') continue;
+      const match = /^#*role\/(\S+)$/i.exec(tag.trim());
+      const role = normalizeSnippetRole(match?.[1]);
+      if (role) return role;
+    }
+  }
+  return normalizeSnippetRole(item.snippetRole) ??
+    normalizeSnippetRole(item.snippet_role) ??
+    normalizeSnippetRole(item.role);
 }
 
 export function normalizeCustomTag(raw) {
@@ -414,6 +436,11 @@ function normalizeCreate(input) {
       );
     }
     fields.color = normColor;
+  }
+  if (input.snippetRole != null) {
+    const role = normalizeSnippetRole(input.snippetRole);
+    if (!role) throw makeValidationError('Invalid snippetRole');
+    fields.snippetRole = role;
   }
   const sourceRaw = input.sourcePlatform ?? input.source;
   if (sourceRaw !== undefined && sourceRaw !== null && String(sourceRaw).trim()) {
@@ -941,6 +968,8 @@ export async function importSnippets(rawPayload, { existingSnippets = [], create
     if (tags.length > 0) createInput.tags = tags;
     const itemColor = extractSnippetColor(item);
     if (itemColor) createInput.color = itemColor;
+    const snippetRole = extractSnippetRole(item);
+    if (snippetRole) createInput.snippetRole = snippetRole;
     if (typeof item.sourcePlatform === 'string' && item.sourcePlatform.trim()) {
       createInput.sourcePlatform = item.sourcePlatform;
     }

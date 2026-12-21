@@ -1034,7 +1034,7 @@ test('renderAuxPaneHtml UI wires live counts, filters, details/notes, place-safe
         sessionTopic: 'Topic 1',
         contextSummary: 'Summary 1',
         keywords: ['k1'],
-        tags: ['rewind/ready', 'source/antigravity', 'project/alpha', 'custom-a'],
+        tags: ['rewind/ready', 'source/antigravity', 'project/alpha', 'custom-a', '#RoLe/Claim', 'ROLE'],
         places: [{ kind: 'project', slug: 'alpha' }],
         sourceTitle: 'Workspace Chat',
         sourceURL: 'conversation://conv-ui',
@@ -1289,7 +1289,7 @@ test('renderAuxPaneHtml UI wires live counts, filters, details/notes, place-safe
   assert.equal(tagsField.value, 'custom-a');
   titleField.value = 'Edited Title';
   titleField.dispatch('input');
-  tagsField.value = 'custom-b project/should-be-ignored';
+  tagsField.value = 'custom-b project/should-be-ignored #role/evidence';
   tagsField.dispatch('input');
 
   const saveBtn = findAll(editPanel, (e) => e.getAttribute('data-action') === 'save-edit')[0];

@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
-import { buildPromptForSnippet, createCliBridge } from '../lib/cli-bridge.mjs';
+import { buildCreateArgs, buildPromptForSnippet, createCliBridge, exportSnippetsJson, importSnippets } from '../lib/cli-bridge.mjs';
 import { renderAuxPaneHtml, startWebUi } from '../lib/web-ui.mjs';
 
 function fakeCli(t, mode = 'mcp') {
@@ -124,6 +124,50 @@ test('update encodes typed MCP fields and equivalent CLI flags after handshake f
     'update', 'clip', '--session=A=B', '--context=', '--keywords=a,b,c',
     '--add-tag=One', '--add-tag=two', '--remove-tag=old', '--unarchive', '--clear-color', '--json',
   ]);
+});
+
+test('JSON round-trip encodes the knowledge role separately from the speaker on MCP and CLI', async (t) => {
+  const json = JSON.stringify(exportSnippetsJson([{
+    verbatimText: '  Original text\n', tags: ['#RoLe/ClAiM', 'custom'], messageAnchor: { role: 'assistant' },
+  }]));
+  const mcp = fakeCli(t);
+  const cli = fakeCli(t, 'cli');
+  for (const { bridge } of [mcp, cli]) {
+    const report = await importSnippets(json, { createSnippet: bridge.createSnippet });
+    assert.deepEqual(report.errors, []);
+    assert.equal(report.imported, 1);
+  }
+  assert.deepEqual(mcp.calls().at(-1).params, {
+    name: 'create_snippet',
+    arguments: { text: '  Original text\n', tags: ['custom'], snippet_role: 'claim', role: 'assistant' },
+  });
+  assert.deepEqual(cli.calls().at(-1).args, [
+    'create', '--stdin', '--tag=custom', '--snippet-role=claim', '--role=assistant', '--json',
+  ]);
+});
+
+test('JSON import accepts role fields and only valid namespaced tags, keeping speaker roles independent', async () => {
+  const json = JSON.stringify(exportSnippetsJson([
+    { verbatimText: 'a', role: 'Question', messageAnchor: { role: 'user' } },
+    { verbatimText: 'b', snippetRole: 'EVIDENCE', role: 'assistant' },
+    { verbatimText: 'c', snippet_role: 'decision' },
+    { verbatimText: 'd', tags: ['role/unknown', 'role/claim', 'role/question'], role: 'decision' },
+    { verbatimText: 'e', tags: ['claim', 'role', '#ROLE/user'], snippetRole: 'assistant', role: 'user' },
+  ]));
+  const inputs = [];
+  await importSnippets(json, { createSnippet: async input => inputs.push(input) });
+  assert.deepEqual(inputs, [
+    { text: 'a', snippetRole: 'question', role: 'user' },
+    { text: 'b', snippetRole: 'evidence', role: 'assistant' },
+    { text: 'c', snippetRole: 'decision' },
+    { text: 'd', snippetRole: 'claim' },
+    { text: 'e', tags: ['claim'], role: 'user' },
+  ]);
+});
+
+test('create validates the knowledge role independently of import', () => {
+  assert.throws(() => buildCreateArgs({ text: 'a', snippetRole: 'user' }), { statusCode: 400 });
+  assert.ok(buildCreateArgs({ text: 'a', snippetRole: 'Claim' }).args.includes('--snippet-role=claim'));
 });
 
 test('a lost MCP write response never triggers CLI replay', async (t) => {
