@@ -99,6 +99,15 @@ package struct SelectionGestureEvaluator: Equatable, Sendable {
         mouseDownModifierFlags = modifierFlags
     }
 
+    package mutating func seedMouseDownIfNeeded(
+        at point: CGPoint,
+        clickCount: Int = 1,
+        modifierFlags: NSEvent.ModifierFlags = []
+    ) {
+        guard mouseDownPoint == nil else { return }
+        recordMouseDown(at: point, clickCount: max(1, clickCount), modifierFlags: modifierFlags)
+    }
+
     package mutating func reset() {
         mouseDownPoint = nil
         mouseDownClickCount = 0
@@ -202,6 +211,11 @@ package enum SelectionPopupPhase: Equatable, Sendable {
     case ready(shortcutHint: String?)
     case saving
     case saved(offline: Bool)
+
+    package var isInteractive: Bool {
+        if case .ready = self { return true }
+        return false
+    }
 
     package func labelText(in language: AppLanguage) -> String {
         AppStrings.selectionPopupLabel(self, in: language)
@@ -651,7 +665,7 @@ public final class SelectionPopupPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        acceptsMouseMovedEvents = true
+        acceptsMouseMovedEvents = false
         ignoresMouseEvents = true
         level = .popUpMenu
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -690,6 +704,7 @@ public final class SelectionPopupPanel: NSPanel {
         onStash: @escaping @MainActor () -> Void
     ) {
         guard phase != .hidden else {
+            acceptsMouseMovedEvents = false
             ignoresMouseEvents = true
             orderOut(nil)
             return
@@ -720,7 +735,8 @@ public final class SelectionPopupPanel: NSPanel {
             height: pillSize.height + outset * 2
         )
         setFrame(panelFrame, display: true)
-        let isInteractive = if case .ready = phase { true } else { false }
+        let isInteractive = phase.isInteractive
+        acceptsMouseMovedEvents = isInteractive
         updateMousePassthrough(isInteractivePhase: isInteractive)
         orderFrontRegardless()
     }
@@ -830,11 +846,73 @@ struct SelectionPopupView: View {
 }
 
 @MainActor
+package protocol SelectionEventMonitoring: AnyObject {
+    func addGlobalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any?
+    func addLocalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any?
+    func removeMonitor(_ monitor: Any)
+}
+
+@MainActor
+private final class LiveSelectionEventMonitor: SelectionEventMonitoring {
+    static let shared = LiveSelectionEventMonitor()
+
+    func addGlobalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any? {
+        NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+            MainActor.assumeIsolated {
+                handler(event)
+            }
+        }
+    }
+
+    func addLocalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            MainActor.assumeIsolated {
+                handler(event)
+            }
+            return event
+        }
+    }
+
+    func removeMonitor(_ monitor: Any) {
+        NSEvent.removeMonitor(monitor)
+    }
+}
+
+@MainActor
 public final class SelectionPopupController {
+    private static let hostGestureEventMask: NSEvent.EventTypeMask = [
+        .leftMouseDown,
+        .rightMouseDown,
+        .otherMouseDown,
+        .leftMouseDragged,
+        .leftMouseUp,
+        .scrollWheel,
+        .keyDown,
+        .keyUp
+    ]
+
     private let appearance: AppAppearancePreferences
     private let shortcuts: AppShortcuts
     private let onTriggerCapture: @MainActor () async -> SelectionCaptureOutcome
     private let onPresentErrorHUD: @MainActor () -> Void
+    private let eventMonitor: any SelectionEventMonitoring
+    private let frontmostApplicationProvider: @MainActor () -> (pid: pid_t, bundleIdentifier: String?)?
+    private let mouseLocationProvider: @MainActor () -> CGPoint
+    private let pressedMouseButtonsProvider: @MainActor () -> Int
+    private let modifierFlagsProvider: @MainActor () -> NSEvent.ModifierFlags
+    private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
 
     private lazy var panel = SelectionPopupPanel(
         onStash: { [weak self] in
@@ -846,8 +924,12 @@ public final class SelectionPopupController {
         }
     )
     private var gestureEvaluator = SelectionGestureEvaluator()
-    private var eventMonitors: [Any] = []
+    private var hostGestureMonitor: Any?
+    private var visibleGlobalMouseMoveMonitor: Any?
+    private var visibleLocalMouseMoveMonitor: Any?
+    private var visibleLocalKeyDownMonitor: Any?
     private var workspaceObserver: NSObjectProtocol?
+    private var activeWhitelistedHost: SelectionPopupHost?
     private var probeTask: Task<Void, Never>?
     private var holdTask: Task<Void, Never>?
     private var anchorSelectionRect: CGRect?
@@ -857,6 +939,12 @@ public final class SelectionPopupController {
     private var isRunning = false
     private var observationGeneration: UInt64 = 0
     package private(set) var phase: SelectionPopupPhase = .hidden
+    package var hasHostGestureMonitor: Bool { hostGestureMonitor != nil }
+    package var hasVisibleMouseMoveMonitors: Bool {
+        visibleGlobalMouseMoveMonitor != nil || visibleLocalMouseMoveMonitor != nil
+    }
+    package var hasVisibleKeyMonitor: Bool { visibleLocalKeyDownMonitor != nil }
+    package var currentMouseDownPointForTesting: CGPoint? { gestureEvaluator.mouseDownPoint }
     public var language: AppLanguage {
         didSet {
             guard oldValue != language, phase != .hidden else { return }
@@ -869,6 +957,7 @@ public final class SelectionPopupController {
             ) { [weak self] in
                 self?.handleCapsuleClick()
             }
+            syncVisiblePanelMonitors()
         }
     }
 
@@ -876,18 +965,72 @@ public final class SelectionPopupController {
         phase != .hidden && panel.isVisible
     }
 
-    public init(
+    public convenience init(
         appearance: AppAppearancePreferences,
         shortcuts: AppShortcuts,
         language: AppLanguage = .zhHans,
         onTriggerCapture: @escaping @MainActor () async -> SelectionCaptureOutcome,
         onPresentErrorHUD: @escaping @MainActor () -> Void
     ) {
+        self.init(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            language: language,
+            onTriggerCapture: onTriggerCapture,
+            onPresentErrorHUD: onPresentErrorHUD,
+            eventMonitor: LiveSelectionEventMonitor.shared,
+            frontmostApplicationProvider: {
+                guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
+                    return nil
+                }
+                return (app.processIdentifier, app.bundleIdentifier)
+            },
+            mouseLocationProvider: { NSEvent.mouseLocation },
+            pressedMouseButtonsProvider: { NSEvent.pressedMouseButtons },
+            modifierFlagsProvider: { NSEvent.modifierFlags },
+            onProbeTriggeredForTesting: nil
+        )
+    }
+
+    package init(
+        appearance: AppAppearancePreferences,
+        shortcuts: AppShortcuts,
+        language: AppLanguage = .zhHans,
+        onTriggerCapture: @escaping @MainActor () async -> SelectionCaptureOutcome,
+        onPresentErrorHUD: @escaping @MainActor () -> Void,
+        eventMonitor: any SelectionEventMonitoring = LiveSelectionEventMonitor.shared,
+        frontmostApplicationProvider: @escaping @MainActor () -> (pid: pid_t, bundleIdentifier: String?)? = {
+            guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
+                return nil
+            }
+            return (app.processIdentifier, app.bundleIdentifier)
+        },
+        mouseLocationProvider: @escaping @MainActor () -> CGPoint = { NSEvent.mouseLocation },
+        pressedMouseButtonsProvider: @escaping @MainActor () -> Int = { NSEvent.pressedMouseButtons },
+        modifierFlagsProvider: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
+        onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)? = nil
+    ) {
         self.appearance = appearance
         self.shortcuts = shortcuts
         self.language = language
         self.onTriggerCapture = onTriggerCapture
         self.onPresentErrorHUD = onPresentErrorHUD
+        self.eventMonitor = eventMonitor
+        self.frontmostApplicationProvider = frontmostApplicationProvider
+        self.mouseLocationProvider = mouseLocationProvider
+        self.pressedMouseButtonsProvider = pressedMouseButtonsProvider
+        self.modifierFlagsProvider = modifierFlagsProvider
+        self.onProbeTriggeredForTesting = onProbeTriggeredForTesting
+    }
+
+    isolated deinit {
+        probeTask?.cancel()
+        holdTask?.cancel()
+        removeHostGestureMonitor()
+        removeVisiblePanelMonitors()
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+        }
     }
 
     public func start() {
@@ -895,88 +1038,6 @@ public final class SelectionPopupController {
         isRunning = true
         observationGeneration &+= 1
         observeAppearancePreference()
-        warmUpFrontmostApplicationIfNeeded()
-
-        let pointerDownMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: pointerDownMask, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleGlobalMouseDown(event)
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged, handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.cancelPendingProbe()
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleGlobalLeftMouseUp(event)
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.phase != .saving else { return }
-                self.hideImmediately()
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.panel.isVisible else { return }
-                self.syncPanelMousePassthrough()
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                if let self, self.panel.isVisible {
-                    self.syncPanelMousePassthrough()
-                }
-            }
-            return event
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleGlobalKeyDown(event)
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                if let self, self.isVisible {
-                    self.handleGlobalKeyDown(event)
-                }
-            }
-            return event
-        }) {
-            eventMonitors.append(monitor)
-        }
-
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyUp, handler: { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleGlobalKeyUp(event)
-            }
-        }) {
-            eventMonitors.append(monitor)
-        }
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -990,6 +1051,8 @@ public final class SelectionPopupController {
                 self?.handleApplicationActivation(activatedPID: activatedPID, bundleIdentifier: bundleIdentifier)
             }
         }
+
+        syncFrontmostHostAndMonitors(warmUpAccessibility: true)
     }
 
     public func stop() {
@@ -998,20 +1061,20 @@ public final class SelectionPopupController {
         cancelPendingProbe()
         holdTask?.cancel()
         holdTask = nil
-        for monitor in eventMonitors {
-            NSEvent.removeMonitor(monitor)
-        }
-        eventMonitors.removeAll()
+        removeHostGestureMonitor()
+        removeVisiblePanelMonitors()
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
             self.workspaceObserver = nil
         }
+        activeWhitelistedHost = nil
         gestureEvaluator.reset()
         phase = .hidden
         anchorSelectionRect = nil
         anchorReleasePoint = .zero
         anchorVerticalPlacement = .above
         anchorPID = nil
+        panel.acceptsMouseMovedEvents = false
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
     }
@@ -1025,8 +1088,10 @@ public final class SelectionPopupController {
         anchorReleasePoint = .zero
         anchorVerticalPlacement = .above
         anchorPID = nil
+        panel.acceptsMouseMovedEvents = false
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
+        removeVisiblePanelMonitors()
     }
 
     public func beginSavingInPlace() {
@@ -1062,9 +1127,12 @@ public final class SelectionPopupController {
     }
 
     package func handleApplicationActivation(activatedPID: pid_t?, bundleIdentifier: String? = nil) {
+        let host = SelectionPopupHost(bundleIdentifier: bundleIdentifier)
+        activeWhitelistedHost = host
+        syncHostGestureMonitors()
         if appearance.showsSelectionPopup,
            let activatedPID,
-           let host = SelectionPopupHost(bundleIdentifier: bundleIdentifier) {
+           let host {
             SelectionPopupAXProbe.warmUpAccessibilityIfNeeded(pid: activatedPID, host: host)
         }
         guard phase != .saving else { return }
@@ -1073,6 +1141,16 @@ public final class SelectionPopupController {
         }
         gestureEvaluator.reset()
         hideImmediately()
+        if host != nil,
+           isRunning,
+           appearance.showsSelectionPopup,
+           (pressedMouseButtonsProvider() & 1) != 0 {
+            gestureEvaluator.recordMouseDown(
+                at: mouseLocationProvider(),
+                clickCount: 1,
+                modifierFlags: modifierFlagsProvider()
+            )
+        }
     }
 
     package func showForTesting(
@@ -1089,14 +1167,114 @@ public final class SelectionPopupController {
         setPhase(.ready(shortcutHint: shortcutHint))
     }
 
-    private func warmUpFrontmostApplicationIfNeeded() {
-        guard appearance.showsSelectionPopup,
-              let frontmost = NSWorkspace.shared.frontmostApplication,
-              !frontmost.isTerminated,
-              let host = SelectionPopupHost(bundleIdentifier: frontmost.bundleIdentifier) else {
-            return
+    private func syncFrontmostHostAndMonitors(warmUpAccessibility: Bool) {
+        let frontmost = frontmostApplicationProvider()
+        let host = frontmost.flatMap { SelectionPopupHost(bundleIdentifier: $0.bundleIdentifier) }
+        activeWhitelistedHost = host
+        syncHostGestureMonitors()
+        syncVisiblePanelMonitors()
+        if warmUpAccessibility,
+           appearance.showsSelectionPopup,
+           let frontmost,
+           let host {
+            SelectionPopupAXProbe.warmUpAccessibilityIfNeeded(pid: frontmost.pid, host: host)
         }
-        SelectionPopupAXProbe.warmUpAccessibilityIfNeeded(pid: frontmost.processIdentifier, host: host)
+    }
+
+    private func syncHostGestureMonitors() {
+        let shouldMonitorHost = isRunning && appearance.showsSelectionPopup && activeWhitelistedHost != nil
+        if shouldMonitorHost {
+            guard hostGestureMonitor == nil else { return }
+            hostGestureMonitor = eventMonitor.addGlobalMonitor(matching: Self.hostGestureEventMask) { [weak self] event in
+                self?.handleGlobalHostEvent(event)
+            }
+        } else {
+            removeHostGestureMonitor()
+        }
+    }
+
+    private func removeHostGestureMonitor() {
+        if let monitor = hostGestureMonitor {
+            eventMonitor.removeMonitor(monitor)
+            hostGestureMonitor = nil
+        }
+    }
+
+    private func syncVisiblePanelMonitors() {
+        let shouldMonitorMouseMove = isRunning && panel.isVisible && phase.isInteractive
+        if shouldMonitorMouseMove {
+            if visibleGlobalMouseMoveMonitor == nil {
+                visibleGlobalMouseMoveMonitor = eventMonitor.addGlobalMonitor(matching: .mouseMoved) { [weak self] _ in
+                    guard let self, self.panel.isVisible else { return }
+                    self.syncPanelMousePassthrough()
+                }
+            }
+            if visibleLocalMouseMoveMonitor == nil {
+                visibleLocalMouseMoveMonitor = eventMonitor.addLocalMonitor(matching: .mouseMoved) { [weak self] _ in
+                    if let self, self.panel.isVisible {
+                        self.syncPanelMousePassthrough()
+                    }
+                }
+            }
+        } else {
+            removeVisibleMouseMoveMonitors()
+        }
+
+        let shouldMonitorLocalKey = isRunning && panel.isVisible && phase != .saving
+        if shouldMonitorLocalKey {
+            if visibleLocalKeyDownMonitor == nil {
+                visibleLocalKeyDownMonitor = eventMonitor.addLocalMonitor(matching: .keyDown) { [weak self] event in
+                    if let self, self.isVisible {
+                        self.handleGlobalKeyDown(event)
+                    }
+                }
+            }
+        } else {
+            removeVisibleKeyMonitor()
+        }
+    }
+
+    private func removeVisibleMouseMoveMonitors() {
+        if let monitor = visibleGlobalMouseMoveMonitor {
+            eventMonitor.removeMonitor(monitor)
+            visibleGlobalMouseMoveMonitor = nil
+        }
+        if let monitor = visibleLocalMouseMoveMonitor {
+            eventMonitor.removeMonitor(monitor)
+            visibleLocalMouseMoveMonitor = nil
+        }
+    }
+
+    private func removeVisibleKeyMonitor() {
+        if let monitor = visibleLocalKeyDownMonitor {
+            eventMonitor.removeMonitor(monitor)
+            visibleLocalKeyDownMonitor = nil
+        }
+    }
+
+    private func removeVisiblePanelMonitors() {
+        removeVisibleMouseMoveMonitors()
+        removeVisibleKeyMonitor()
+    }
+
+    private func handleGlobalHostEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            handleGlobalMouseDown(event)
+        case .leftMouseDragged:
+            handleGlobalLeftMouseDragged(event)
+        case .leftMouseUp:
+            handleGlobalLeftMouseUp(event)
+        case .scrollWheel:
+            guard phase != .saving else { return }
+            hideImmediately()
+        case .keyDown:
+            handleGlobalKeyDown(event)
+        case .keyUp:
+            handleGlobalKeyUp(event)
+        default:
+            break
+        }
     }
 
     private func handleCapsuleClick() {
@@ -1110,7 +1288,7 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalMouseDown(_ event: NSEvent) {
-        let location = NSEvent.mouseLocation
+        let location = mouseLocationProvider()
         if panel.isVisible && panel.interactiveFrame.contains(location) {
             return
         }
@@ -1134,8 +1312,18 @@ public final class SelectionPopupController {
         )
     }
 
+    private func handleGlobalLeftMouseDragged(_ event: NSEvent) {
+        cancelPendingProbe()
+        guard appearance.showsSelectionPopup else { return }
+        gestureEvaluator.seedMouseDownIfNeeded(
+            at: mouseLocationProvider(),
+            clickCount: max(1, event.clickCount),
+            modifierFlags: event.modifierFlags
+        )
+    }
+
     private func handleGlobalLeftMouseUp(_ event: NSEvent) {
-        let location = NSEvent.mouseLocation
+        let location = mouseLocationProvider()
         let sample = gestureEvaluator.evaluateMouseUp(
             at: location,
             clickCount: event.clickCount,
@@ -1156,8 +1344,7 @@ public final class SelectionPopupController {
             }
             return
         }
-        guard let frontmost = NSWorkspace.shared.frontmostApplication,
-              !frontmost.isTerminated,
+        guard let frontmost = frontmostApplicationProvider(),
               let host = SelectionPopupHost(bundleIdentifier: frontmost.bundleIdentifier) else {
             if phase != .saving {
                 hideImmediately()
@@ -1165,7 +1352,10 @@ public final class SelectionPopupController {
             return
         }
 
-        scheduleProbe(sample: sample, targetPID: frontmost.processIdentifier, host: host)
+        if onProbeTriggeredForTesting?(sample, frontmost.pid, host) == true {
+            return
+        }
+        scheduleProbe(sample: sample, targetPID: frontmost.pid, host: host)
     }
 
     private func scheduleProbe(
@@ -1183,8 +1373,8 @@ public final class SelectionPopupController {
             var outcome: SelectionPopupAXProbe.Outcome = .none
             for attempt in 0..<3 {
                 guard let self, !Task.isCancelled, self.appearance.showsSelectionPopup else { return }
-                guard let active = NSWorkspace.shared.frontmostApplication,
-                      active.processIdentifier == targetPID,
+                guard let active = self.frontmostApplicationProvider(),
+                      active.pid == targetPID,
                       SelectionPopupHost(bundleIdentifier: active.bundleIdentifier) == host else {
                     return
                 }
@@ -1252,8 +1442,8 @@ public final class SelectionPopupController {
     }
 
     private func syncPanelMousePassthrough() {
-        if case .ready = phase, panel.isVisible {
-            panel.updateMousePassthrough(isInteractivePhase: true)
+        if phase.isInteractive, panel.isVisible {
+            panel.updateMousePassthrough(mouseLocation: mouseLocationProvider(), isInteractivePhase: true)
         } else {
             panel.ignoresMouseEvents = true
         }
@@ -1267,8 +1457,7 @@ public final class SelectionPopupController {
         ) else {
             return
         }
-        guard let frontmost = NSWorkspace.shared.frontmostApplication,
-              !frontmost.isTerminated,
+        guard let frontmost = frontmostApplicationProvider(),
               let host = SelectionPopupHost(bundleIdentifier: frontmost.bundleIdentifier) else {
             return
         }
@@ -1278,7 +1467,10 @@ public final class SelectionPopupController {
             clickCount: 1,
             modifierFlags: event.modifierFlags
         )
-        scheduleProbe(sample: sample, targetPID: frontmost.processIdentifier, host: host)
+        if onProbeTriggeredForTesting?(sample, frontmost.pid, host) == true {
+            return
+        }
+        scheduleProbe(sample: sample, targetPID: frontmost.pid, host: host)
     }
 
     private func setPhase(_ nextPhase: SelectionPopupPhase) {
@@ -1294,6 +1486,7 @@ public final class SelectionPopupController {
         ) { [weak self] in
             self?.handleCapsuleClick()
         }
+        syncVisiblePanelMonitors()
     }
 
     private func scheduleHideAfterSavedHold() {
@@ -1324,8 +1517,10 @@ public final class SelectionPopupController {
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning, trackedGeneration == self.observationGeneration else { return }
                 if self.appearance.showsSelectionPopup {
-                    self.warmUpFrontmostApplicationIfNeeded()
+                    self.syncFrontmostHostAndMonitors(warmUpAccessibility: true)
                 } else {
+                    self.removeHostGestureMonitor()
+                    self.gestureEvaluator.reset()
                     self.hideImmediately()
                 }
                 self.observeAppearancePreference(generation: trackedGeneration)

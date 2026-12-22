@@ -437,3 +437,352 @@ struct SelectionPopupTests {
         }
     }
 }
+
+extension AppShortcutsTests {
+    @MainActor
+    private final class PopupTestState {
+        var frontmost: (pid: pid_t, bundleIdentifier: String?)?
+        var mouseLocation: CGPoint = CGPoint(x: 500, y: 500)
+        var pressedButtons: Int = 0
+        var probes: [(sample: SelectionGestureEvaluator.Sample, pid: pid_t, host: SelectionPopupHost)] = []
+
+        init(frontmost: (pid: pid_t, bundleIdentifier: String?)?) {
+            self.frontmost = frontmost
+        }
+    }
+
+    @Test func selectionPopupMonitorsStayUninstalledWhileIdleAndScopeMouseMovedToInteractivePanelLifecycle() async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (101, "com.apple.dt.Xcode"))
+
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .saved(cardID: "rw-1", sourceTitle: "ChatGPT") },
+            onPresentErrorHUD: {},
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { state.frontmost }
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        #expect(spyMonitor.activeGlobalMonitors.isEmpty)
+        #expect(spyMonitor.activeLocalMonitors.isEmpty)
+        #expect(!controller.hasHostGestureMonitor)
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(!controller.hasVisibleKeyMonitor)
+
+        state.frontmost = (202, "com.openai.codex")
+        controller.handleApplicationActivation(activatedPID: 202, bundleIdentifier: "com.openai.codex")
+        #expect(controller.hasHostGestureMonitor)
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(!controller.hasVisibleKeyMonitor)
+        #expect(spyMonitor.activeGlobalMonitors.count == 1)
+        #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
+        #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .mouseMoved))
+        #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .keyDown))
+
+        controller.showForTesting(anchorPID: 202)
+        #expect(controller.isVisible)
+        #expect(controller.hasVisibleMouseMoveMonitors)
+        #expect(controller.hasVisibleKeyMonitor)
+        #expect(spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
+        #expect(spyMonitor.hasActiveMonitor(kind: .local, matching: .mouseMoved))
+        #expect(spyMonitor.hasActiveMonitor(kind: .local, matching: .keyDown))
+
+        controller.beginSavingInPlace()
+        #expect(controller.phase == .saving)
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(!controller.hasVisibleKeyMonitor)
+        #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
+        #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .mouseMoved))
+
+        // Saving state survives scroll wheel and foreign activation while host monitor detaches on foreign app.
+        if let scrollEvent = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 1,
+            wheel1: -10,
+            wheel2: 0,
+            wheel3: 0
+        ).flatMap(NSEvent.init(cgEvent:)) {
+            spyMonitor.dispatchGlobal(scrollEvent)
+        }
+        #expect(controller.phase == .saving)
+
+        state.frontmost = (303, "com.google.Chrome")
+        controller.handleApplicationActivation(activatedPID: 303, bundleIdentifier: "com.google.Chrome")
+        #expect(controller.phase == .saving)
+        #expect(!controller.hasHostGestureMonitor)
+
+        controller.applyInPlaceCaptureOutcome(.saved(cardID: "rw-1", sourceTitle: "ChatGPT"))
+        #expect(controller.phase == .saved(offline: false))
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(controller.hasVisibleKeyMonitor)
+
+        controller.hideImmediately()
+        #expect(!controller.isVisible)
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(!controller.hasVisibleKeyMonitor)
+        #expect(spyMonitor.activeGlobalMonitors.isEmpty)
+        #expect(spyMonitor.activeLocalMonitors.isEmpty)
+
+        // Toggling showsSelectionPopup off/on dynamically reconciles host gesture monitors from frontmost app.
+        state.frontmost = (404, "com.google.antigravity")
+        controller.handleApplicationActivation(activatedPID: 404, bundleIdentifier: "com.google.antigravity")
+        #expect(controller.hasHostGestureMonitor)
+
+        appearance.setShowsSelectionPopup(false)
+        for _ in 0..<20 where controller.hasHostGestureMonitor {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.hasHostGestureMonitor)
+        #expect(spyMonitor.activeGlobalMonitors.isEmpty)
+        #expect(spyMonitor.activeLocalMonitors.isEmpty)
+
+        appearance.setShowsSelectionPopup(true)
+        for _ in 0..<20 where !controller.hasHostGestureMonitor {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.hasHostGestureMonitor)
+        #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
+
+        controller.stop()
+        #expect(spyMonitor.activeGlobalMonitors.isEmpty)
+        #expect(spyMonitor.activeLocalMonitors.isEmpty)
+    }
+
+    @Test func selectionPopupCrossWindowFirstClickAndDragSeedsMouseDownPointAndTriggersProbe() throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (101, "com.apple.Terminal"))
+
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .ignoredBusy },
+            onPresentErrorHUD: {},
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { state.frontmost },
+            mouseLocationProvider: { state.mouseLocation },
+            pressedMouseButtonsProvider: { state.pressedButtons },
+            modifierFlagsProvider: { [] },
+            onProbeTriggeredForTesting: { sample, pid, host in
+                state.probes.append((sample, pid, host))
+                return true
+            }
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        #expect(!controller.hasHostGestureMonitor)
+
+        // Scenario A: leftMouseDown happened BEFORE didActivateApplicationNotification, so the first
+        // event seen by our newly installed host monitor is leftMouseDragged.
+        state.frontmost = (505, "com.openai.codex")
+        state.pressedButtons = 0
+        controller.handleApplicationActivation(activatedPID: 505, bundleIdentifier: "com.openai.codex")
+        #expect(controller.hasHostGestureMonitor)
+        #expect(controller.currentMouseDownPointForTesting == nil)
+
+        state.mouseLocation = CGPoint(x: 500, y: 500)
+        let dragStart = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 1,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        spyMonitor.dispatchGlobal(dragStart)
+        #expect(controller.currentMouseDownPointForTesting == CGPoint(x: 500, y: 500))
+
+        // Subsequent drag events must preserve the initially seeded anchor point.
+        state.mouseLocation = CGPoint(x: 530, y: 500)
+        let dragMid = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 2,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1
+        ))
+        spyMonitor.dispatchGlobal(dragMid)
+        #expect(controller.currentMouseDownPointForTesting == CGPoint(x: 500, y: 500))
+
+        state.mouseLocation = CGPoint(x: 560, y: 500)
+        let dragEnd = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 3,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 3,
+            clickCount: 1,
+            pressure: 0
+        ))
+        spyMonitor.dispatchGlobal(dragEnd)
+
+        #expect(state.probes.count == 1)
+        #expect(state.probes[0].pid == 505)
+        #expect(state.probes[0].host == .chatGPTApp)
+        #expect(state.probes[0].sample.mouseDownPoint == CGPoint(x: 500, y: 500))
+        #expect(state.probes[0].sample.mouseUpPoint == CGPoint(x: 560, y: 500))
+        #expect(state.probes[0].sample.dragDistance == 60)
+        #expect(state.probes[0].sample.qualifies)
+
+        // Scenario B: didActivateApplicationNotification fires while primary button is held down,
+        // seeding mouseDownPoint immediately so even short remaining drags qualify while jittery clicks reject.
+        state.frontmost = (101, "com.apple.Terminal")
+        controller.handleApplicationActivation(activatedPID: 101, bundleIdentifier: "com.apple.Terminal")
+        #expect(!controller.hasHostGestureMonitor)
+
+        state.frontmost = (606, "com.google.GeminiMacOS")
+        state.mouseLocation = CGPoint(x: 600, y: 500)
+        state.pressedButtons = 1
+        controller.handleApplicationActivation(activatedPID: 606, bundleIdentifier: "com.google.GeminiMacOS")
+        #expect(controller.currentMouseDownPointForTesting == CGPoint(x: 600, y: 500))
+
+        state.mouseLocation = CGPoint(x: 612, y: 500)
+        state.pressedButtons = 0
+        let shortDragEnd = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 4,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 4,
+            clickCount: 1,
+            pressure: 0
+        ))
+        spyMonitor.dispatchGlobal(shortDragEnd)
+        #expect(state.probes.count == 2)
+        #expect(state.probes[1].host == .geminiApp)
+        #expect(state.probes[1].sample.dragDistance == 12)
+
+        // Scenario C: Plain single click to activate unfocused window (2pt jitter) must NOT qualify.
+        state.frontmost = (101, "com.apple.Terminal")
+        controller.handleApplicationActivation(activatedPID: 101, bundleIdentifier: "com.apple.Terminal")
+        state.frontmost = (606, "com.google.GeminiMacOS")
+        state.mouseLocation = CGPoint(x: 700, y: 500)
+        state.pressedButtons = 1
+        controller.handleApplicationActivation(activatedPID: 606, bundleIdentifier: "com.google.GeminiMacOS")
+        state.mouseLocation = CGPoint(x: 702, y: 501)
+        state.pressedButtons = 0
+        let jitterUp = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 5,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 5,
+            clickCount: 1,
+            pressure: 0
+        ))
+        spyMonitor.dispatchGlobal(jitterUp)
+        #expect(state.probes.count == 2)
+    }
+
+    @Test func selectionPopupStartInitializesHostMonitorImmediatelyWhenWhitelistedAppIsAlreadyFrontmost() {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .ignoredBusy },
+            onPresentErrorHUD: {},
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { (707, "com.google.antigravity") }
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        #expect(controller.hasHostGestureMonitor)
+        #expect(!controller.hasVisibleMouseMoveMonitors)
+        #expect(!controller.hasVisibleKeyMonitor)
+        #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
+        #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .mouseMoved))
+        #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .keyDown))
+    }
+}
+
+@MainActor
+private final class RecordingSelectionEventMonitor: SelectionEventMonitoring {
+    enum Kind: Equatable {
+        case global
+        case local
+    }
+
+    final class Token {
+        let kind: Kind
+        let mask: NSEvent.EventTypeMask
+        let handler: @MainActor (NSEvent) -> Void
+
+        init(kind: Kind, mask: NSEvent.EventTypeMask, handler: @escaping @MainActor (NSEvent) -> Void) {
+            self.kind = kind
+            self.mask = mask
+            self.handler = handler
+        }
+    }
+
+    private(set) var activeTokens: [Token] = []
+
+    var activeGlobalMonitors: [Token] { activeTokens.filter { $0.kind == .global } }
+    var activeLocalMonitors: [Token] { activeTokens.filter { $0.kind == .local } }
+
+    func hasActiveMonitor(kind: Kind, matching eventType: NSEvent.EventTypeMask) -> Bool {
+        activeTokens.contains { $0.kind == kind && !$0.mask.intersection(eventType).isEmpty }
+    }
+
+    func addGlobalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any? {
+        let token = Token(kind: .global, mask: mask, handler: handler)
+        activeTokens.append(token)
+        return token
+    }
+
+    func addLocalMonitor(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> Void
+    ) -> Any? {
+        let token = Token(kind: .local, mask: mask, handler: handler)
+        activeTokens.append(token)
+        return token
+    }
+
+    func removeMonitor(_ monitor: Any) {
+        guard let token = monitor as? Token else { return }
+        activeTokens.removeAll { $0 === token }
+    }
+
+    func dispatchGlobal(_ event: NSEvent) {
+        let eventMask = NSEvent.EventTypeMask(type: event.type)
+        for token in activeGlobalMonitors where !token.mask.intersection(eventMask).isEmpty {
+            token.handler(event)
+        }
+    }
+}

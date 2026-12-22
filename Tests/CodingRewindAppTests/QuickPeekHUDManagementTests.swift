@@ -942,4 +942,33 @@ extension AppShortcutsTests {
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(weakHostedView == nil)
     }
+
+    @Test func appDelegateUnifiedBackgroundRefreshLoadsHotStreamAndPlacesInSingleMemosScan() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+
+        let formatter = ISO8601DateFormatter()
+        let now = Date()
+        let clipDTO = MemoWireDTO(
+            name: "memos/rw-unified-1",
+            content: "#rewind/ready #source/macos #project/coding-rewind\n\nUnified refresh body",
+            createTime: formatter.string(from: now.addingTimeInterval(-60))
+        )
+        let placeDTO = MemoWireDTO(
+            name: "memos/rw-place-cr",
+            content: "#rewind/place #project/coding-rewind\n\n> **Title:** Coding Rewind\n\nProject place body",
+            createTime: formatter.string(from: now.addingTimeInterval(-120))
+        )
+        HUDManagementMockURLProtocol.setMemos([clipDTO, placeDTO], for: harness.suiteID)
+        HUDManagementMockURLProtocol.clearRecordedRequests(for: harness.suiteID)
+
+        await harness.delegate.runUnifiedRefresh(harness.coordinator)
+
+        let listRequests = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
+            .filter { $0.method == "GET" && $0.path == "/api/memos" }
+        #expect(listRequests.count == 1)
+        #expect(harness.coordinator.cards.map(\.id) == ["rw-unified-1"])
+        #expect(harness.coordinator.places.map(\.ref.tag) == ["project/coding-rewind"])
+        #expect(harness.coordinator.libraryRecords?.map(\.id) == ["rw-unified-1"])
+    }
 }

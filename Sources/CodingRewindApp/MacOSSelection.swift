@@ -119,20 +119,13 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
         }
         var backlink: URL?
         if let nativeObservation {
-            switch nativeObservation.host {
-            case .chatGPT:
-                if let direct = documentURL.flatMap({ NativeChatBacklink.conversationURL($0, host: .chatGPT) }) {
-                    backlink = direct
-                } else {
-                    backlink = await NativeChatBacklink.capture(
-                        host: .chatGPT, application: appElement, window: nativeObservation.window
-                    )
-                }
-            case .gemini:
-                backlink = await NativeChatBacklink.capture(
-                    host: nativeObservation.host, application: appElement, window: nativeObservation.window
-                )
-            }
+            backlink = await NativeChatBacklink.resolve(
+                host: nativeObservation.host,
+                bundleIdentifier: bundleID,
+                documentURL: documentURL,
+                application: appElement,
+                observation: nativeObservation
+            )
         }
         let nativeChat = nativeObservation?.result(app: appElement, selectedText: finalSelection, backlink: backlink)
         let boldRanges = nativeChat?.host == .gemini

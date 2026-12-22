@@ -95,4 +95,145 @@ struct DSHAppIntegrationTests {
         #expect(L10n.menuAttentionTitle(issues: [.activeHostPlugin(.dsh)], in: .zhHans) == "需要处理：DSH 插件待安装或修复…")
         #expect(L10n.menuAttentionTitle(issues: [.activeHostPlugin(.dsh)], in: .en) == "Needs Attention: DSH Plugin…")
     }
+
+    @Test("DSHCaptureBridgeWatcher does zero idle polling when DSH is not running while still draining via DispatchSource")
+    func watcherZeroIdlePollingWhenDSHNotRunning() async throws {
+        let root = try makeTestDir("dsh-watcher-idle")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: root.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: root.appendingPathComponent("Config", isDirectory: true)
+        )
+        @MainActor final class WatcherState {
+            var dshRunning = false
+            var handledIDs: [String] = []
+        }
+
+        let store = try DSHCaptureBridgeStore(dataDirectoryURL: paths.dataDirectoryURL)
+        let center = NotificationCenter()
+        let state = WatcherState()
+
+        let watcher = DSHCaptureBridgeWatcher(
+            store: store,
+            pollInterval: .milliseconds(15),
+            handler: { request in
+                state.handledIDs.append(request.captureId)
+                return DSHCaptureBridgeReceipt(
+                    captureId: request.captureId,
+                    state: .saved,
+                    clipId: "clip-\(request.captureId.prefix(6))",
+                    updatedAtMs: request.createdAtMs
+                )
+            },
+            isDSHRunningProvider: { _ in state.dshRunning },
+            workspaceNotificationCenter: center
+        )
+        watcher.start()
+        defer { watcher.stop() }
+
+        // Wait for initial startup drain, then observe that NO polling ticks occur while DSH is closed.
+        for _ in 0..<25 where watcher.drainPassCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(watcher.isDirectoryWatcherActive)
+        #expect(!watcher.isFallbackPollingActive)
+        let countAfterStartup = watcher.drainPassCount
+        #expect(countAfterStartup == 1)
+
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(watcher.drainPassCount == countAfterStartup)
+        #expect(!watcher.isFallbackPollingActive)
+
+        // Unrelated app launch must NOT start fallback polling.
+        watcher.handleApplicationLaunch(bundleIdentifier: "com.apple.Safari")
+        #expect(!watcher.isFallbackPollingActive)
+
+        // Even with DSH not running and zero polling, DispatchSource immediately drains a newly written request.
+        let captureID = UUID().uuidString
+        let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+        try store.submit(DSHCaptureBridgeRequest(
+            captureId: captureID,
+            text: "Event-driven drain without polling",
+            sessionId: "sess-ev-1",
+            sessionTitle: "Event Driven",
+            createdAtMs: nowMs,
+            expiresAtMs: nowMs + 30_000
+        ))
+        for _ in 0..<50 {
+            if (try? store.receipt(for: captureID)) != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(state.handledIDs == [captureID])
+        #expect((try? store.receipt(for: captureID))?.state == .saved)
+        #expect(!watcher.isFallbackPollingActive)
+
+        // Launching DSH turns on conditional fallback polling; terminating DSH stops it completely.
+        state.dshRunning = true
+        watcher.handleApplicationLaunch(bundleIdentifier: AppBundleID.dsh)
+        #expect(watcher.isFallbackPollingActive)
+        let beforePollTicks = watcher.drainPassCount
+        for _ in 0..<40 where watcher.drainPassCount <= beforePollTicks {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(watcher.drainPassCount > beforePollTicks)
+
+        state.dshRunning = false
+        watcher.handleApplicationTerminate(bundleIdentifier: AppBundleID.dsh, pid: 9001)
+        #expect(!watcher.isFallbackPollingActive)
+        try await Task.sleep(for: .milliseconds(30))
+        let countAfterTerminate = watcher.drainPassCount
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(watcher.drainPassCount == countAfterTerminate)
+    }
+
+    @Test("DSHCaptureBridgeWatcher fallback sweep drains requests while DSH is running even without directory watcher")
+    func watcherFallbackSweepDrainsWhenDSHIsRunning() async throws {
+        let root = try makeTestDir("dsh-watcher-fallback")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: root.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: root.appendingPathComponent("Config", isDirectory: true)
+        )
+        let store = try DSHCaptureBridgeStore(dataDirectoryURL: paths.dataDirectoryURL)
+        let center = NotificationCenter()
+
+        let watcher = DSHCaptureBridgeWatcher(
+            store: store,
+            pollInterval: .milliseconds(20),
+            handler: { request in
+                DSHCaptureBridgeReceipt(
+                    captureId: request.captureId,
+                    state: .saved,
+                    clipId: "clip-fallback",
+                    updatedAtMs: request.createdAtMs
+                )
+            },
+            isDSHRunningProvider: { _ in true },
+            workspaceNotificationCenter: center,
+            installDirectoryWatcherEnabled: false
+        )
+        watcher.start()
+        defer { watcher.stop() }
+
+        #expect(!watcher.isDirectoryWatcherActive)
+        #expect(watcher.isFallbackPollingActive)
+
+        let captureID = UUID().uuidString
+        let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+        try store.submit(DSHCaptureBridgeRequest(
+            captureId: captureID,
+            text: "Fallback sweep clip while DSH runs",
+            sessionId: "sess-fb-1",
+            sessionTitle: "Fallback",
+            createdAtMs: nowMs,
+            expiresAtMs: nowMs + 30_000
+        ))
+        for _ in 0..<50 {
+            if (try? store.receipt(for: captureID)) != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect((try? store.receipt(for: captureID))?.state == .saved)
+    }
 }

@@ -3,12 +3,203 @@
 import AppKit
 import ApplicationServices
 import CodingRewindCore
+import CryptoKit
+import Foundation
 
 @MainActor
 enum NativeChatBacklink {
+    package struct SessionKey: Hashable, Sendable {
+        package let bundleIdentifier: String
+        package let windowIdentity: String
+        package let title: String
+        package let firstMessageFingerprint: String?
+
+        package init?(
+            bundleIdentifier: String,
+            host: NativeChatHost,
+            windowIdentity: String,
+            title: String?,
+            firstMessageFingerprint: String?
+        ) {
+            let normalizedBundle = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalizedBundle.isEmpty else { return nil }
+            let normalizedTitle = NativeChatAXCapture.title(host: host, windowTitle: title)
+            let trimmedFingerprint = firstMessageFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveFingerprint = (trimmedFingerprint?.isEmpty == false) ? trimmedFingerprint : nil
+
+            let genericTitle = host == .chatGPT ? "ChatGPT" : "Gemini"
+            let hasSpecificTitle = !normalizedTitle.isEmpty && normalizedTitle != genericTitle
+            guard effectiveFingerprint != nil || hasSpecificTitle else {
+                return nil
+            }
+
+            let trimmedWindow = windowIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.bundleIdentifier = normalizedBundle
+            self.windowIdentity = trimmedWindow.isEmpty ? normalizedTitle : trimmedWindow
+            self.title = normalizedTitle
+            self.firstMessageFingerprint = effectiveFingerprint
+        }
+    }
+
+    @MainActor
+    package final class SessionURLCache {
+        package static let defaultTTL: TimeInterval = 30 * 60
+        package static let defaultMaxEntries: Int = 64
+        package static let shared = SessionURLCache()
+
+        private struct Entry {
+            let url: URL
+            let host: NativeChatHost
+            let expiresAt: Date
+            var lastAccessedAt: Date
+        }
+
+        private let ttl: TimeInterval
+        private let maxEntries: Int
+        private var entries: [SessionKey: Entry] = [:]
+
+        package init(ttl: TimeInterval = defaultTTL, maxEntries: Int = defaultMaxEntries) {
+            self.ttl = max(0, ttl)
+            self.maxEntries = max(1, maxEntries)
+        }
+
+        package var count: Int {
+            entries.count
+        }
+
+        package func lookup(for key: SessionKey, host: NativeChatHost, now: Date = Date()) -> URL? {
+            guard var entry = entries[key] else { return nil }
+            guard entry.host == host, now < entry.expiresAt else {
+                entries.removeValue(forKey: key)
+                return nil
+            }
+            entry.lastAccessedAt = now
+            entries[key] = entry
+            return entry.url
+        }
+
+        package func store(_ url: URL, for key: SessionKey, host: NativeChatHost, now: Date = Date()) {
+            guard ttl > 0,
+                  let validated = NativeChatBacklink.conversationURL(url.absoluteString, host: host) else {
+                return
+            }
+            pruneExpired(now: now)
+            entries[key] = Entry(
+                url: validated,
+                host: host,
+                expiresAt: now.addingTimeInterval(ttl),
+                lastAccessedAt: now
+            )
+            if entries.count > maxEntries,
+               let oldestKey = entries.min(by: { $0.value.lastAccessedAt < $1.value.lastAccessedAt })?.key {
+                entries.removeValue(forKey: oldestKey)
+            }
+        }
+
+        package func removeAll() {
+            entries.removeAll()
+        }
+
+        private func pruneExpired(now: Date) {
+            entries = entries.filter { now < $0.value.expiresAt }
+        }
+    }
+
     private struct BrowserTab {
         let id: Int32
         let url: String
+    }
+
+    package static func firstMessageFingerprint(
+        from entries: [NativeConversationSnapshot.Entry]
+    ) -> String? {
+        for entry in entries {
+            guard case .message(let message) = entry else { continue }
+            let normalized = message.renderedText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty else { continue }
+            let canonical = "\(message.role.rawValue)\u{0}\(normalized)"
+            let digest = SHA256.hash(data: Data(canonical.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
+        return nil
+    }
+
+    static func windowIdentity(for window: AXUIElement) -> String {
+        if let windowNumber = AXSupport.int(window, "AXWindowNumber") {
+            return "win:\(windowNumber)"
+        }
+        if let identifier = AXSupport.identifier(window)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !identifier.isEmpty {
+            return "id:\(identifier)"
+        }
+        return "ax:\(CFHash(window))"
+    }
+
+    static func makeSessionKey(
+        bundleIdentifier: String,
+        observation: NativeChatAXCapture.Observation
+    ) -> SessionKey? {
+        SessionKey(
+            bundleIdentifier: bundleIdentifier,
+            host: observation.host,
+            windowIdentity: windowIdentity(for: observation.window),
+            title: observation.title,
+            firstMessageFingerprint: firstMessageFingerprint(from: observation.messages.map(\.entry))
+        )
+    }
+
+    static func resolve(
+        host: NativeChatHost,
+        bundleIdentifier: String,
+        documentURL: String?,
+        application: AXUIElement,
+        observation: NativeChatAXCapture.Observation,
+        cache: SessionURLCache = .shared,
+        now: Date = Date()
+    ) async -> URL? {
+        let passiveDocumentURL = documentURL ?? AXSupport.string(observation.window, kAXDocumentAttribute)
+        let sessionKey = makeSessionKey(bundleIdentifier: bundleIdentifier, observation: observation)
+        return await resolve(
+            host: host,
+            documentURL: passiveDocumentURL,
+            sessionKey: sessionKey,
+            cache: cache,
+            now: now,
+            activeCapture: {
+                await capture(host: host, application: application, window: observation.window)
+            }
+        )
+    }
+
+    package static func resolve(
+        host: NativeChatHost,
+        documentURL: String?,
+        sessionKey: SessionKey?,
+        cache: SessionURLCache,
+        now: Date = Date(),
+        activeCapture: @MainActor () async -> URL?
+    ) async -> URL? {
+        if let direct = documentURL.flatMap({ conversationURL($0, host: host) }) {
+            if let sessionKey {
+                cache.store(direct, for: sessionKey, host: host, now: now)
+            }
+            return direct
+        }
+
+        if let sessionKey, let cached = cache.lookup(for: sessionKey, host: host, now: now) {
+            return cached
+        }
+
+        guard let captured = await activeCapture(),
+              let validated = conversationURL(captured.absoluteString, host: host) else {
+            return nil
+        }
+        if let sessionKey {
+            cache.store(validated, for: sessionKey, host: host, now: now)
+        }
+        return validated
     }
 
     static func capture(host: NativeChatHost, application: AXUIElement, window: AXUIElement) async -> URL? {

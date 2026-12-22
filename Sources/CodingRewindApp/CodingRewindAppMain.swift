@@ -622,10 +622,15 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
     private func refreshHotStreamInBackground() {
         guard let coord = coordinator else { return }
         Task { @MainActor [weak self] in
-            await coord.refresh()
-            self?.statusItemController?.refreshIcon()
-            await coord.refreshPlaceLibrary()
+            await self?.runUnifiedRefresh(coord)
         }
+    }
+
+    package func runUnifiedRefresh(_ coord: AppCoordinator) async {
+        // Post-merge seam (@core-perf / @verifier): replace `refreshLibraryWorkspace()`
+        // with `refresh(includeLibrary: true)` once `AppCoordinator.refresh(includeLibrary:)` is public.
+        await coord.refreshLibraryWorkspace()
+        statusItemController?.refreshIcon()
     }
 
     public static func stageBundledCLIBinaryIfAvailable(

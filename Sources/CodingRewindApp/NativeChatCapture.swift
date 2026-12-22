@@ -87,7 +87,7 @@ enum NativeChatAXCapture {
         return nil
     }
 
-    static func title(host: NativeChatHost, windowTitle: String?) -> String {
+    nonisolated static func title(host: NativeChatHost, windowTitle: String?) -> String {
         var title = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if host == .gemini, title.hasPrefix("Gemini - ") {
             title = String(title.dropFirst("Gemini - ".count))
