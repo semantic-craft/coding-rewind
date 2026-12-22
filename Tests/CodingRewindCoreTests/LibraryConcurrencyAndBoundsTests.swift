@@ -94,6 +94,8 @@ private actor PatchConcurrencyGate {
     private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
     private var secondGetWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var getWaitGeneration = 0
+    private var completedGetWaitGenerations: Set<Int> = []
 
     func recordGet() {
         guard firstPatchEntered && !firstPatchReleased else { return }
@@ -130,9 +132,11 @@ private actor PatchConcurrencyGate {
 
     func waitBrieflyForConcurrentGet(milliseconds: Int = 80) async -> Bool {
         if getCountAfterFirstPatch > 0 { return true }
+        getWaitGeneration += 1
+        let generation = getWaitGeneration
         return await withTaskGroup(of: Bool.self) { group in
             group.addTask {
-                await self.waitForConcurrentGet()
+                await self.waitForConcurrentGet(generation: generation)
             }
             group.addTask {
                 try? await Task.sleep(for: .milliseconds(milliseconds))
@@ -140,19 +144,27 @@ private actor PatchConcurrencyGate {
             }
             let result = await group.next() ?? false
             group.cancelAll()
-            self.cancelPendingSecondGetWaiters()
+            self.cancelPendingSecondGetWaiters(generation: generation)
             return result
         }
     }
 
-    private func waitForConcurrentGet() async -> Bool {
+    private func waitForConcurrentGet(generation: Int) async -> Bool {
         if getCountAfterFirstPatch > 0 { return true }
+        if completedGetWaitGenerations.contains(generation) || Task.isCancelled { return false }
         return await withCheckedContinuation { continuation in
-            secondGetWaiters.append(continuation)
+            if getCountAfterFirstPatch > 0 {
+                continuation.resume(returning: true)
+            } else if completedGetWaitGenerations.contains(generation) || Task.isCancelled {
+                continuation.resume(returning: false)
+            } else {
+                secondGetWaiters.append(continuation)
+            }
         }
     }
 
-    private func cancelPendingSecondGetWaiters() {
+    private func cancelPendingSecondGetWaiters(generation: Int) {
+        completedGetWaitGenerations.insert(generation)
         let waiters = secondGetWaiters
         secondGetWaiters.removeAll()
         for waiter in waiters {

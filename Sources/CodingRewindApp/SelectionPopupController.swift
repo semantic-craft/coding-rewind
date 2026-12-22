@@ -1267,6 +1267,9 @@ public final class SelectionPopupController {
             handleGlobalLeftMouseUp(event)
         case .scrollWheel:
             guard phase != .saving else { return }
+            if phase == .hidden && !panel.isVisible && probeTask == nil && holdTask == nil {
+                return
+            }
             hideImmediately()
         case .keyDown:
             handleGlobalKeyDown(event)
