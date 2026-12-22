@@ -26,5 +26,20 @@
     "purple",
     "rose"
   ],
+  "roleTagPrefix": "role/",
+  "roles": [
+    "question",
+    "claim",
+    "evidence",
+    "decision"
+  ],
+  "linkLinePrefix": "> **Link:**",
+  "linkKinds": [
+    "supports",
+    "contradicts",
+    "answers",
+    "supersedes",
+    "derives-from"
+  ],
   "anchorCommentPrefix": "<!-- rewind-anchor:"
 }

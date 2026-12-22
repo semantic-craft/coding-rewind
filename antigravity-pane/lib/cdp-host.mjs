@@ -192,12 +192,16 @@ export function startCdpHost({
   connect = connectCdp,
   fetchImpl = fetch,
   pollIntervalMs = 3500,
+  autoStart = true,
   env = process.env,
 } = {}) {
   const activePortFile = devToolsPortFile({ portFile, env });
   const clients = new Map();
   let stopped = false;
   let polling = false;
+  let activePollPromise = null;
+  let autoPollEnabled = Boolean(autoStart);
+  let timer = null;
   let debugPortFound = false;
   let lastError = '';
   let lastStatus = '';
@@ -360,109 +364,144 @@ export function startCdpHost({
     }
   };
 
-  const poll = async () => {
-    if (stopped || polling) return;
+  const poll = () => {
+    if (stopped) return Promise.resolve();
+    if (polling && activePollPromise) return activePollPromise;
     polling = true;
-    try {
-      let port;
+    activePollPromise = (async () => {
       try {
-        port = parseDebugPort(activePortFile);
-      } catch (err) {
-        debugPortFound = false;
-        lastError = err?.message || 'DevToolsActivePort not found';
-        reportStatus('waiting-debug-port');
-        return;
-      }
-
-      const res = await fetchImpl(`http://127.0.0.1:${port}/json/list`, {
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!res || res.ok === false) {
-        throw new Error(`CDP list request failed (${res?.status ?? 'unknown'})`);
-      }
-      const targets = await res.json();
-      if (!Array.isArray(targets)) {
-        throw new Error('Invalid CDP targets payload');
-      }
-
-      debugPortFound = true;
-      lastError = '';
-
-      const hubs = targets.filter(
-        (t) =>
-          isHubTarget(t) ||
-          (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin)
-      );
-
-      for (const target of hubs) {
-        if (stopped) break;
-        let client = clients.get(target.id);
+        let port;
         try {
-          const targetOrigin = new URL(target.url).origin;
-          if (client && (client.origin !== targetOrigin || client.endpoint !== target.webSocketDebuggerUrl)) {
-            closeClientSafely(client);
-            clients.delete(target.id);
-            client = null;
-          }
-          if (!client) {
-            await attach(target);
-          } else {
-            client.title = String(target.title || client.title || '');
-            client.url = target.url || client.url;
-            const checkRes = await client.send('Runtime.evaluate', {
-              expression: `location.origin===${JSON.stringify(client.origin)}&&(!globalThis.__codingRewind||globalThis.__codingRewind.version!==${JSON.stringify(version)}||globalThis.__codingRewind.status?.healthy===false)&&!globalThis.__codingRewindBootPending&&document.readyState!=='loading'`,
-              returnByValue: true,
-            });
-            if (checkRes?.result?.value === true) {
-              const source = readWrappedSource(client.origin);
-              const reinject = await client.send('Runtime.evaluate', { expression: source });
-              if (reinject?.exceptionDetails) {
-                throw new Error(reinject.exceptionDetails.text || 'Reinject failed');
+          port = parseDebugPort(activePortFile);
+        } catch (err) {
+          debugPortFound = false;
+          lastError = err?.message || 'DevToolsActivePort not found';
+          reportStatus('waiting-debug-port');
+          return;
+        }
+
+        const res = await fetchImpl(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!res || res.ok === false) {
+          throw new Error(`CDP list request failed (${res?.status ?? 'unknown'})`);
+        }
+        const targets = await res.json();
+        if (!Array.isArray(targets)) {
+          throw new Error('Invalid CDP targets payload');
+        }
+
+        debugPortFound = true;
+        lastError = '';
+
+        const hubs = targets.filter(
+          (t) =>
+            isHubTarget(t) ||
+            (isLoopbackHttpsPage(t) && clients.get(t.id)?.origin === new URL(t.url).origin)
+        );
+
+        for (const target of hubs) {
+          if (stopped) break;
+          let client = clients.get(target.id);
+          try {
+            const targetOrigin = new URL(target.url).origin;
+            if (client && (client.origin !== targetOrigin || client.endpoint !== target.webSocketDebuggerUrl)) {
+              closeClientSafely(client);
+              clients.delete(target.id);
+              client = null;
+            }
+            if (!client) {
+              await attach(target);
+            } else {
+              client.title = String(target.title || client.title || '');
+              client.url = target.url || client.url;
+              const checkRes = await client.send('Runtime.evaluate', {
+                expression: `location.origin===${JSON.stringify(client.origin)}&&(!globalThis.__codingRewind||globalThis.__codingRewind.version!==${JSON.stringify(version)}||globalThis.__codingRewind.status?.healthy===false)&&!globalThis.__codingRewindBootPending&&document.readyState!=='loading'`,
+                returnByValue: true,
+              });
+              if (checkRes?.result?.value === true) {
+                const source = readWrappedSource(client.origin);
+                const reinject = await client.send('Runtime.evaluate', { expression: source });
+                if (reinject?.exceptionDetails) {
+                  throw new Error(reinject.exceptionDetails.text || 'Reinject failed');
+                }
+                reportStatus(`reinjected:${target.id}`);
               }
-              reportStatus(`reinjected:${target.id}`);
+            }
+          } catch (err) {
+            lastError = err?.message || String(err);
+            const stale = clients.get(target.id);
+            if (stale) {
+              closeClientSafely(stale);
+              clients.delete(target.id);
             }
           }
-        } catch (err) {
-          lastError = err?.message || String(err);
-          const stale = clients.get(target.id);
-          if (stale) {
-            closeClientSafely(stale);
-            clients.delete(target.id);
+        }
+
+        const activeIds = new Set(hubs.map((t) => t.id));
+        for (const [id, client] of clients) {
+          if (!activeIds.has(id)) {
+            closeClientSafely(client);
+            clients.delete(id);
           }
         }
-      }
 
-      const activeIds = new Set(hubs.map((t) => t.id));
-      for (const [id, client] of clients) {
-        if (!activeIds.has(id)) {
-          closeClientSafely(client);
-          clients.delete(id);
+        if (hubs.length === 0) {
+          reportStatus('waiting-window');
         }
+      } catch (err) {
+        lastError = err?.message || String(err);
+        if (clients.size === 0) {
+          debugPortFound = false;
+        }
+        reportStatus('waiting-debug-port');
+      } finally {
+        polling = false;
+        activePollPromise = null;
       }
+    })();
+    return activePollPromise;
+  };
 
-      if (hubs.length === 0) {
-        reportStatus('waiting-window');
-      }
-    } catch (err) {
-      lastError = err?.message || String(err);
-      if (clients.size === 0) {
-        debugPortFound = false;
-      }
-      reportStatus('waiting-debug-port');
-    } finally {
-      polling = false;
+  const startPollTimer = () => {
+    if (stopped || timer || pollIntervalMs <= 0) return;
+    timer = setInterval(() => {
+      if (!stopped && autoPollEnabled) void poll();
+    }, pollIntervalMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
     }
   };
 
-  const timer = pollIntervalMs > 0 ? setInterval(() => { void poll(); }, pollIntervalMs) : null;
-  if (timer && typeof timer.unref === 'function') {
-    timer.unref();
+  const stopPollTimer = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const setPollingEnabled = async (enabled) => {
+    const next = Boolean(enabled);
+    autoPollEnabled = next;
+    if (stopped) return;
+    if (next) {
+      startPollTimer();
+      await poll();
+    } else {
+      stopPollTimer();
+    }
+  };
+
+  let initialPoll = Promise.resolve();
+  if (autoPollEnabled) {
+    startPollTimer();
+    initialPoll = poll();
   }
-  const initialPoll = poll();
 
   const stop = async () => {
     stopped = true;
-    if (timer) clearInterval(timer);
+    autoPollEnabled = false;
+    stopPollTimer();
     const snapshot = [...clients.values()];
     clients.clear();
     await Promise.all(
@@ -486,8 +525,20 @@ export function startCdpHost({
     );
   };
 
-  const health = async () => {
+  const ensureConnectedOnDemand = async () => {
     await initialPoll;
+    if (stopped) return;
+    if (clients.size === 0) {
+      await poll();
+    }
+  };
+
+  const health = async ({ probe = false } = {}) => {
+    if (probe && !stopped) {
+      await poll();
+    } else {
+      await initialPoll;
+    }
     if (stopped) {
       return {
         connected: false,
@@ -596,7 +647,7 @@ export function startCdpHost({
   };
 
   const jumpToSnippet = async (target) => {
-    await initialPoll;
+    await ensureConnectedOnDemand();
     if (stopped || clients.size === 0) {
       return { ok: false, jumped: false, unavailable: true, error: 'No connected Antigravity window' };
     }
@@ -635,7 +686,7 @@ export function startCdpHost({
   };
 
   const insertQuote = async (text) => {
-    await initialPoll;
+    await ensureConnectedOnDemand();
     if (stopped || clients.size === 0) {
       return { ok: false, inserted: false, unavailable: true, error: 'No connected Antigravity window' };
     }
@@ -734,6 +785,8 @@ export function startCdpHost({
   return {
     stop,
     check: poll,
+    setPollingEnabled,
+    isPollingEnabled: () => autoPollEnabled,
     health,
     jumpToSnippet,
     insertQuote,

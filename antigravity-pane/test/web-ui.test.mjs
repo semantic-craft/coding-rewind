@@ -299,10 +299,9 @@ test('webUi serves /preload.js, /api/snippets scope/search, /api/jump, /api/inse
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    assert.deepEqual(cliLog.slice(0, 6), [
+    assert.deepEqual(cliLog.slice(0, 5), [
       ['mcp'],
       ['list', '--window', '72h', '--json'],
-      ['list', '--window', '72h', '--conversation-id', 'conv-alpha', '--json'],
       ['list', '--window', '72h', '--json'],
       ['search', 'citation', '--window', '72h', '--json'],
       ['get', 'rw-1', '--json'],
@@ -1990,6 +1989,7 @@ test('GET /api/events enforces token auth, streams immediate snippets.changed SS
   let shutDown = false;
   try {
     await app.cdpHost.ready;
+    await app.cdpHost.check();
 
     assert.equal((await fetch(`${app.webUi.url}/api/events`)).status, 401);
     assert.equal(
@@ -2207,5 +2207,59 @@ test('pane-client assigns localized aria-label to filters, searchInput, and inli
     assert.deepEqual(readEditFieldAriaLabels(), zhEditFields);
   } finally {
     env.dispose();
+  }
+});
+
+test('GET /api/snippets?scope=current computes counts.all and filtered current items from a single listSnippets call when under limit', async () => {
+  const calls = [];
+  const snippets = [
+    {
+      id: 'sn-cur-2',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      sourceURL: 'conversation://conv-single',
+      verbatimText: 'Step 20',
+      createdAt: '2026-12-01T12:00:00Z',
+      messageAnchor: { stepIndex: 20, role: 'assistant' },
+    },
+    {
+      id: 'sn-other-1',
+      status: 'ready',
+      sourcePlatform: 'web',
+      sourceURL: 'https://example.com',
+      verbatimText: 'Other page',
+      createdAt: '2026-12-01T11:00:00Z',
+    },
+    {
+      id: 'sn-cur-1',
+      status: 'ready',
+      sourcePlatform: 'antigravity',
+      sourceURL: 'conversation://conv-single',
+      verbatimText: 'Step 5',
+      createdAt: '2026-12-01T10:00:00Z',
+      messageAnchor: { stepIndex: 5, role: 'user' },
+    },
+  ];
+  const ui = await startWebUi({
+    port: 0,
+    allowUnauthenticated: true,
+    host: { getActiveConversation: async () => ({ conversationId: 'conv-single' }) },
+    cliBridge: {
+      listSnippets: async (options) => {
+        calls.push(options);
+        return { snippets, resolution: { online: {} }, pendingOutboxCount: 0 };
+      },
+      searchSnippets: async () => ({ snippets: [] }),
+    },
+  });
+  try {
+    const res = await fetch(`${ui.url}/api/snippets?scope=current`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(calls.length, 1, 'scope=current under limit must make exactly ONE listSnippets call');
+    assert.deepEqual(json.counts, { current: 2, all: 3 });
+    assert.deepEqual(json.snippets.map((s) => s.id), ['sn-cur-1', 'sn-cur-2']);
+  } finally {
+    await ui.close();
   }
 });

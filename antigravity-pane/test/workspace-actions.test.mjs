@@ -638,7 +638,6 @@ test('startWebUi exposes workspace read/write routes, counts, filters, export/im
     assert.equal(curRes.status, 200);
     const curJson = await curRes.json();
     assert.deepEqual(cli.readCalls().slice(beforeSnippetCalls).map(({ args }) => args), [
-      ['list', '--window', 'all', '--conversation-id', 'conv-active', '--json'],
       ['list', '--window', 'all', '--json'],
     ]);
     assert.deepEqual(curJson.counts, { current: 1, all: 2 });

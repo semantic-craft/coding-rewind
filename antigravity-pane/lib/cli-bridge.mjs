@@ -16,9 +16,10 @@ export const DEFAULT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 export const MAX_IMPORT_ITEMS = 500;
 
 export const VALID_COLORS = Object.freeze(['amber', 'blue', 'green', 'purple', 'rose']);
+export const VALID_ROLES = Object.freeze(['question', 'claim', 'evidence', 'decision']);
 
 const VALID_COLOR_SET = new Set(VALID_COLORS);
-const SNIPPET_ROLES = new Set(['question', 'claim', 'evidence', 'decision']);
+const SNIPPET_ROLES = new Set(VALID_ROLES);
 const ALLOWED_STATUS_FILTERS = new Set(['active', 'ready', 'pending', 'synthesized', 'all']);
 const ALLOWED_UPDATE_KEYS = new Set([
   'title',
@@ -290,7 +291,7 @@ function normalizeTagArray(raw, fieldName) {
   return out;
 }
 
-function normalizeQueryFilters({ window, status, source, place, unplaced = false, color, conversationId, limit } = {}) {
+function normalizeQueryFilters({ window, status, source, place, unplaced = false, color, conversationId, limit, fresh = false } = {}) {
   const fields = {};
   if (typeof window === 'string' && window.trim()) {
     fields.window = window.trim();
@@ -337,6 +338,9 @@ function normalizeQueryFilters({ window, status, source, place, unplaced = false
       throw makeValidationError(`Invalid limit '${limit}'`);
     }
     fields.limit = num;
+  }
+  if (fresh === true) {
+    fields.fresh = true;
   }
   return fields;
 }
@@ -1079,6 +1083,7 @@ function toCliArgs(name, { id, query, text, note, ...fields }) {
       case 'archived': args.push(value ? '--archive' : '--unarchive'); break;
       case 'unplaced': args.push('--unplaced'); break;
       case 'clearColor': args.push('--clear-color'); break;
+      case 'fresh': if (value) args.push('--fresh'); break;
       case 'tags': for (const tag of value) args.push(`--tag=${tag}`); break;
       case 'addTags': for (const tag of value) args.push(`--add-tag=${tag}`); break;
       case 'removeTags': for (const tag of value) args.push(`--remove-tag=${tag}`); break;
@@ -1394,17 +1399,70 @@ export function createCliBridge({
     await Promise.all([...workers].map((worker) => worker.finished));
   };
 
+  const RECENT_DELETE_FALLBACK_TTL_MS = 10_000;
+  const UNKNOWN_FRESH_ARG_RE = /Unknown (?:argument|option)\s+['"]?(?:--)?fresh['"]?/i;
+  let deleteGeneration = 0;
+  let syncedDeleteGeneration = 0;
+  const recentlyDeletedIds = new Map();
+
+  const pruneExpiredDeletes = (nowMs = now()) => {
+    for (const [deletedId, meta] of recentlyDeletedIds) {
+      if (nowMs - meta.deletedAtMs > RECENT_DELETE_FALLBACK_TTL_MS) {
+        recentlyDeletedIds.delete(deletedId);
+      }
+    }
+  };
+
+  const filterRecentlyDeleted = (queryResult) => {
+    pruneExpiredDeletes();
+    if (recentlyDeletedIds.size === 0 || !Array.isArray(queryResult?.snippets)) {
+      return queryResult;
+    }
+    return {
+      ...queryResult,
+      snippets: queryResult.snippets.filter((item) => !item || !recentlyDeletedIds.has(item.id)),
+    };
+  };
+
+  const runFreshAwareQuery = async (toolName, fields) => {
+    const observedDeleteGen = deleteGeneration;
+    const needsFreshAfterDelete = observedDeleteGen > syncedDeleteGeneration;
+    const effectiveFields = needsFreshAfterDelete && !fields.fresh
+      ? { ...fields, fresh: true }
+      : fields;
+    try {
+      const raw = await runTool(toolName, effectiveFields);
+      if (effectiveFields.fresh === true) {
+        syncedDeleteGeneration = Math.max(syncedDeleteGeneration, observedDeleteGen);
+        for (const [deletedId, meta] of recentlyDeletedIds) {
+          if (meta.generation <= syncedDeleteGeneration) {
+            recentlyDeletedIds.delete(deletedId);
+          }
+        }
+      }
+      return filterRecentlyDeleted(normalizeQueryResult(raw));
+    } catch (err) {
+      if (effectiveFields.fresh === true && UNKNOWN_FRESH_ARG_RE.test(String(err?.message || ''))) {
+        const { fresh: _ignored, ...fallbackFields } = effectiveFields;
+        const fallbackRaw = await runTool(toolName, fallbackFields);
+        syncedDeleteGeneration = Math.max(syncedDeleteGeneration, observedDeleteGen);
+        return filterRecentlyDeleted(normalizeQueryResult(fallbackRaw));
+      }
+      throw err;
+    }
+  };
+
   const isReadOnly = () => resolveAIAccessMode(resolvedDataDir, env) === 'read_only';
 
   const listSnippets = async (options = {}) => {
     const window = typeof options.window === 'string' && options.window.trim() ? options.window.trim() : '72h';
-    return normalizeQueryResult(await runTool('list_snippets', normalizeQueryFilters({ ...options, window })));
+    return runFreshAwareQuery('list_snippets', normalizeQueryFilters({ ...options, window }));
   };
 
   const searchSnippets = async (query, options = {}) => {
     const q = String(query ?? '').trim();
     if (!q) return listSnippets(options);
-    return normalizeQueryResult(await runTool('search_snippets', { query: q, ...normalizeQueryFilters(options) }));
+    return runFreshAwareQuery('search_snippets', { query: q, ...normalizeQueryFilters(options) });
   };
 
   const getSnippet = async (id, { includeContext = true } = {}) =>
@@ -1438,15 +1496,18 @@ export function createCliBridge({
     const normId = normalizeSnippetId(id);
     if (closed) throw new Error('CLI bridge closed');
     const result = await runCliJson(['delete', normId, '--yes', '--json']);
-    const worker = mcpSession;
-    if (worker && await worker.ready && worker === mcpSession && !worker.failed) {
-      mcpSession = undefined;
-      worker.retire();
-    }
+    deleteGeneration += 1;
+    recentlyDeletedIds.set(normId, { generation: deleteGeneration, deletedAtMs: now() });
     return result;
   };
 
-  const createSnippet = async (input) => runTool('create_snippet', normalizeCreate(input));
+  const createSnippet = async (input) => {
+    const created = await runTool('create_snippet', normalizeCreate(input));
+    if (created && typeof created.id === 'string') {
+      recentlyDeletedIds.delete(created.id);
+    }
+    return created;
+  };
 
   const isAvailable = () => {
     try {

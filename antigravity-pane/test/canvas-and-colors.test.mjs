@@ -1708,6 +1708,7 @@ test('full-stack startAntigravityPane wires canvas RPC stash (with dedup), setCo
   try {
     await app.cdpHost.ready;
     assert.deepEqual(app.paneSettings.get(), DEFAULT_PANE_SETTINGS);
+    await app.cdpHost.check();
 
     const initReply = await mockCdp.invokeBinding('init', { conversationId: 'conv-rpc-1' });
     assert.equal(initReply.ok, true);
@@ -1832,6 +1833,7 @@ test('full-stack startAntigravityPane wires canvas RPC stash (with dedup), setCo
 
   try {
     await roApp.cdpHost.ready;
+    await roApp.cdpHost.check();
     const roInit = await roMockCdp.invokeBinding('init', { conversationId: 'conv-ro-rpc' });
     assert.equal(roInit.ok, true);
     assert.equal(roInit.payload.readOnly, true);
@@ -1936,6 +1938,7 @@ test('startAntigravityPane RPC filters before the 500-item limit and deduplicate
 
   try {
     await app.cdpHost.ready;
+    await app.cdpHost.check();
 
     const global = await mockCdp.invokeBinding('snippets.list', { conversationId: '  ' });
     assert.equal(global.payload.snippets.length, 500);
@@ -2183,6 +2186,7 @@ process.exit(2);
 
   try {
     await app.cdpHost.ready;
+    await app.cdpHost.check();
 
     const initReply = await mockCdp.invokeBinding('init', { conversationId: 'conv-lookup-fail' });
     assert.equal(initReply.ok, true);
@@ -2214,6 +2218,227 @@ process.exit(2);
   } finally {
     await app.shutdown();
     await mockCdp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startAntigravityPane does ZERO idle CDP polling when canvasButtonsEnabled is false and connects lazily on demand or settings toggle', async () => {
+  const dir = makeTempDir('coding-rewind-lazy-cdp-');
+  const dataDir = join(dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  const cli = createStatefulColorCli(dir, { snippets: [] });
+
+  let listRequests = 0;
+  let evaluateRequests = 0;
+  const sockets = new Set();
+  let actualPort = 0;
+
+  const sendWsJson = (socket, obj) => {
+    if (socket.destroyed || !socket.writable) return;
+    const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+    let header;
+    if (payload.length < 126) {
+      header = Buffer.from([0x81, payload.length]);
+    } else {
+      header = Buffer.alloc(4);
+      header[0] = 0x81;
+      header[1] = 126;
+      header.writeUInt16BE(payload.length, 2);
+    }
+    socket.write(Buffer.concat([header, payload]));
+  };
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/json/list') {
+      listRequests += 1;
+      const body = JSON.stringify([
+        {
+          id: 'lazy-target-1',
+          type: 'page',
+          title: 'Lazy Chat - Antigravity',
+          url: 'https://127.0.0.1:44444/c/conv-lazy',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${actualPort}/devtools/page/lazy-target-1`,
+        },
+      ]);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const accept = crypto
+      .createHash('sha1')
+      .update(req.headers['sec-websocket-key'] + WS_MAGIC_GUID)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => sockets.delete(socket));
+    let buffer = Buffer.alloc(0);
+    const consume = () => {
+      while (buffer.length >= 2) {
+        const opcode = buffer[0] & 0x0f;
+        const masked = (buffer[1] & 0x80) !== 0;
+        let len = buffer[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buffer.length < off + 2) return;
+          len = buffer.readUInt16BE(off);
+          off += 2;
+        } else if (len === 127) {
+          if (buffer.length < off + 8) return;
+          len = Number(buffer.readBigUInt64BE(off));
+          off += 8;
+        }
+        let mask = null;
+        if (masked) {
+          if (buffer.length < off + 4) return;
+          mask = buffer.subarray(off, off + 4);
+          off += 4;
+        }
+        if (buffer.length < off + len) return;
+        const raw = Buffer.from(buffer.subarray(off, off + len));
+        buffer = buffer.subarray(off + len);
+        if (mask) for (let i = 0; i < raw.length; i += 1) raw[i] ^= mask[i & 3];
+        if (opcode === 0x8) {
+          socket.end();
+          return;
+        }
+        if (opcode === 0x1) {
+          const { id, method, params = {} } = JSON.parse(raw.toString('utf8'));
+          if (method === 'Page.getFrameTree') {
+            sendWsJson(socket, { id, result: { frameTree: { frame: { id: 'frame-main' } } } });
+          } else if (method === 'Runtime.enable') {
+            sendWsJson(socket, {
+              method: 'Runtime.executionContextCreated',
+              params: {
+                context: {
+                  id: 101,
+                  origin: 'https://127.0.0.1:44444',
+                  auxData: { isDefault: true, frameId: 'frame-main' },
+                },
+              },
+            });
+            sendWsJson(socket, { id, result: {} });
+          } else if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+            sendWsJson(socket, { id, result: { identifier: 'lazy-script-1' } });
+          } else if (method === 'Runtime.evaluate') {
+            evaluateRequests += 1;
+            const expr = String(params.expression || '');
+            if (expr.includes('jumpToSnippet')) {
+              sendWsJson(socket, { id, result: { result: { value: { ok: true, jumped: true } } } });
+            } else if (expr.includes('conversationTitle')) {
+              sendWsJson(socket, {
+                id,
+                result: {
+                  result: {
+                    value: {
+                      version: '0.11.1',
+                      healthy: true,
+                      conversationId: 'conv-lazy',
+                      conversationTitle: 'Lazy Chat',
+                      focused: true,
+                      error: '',
+                    },
+                  },
+                },
+              });
+            } else {
+              sendWsJson(socket, { id, result: { result: { value: false } } });
+            }
+          } else {
+            sendWsJson(socket, { id, result: {} });
+          }
+        }
+      }
+    };
+    if (head?.length) {
+      buffer = Buffer.concat([buffer, head]);
+      consume();
+    }
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      consume();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  actualPort = server.address().port;
+  fs.writeFileSync(portFile, `${actualPort}\n/devtools/browser/lazy\n`, 'utf8');
+
+  const token = 'lazy-cdp-token';
+  const headers = { 'X-Sidecar-Token': token, 'Content-Type': 'application/json' };
+  const app = await startAntigravityPane({
+    dataDir,
+    cliBin: cli.scriptPath,
+    portFile,
+    webPort: 0,
+    webToken: token,
+    version: '0.11.1',
+    pollIntervalMs: 30,
+    actionPollIntervalMs: 0,
+  });
+
+  try {
+    await flush(110);
+    assert.equal(listRequests, 0, 'default canvasButtonsEnabled=false must perform ZERO /json/list polling');
+    assert.equal(evaluateRequests, 0, 'default canvasButtonsEnabled=false must perform ZERO Runtime.evaluate polling');
+
+    // Passive /api/health must not trigger CDP polling
+    const idleHealth = await (await fetch(`${app.webUi.url}/api/health`, { headers })).json();
+    assert.equal(idleHealth.cdp.connected, false);
+    assert.equal(listRequests, 0);
+
+    // Explicit /api/jump lazily connects once and succeeds without starting periodic polling
+    const jumpRes = await (await fetch(`${app.webUi.url}/api/jump`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sessionId: 'conv-lazy', fingerprint: 'hello' }),
+    })).json();
+    assert.equal(jumpRes.ok, true);
+    assert.equal(listRequests, 1);
+
+    const evalsAfterJump = evaluateRequests;
+    await flush(100);
+    assert.equal(listRequests, 1, 'lazy jump must not start periodic /json/list polling');
+    assert.equal(evaluateRequests, evalsAfterJump, 'lazy jump must not start periodic Runtime.evaluate polling');
+
+    // Enabling canvasButtonsEnabled via POST /api/settings starts periodic polling; disabling stops it
+    const enableRes = await fetch(`${app.webUi.url}/api/settings`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ canvasButtonsEnabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+    const listAtEnable = listRequests;
+    await flush(100);
+    assert.ok(listRequests > listAtEnable, 'enabling canvasButtonsEnabled must start periodic CDP polling');
+
+    const disableRes = await fetch(`${app.webUi.url}/api/settings`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ canvasButtonsEnabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    const listAtDisable = listRequests;
+    await flush(100);
+    assert.equal(listRequests, listAtDisable, 'disabling canvasButtonsEnabled must stop periodic CDP polling');
+  } finally {
+    await app.shutdown();
+    for (const s of sockets) s.destroy();
+    await new Promise((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -5,10 +5,38 @@ import { closeUnbalancedCodeFence } from "./extractors.mjs";
 
 export const CLIP_ID_PATTERN = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?$/;
 export const MAX_OUTBOX_ITEMS = 50;
+export const MAX_DEAD_LETTER_ITEMS = 50;
+export const MAX_CONTEXT_COMMENT_BYTES = 7680;
+export const VALID_COLORS = Object.freeze(["amber", "blue", "green", "purple", "rose"]);
+export const VALID_ROLES = Object.freeze(["question", "claim", "evidence", "decision"]);
+
+const COLOR_TAG_PREFIX = "color/";
+const ROLE_TAG_PREFIX = "role/";
+const VALID_COLOR_SET = new Set(VALID_COLORS);
+const VALID_ROLE_SET = new Set(VALID_ROLES);
+const UTF8_ENCODER = new TextEncoder();
 
 const CAPTURE_TAG_EDGE_SPACE = /^[\p{White_Space}\u200B]+|[\p{White_Space}\u200B]+$/gu;
-const RESERVED_CAPTURE_TAG = /^(?:rewind|source|project|topic|person)(?:\/|$)/i;
+const RESERVED_CAPTURE_TAG = /^(?:rewind|source|project|topic|person|color|role)(?:\/|$)/i;
 const DEFAULT_CAPTURE_PREFERENCES = normalizeCapturePreferences();
+
+export function normalizeSnippetColor(value) {
+  if (typeof value !== "string") return "";
+  const cleaned = value.replace(/\0/g, "").trim().replace(/^#+/, "").toLowerCase();
+  const candidate = cleaned.startsWith(COLOR_TAG_PREFIX)
+    ? cleaned.slice(COLOR_TAG_PREFIX.length)
+    : cleaned;
+  return VALID_COLOR_SET.has(candidate) ? candidate : "";
+}
+
+export function normalizeSnippetRole(value) {
+  if (typeof value !== "string") return "";
+  const cleaned = value.replace(/\0/g, "").trim().replace(/^#+/, "").toLowerCase();
+  const candidate = cleaned.startsWith(ROLE_TAG_PREFIX)
+    ? cleaned.slice(ROLE_TAG_PREFIX.length)
+    : cleaned;
+  return VALID_ROLE_SET.has(candidate) ? candidate : "";
+}
 
 export function parseCaptureTags(input) {
   const tokens = typeof input === "string" ? input.split(/[,\r\n]+/) : input;
@@ -191,23 +219,218 @@ function formatUtcIso(createdAt) {
   return validDate.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function formatContextComment(clip, platform, sessionTitle) {
-  const sessionId = cleanSingleLine(clip?.sessionId);
-  const prompt = closeUnbalancedCodeFence(String(clip?.prompt || "").trim());
-  const pageLead = platform === "web" ? closeUnbalancedCodeFence(String(clip?.pageLead || "").trim()) : "";
-  const sessionOpening = platform === "web" ? "" : closeUnbalancedCodeFence(String(clip?.sessionOpening || "").trim());
-  const recentTurns = String(clip?.recentTurns || "").trim();
-  if (!hasClipContext({ sessionId, sessionOpening, pageLead, prompt, recentTurns })) return null;
+function utf8ByteLength(text) {
+  return UTF8_ENCODER.encode(String(text ?? "")).byteLength;
+}
 
+function snapToCodePointBoundary(str, idx) {
+  let end = Math.max(0, Math.min(idx, str.length));
+  if (end > 0 && end < str.length) {
+    const prev = str.charCodeAt(end - 1);
+    const next = str.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return end;
+}
+
+function closeUnbalancedTurnCodeFence(text) {
+  if (!text || typeof text !== "string") return "";
+  let active = null;
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = !active ? rawLine.replace(/^(?:User|Assistant):[ \t]*/i, "") : rawLine;
+    const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (!match) continue;
+    const char = match[1][0];
+    const length = match[1].length;
+    const remainder = match[2];
+    if (!active) {
+      if (char === "`" && remainder.includes("`")) continue;
+      active = { char, length };
+    } else if (char === active.char && length >= active.length && /^[ \t]*$/.test(remainder)) {
+      active = null;
+    }
+  }
+  return active ? `${text}\n${active.char.repeat(active.length)}` : text;
+}
+
+function truncateUtf8ToByteBudget(text, maxBytes, { suffix = "…", closeFence = false } = {}) {
+  const input = String(text ?? "");
+  if (!input || maxBytes <= 0) return "";
+  const applyFenceClose = (val) => {
+    if (closeFence === "turns") return closeUnbalancedTurnCodeFence(val);
+    if (closeFence) return closeUnbalancedCodeFence(val);
+    return val;
+  };
+  const full = applyFenceClose(input);
+  if (utf8ByteLength(full) <= maxBytes) return full;
+
+  const formatCandidate = (endIdx, activeSuffix) => {
+    const safeEnd = snapToCodePointBoundary(input, endIdx);
+    const base = input.slice(0, safeEnd).trimEnd();
+    if (!base) return "";
+    const withSuffix = activeSuffix ? `${base}${activeSuffix}` : base;
+    return applyFenceClose(withSuffix);
+  };
+
+  for (const activeSuffix of suffix ? [suffix, ""] : [""]) {
+    let low = 1;
+    let high = input.length;
+    let best = "";
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = formatCandidate(mid, activeSuffix);
+      if (!candidate) {
+        low = mid + 1;
+        continue;
+      }
+      if (utf8ByteLength(candidate) <= maxBytes) {
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    if (best) return best;
+  }
+  return "";
+}
+
+function assembleContextComment({ sessionTitle, sessionId, prompt, leadKind, leadText, recentTurns }) {
   const headerLines = ["<!-- rewind-context-v1 -->"];
   if (sessionTitle) headerLines.push(`Session Title: ${sessionTitle}`);
   if (sessionId) headerLines.push(`Session ID: ${sessionId}`);
   if (prompt) headerLines.push(`Prompt: ${prompt}`);
   const sections = [headerLines.join("\n")];
-  if (sessionOpening) sections.push(`### Session Opening\n${sessionOpening}`);
-  else if (pageLead) sections.push(`### Page Lead\n${pageLead}`);
+  if (leadKind && leadText) sections.push(`${leadKind}\n${leadText}`);
   if (recentTurns) sections.push(`### Recent Turns\n${recentTurns}`);
-  return { content: sections.join("\n\n"), visibility: "PRIVATE" };
+  return sections.join("\n\n");
+}
+
+function formatContextComment(clip, platform, sessionTitle, maxBytes = MAX_CONTEXT_COMMENT_BYTES) {
+  let title = cleanSingleLine(sessionTitle);
+  let sessionId = cleanSingleLine(clip?.sessionId);
+  let prompt = closeUnbalancedCodeFence(String(clip?.prompt || "").trim());
+  const pageLead = platform === "web" ? closeUnbalancedCodeFence(String(clip?.pageLead || "").trim()) : "";
+  const sessionOpening = platform === "web" ? "" : closeUnbalancedCodeFence(String(clip?.sessionOpening || "").trim());
+  const leadKind = sessionOpening ? "### Session Opening" : (pageLead ? "### Page Lead" : "");
+  let leadText = sessionOpening || pageLead;
+  let recentTurns = String(clip?.recentTurns || "").trim();
+  if (!hasClipContext({ sessionId, sessionOpening, pageLead, prompt, recentTurns })) return null;
+
+  let content = assembleContextComment({ sessionTitle: title, sessionId, prompt, leadKind, leadText, recentTurns });
+  if (utf8ByteLength(content) <= maxBytes) {
+    return { content, visibility: "PRIVATE" };
+  }
+
+  // 1. Truncate Recent Turns first while keeping header, Prompt, and Session Opening / Page Lead intact.
+  if (recentTurns) {
+    const withoutTurns = assembleContextComment({
+      sessionTitle: title,
+      sessionId,
+      prompt,
+      leadKind,
+      leadText,
+      recentTurns: ""
+    });
+    const avail = maxBytes - utf8ByteLength(withoutTurns) - utf8ByteLength("\n\n### Recent Turns\n");
+    recentTurns = avail >= 16 ? truncateUtf8ToByteBudget(recentTurns, avail, { closeFence: "turns" }) : "";
+    content = assembleContextComment({ sessionTitle: title, sessionId, prompt, leadKind, leadText, recentTurns });
+    if (utf8ByteLength(content) <= maxBytes) {
+      return { content, visibility: "PRIVATE" };
+    }
+    recentTurns = "";
+  }
+
+  // 2. Truncate Session Opening / Page Lead if still over budget.
+  if (leadKind && leadText) {
+    const withoutLead = assembleContextComment({
+      sessionTitle: title,
+      sessionId,
+      prompt,
+      leadKind: "",
+      leadText: "",
+      recentTurns: ""
+    });
+    const avail = maxBytes - utf8ByteLength(withoutLead) - utf8ByteLength(`\n\n${leadKind}\n`);
+    leadText = avail >= 16 ? truncateUtf8ToByteBudget(leadText, avail, { closeFence: true }) : "";
+    content = assembleContextComment({ sessionTitle: title, sessionId, prompt, leadKind, leadText, recentTurns: "" });
+    if (utf8ByteLength(content) <= maxBytes) {
+      return { content, visibility: "PRIVATE" };
+    }
+    leadText = "";
+  }
+
+  // 3. Truncate Prompt if still over budget.
+  if (prompt) {
+    const withoutPrompt = assembleContextComment({
+      sessionTitle: title,
+      sessionId,
+      prompt: "",
+      leadKind: "",
+      leadText: "",
+      recentTurns: ""
+    });
+    const avail = maxBytes - utf8ByteLength(withoutPrompt) - utf8ByteLength("\nPrompt: ");
+    prompt = avail >= 16 ? truncateUtf8ToByteBudget(prompt, avail, { closeFence: true }) : "";
+    content = assembleContextComment({
+      sessionTitle: title,
+      sessionId,
+      prompt,
+      leadKind: "",
+      leadText: "",
+      recentTurns: ""
+    });
+    if (utf8ByteLength(content) <= maxBytes) {
+      return { content, visibility: "PRIVATE" };
+    }
+    prompt = "";
+  }
+
+  // 4. Truncate Session Title if still over budget.
+  if (title) {
+    const withoutTitle = assembleContextComment({
+      sessionTitle: "",
+      sessionId,
+      prompt: "",
+      leadKind: "",
+      leadText: "",
+      recentTurns: ""
+    });
+    const avail = maxBytes - utf8ByteLength(withoutTitle) - utf8ByteLength("\nSession Title: ");
+    title = avail >= 8 ? truncateUtf8ToByteBudget(title, avail) : "";
+    content = assembleContextComment({
+      sessionTitle: title,
+      sessionId,
+      prompt: "",
+      leadKind: "",
+      leadText: "",
+      recentTurns: ""
+    });
+    if (utf8ByteLength(content) <= maxBytes) {
+      return { content, visibility: "PRIVATE" };
+    }
+    title = "";
+  }
+
+  // 5. Defensive cap on Session ID and final hard UTF-8 byte ceiling.
+  if (sessionId) {
+    const avail = maxBytes - utf8ByteLength("<!-- rewind-context-v1 -->\nSession ID: ");
+    sessionId = avail >= 4 ? truncateUtf8ToByteBudget(sessionId, avail, { suffix: "" }) : "";
+  }
+  content = assembleContextComment({
+    sessionTitle: title,
+    sessionId,
+    prompt,
+    leadKind: "",
+    leadText: "",
+    recentTurns: ""
+  });
+  if (utf8ByteLength(content) > maxBytes) {
+    content = truncateUtf8ToByteBudget(content, maxBytes, { suffix: "" });
+  }
+  return { content, visibility: "PRIVATE" };
 }
 
 export function buildMemosWirePayloads(clip, options = {}) {
@@ -230,11 +453,18 @@ export function buildMemosWirePayloads(clip, options = {}) {
   const sourceUrl = sanitizeMarkdownUrl(clip?.sourceUrl);
   const createdAtIso = formatUtcIso(options.createdAt ?? clip?.createdAt);
 
-  const { defaultTags, includeContext, enrichWithAI } = options.capturePreferences ?? DEFAULT_CAPTURE_PREFERENCES;
+  const { defaultTags, includeContext, enrichWithAI } = options.capturePreferences
+    ? normalizeCapturePreferences(options.capturePreferences)
+    : DEFAULT_CAPTURE_PREFERENCES;
   const commentBody = includeContext ? formatContextComment(clip, platform, sessionTitle) : null;
+  const color = normalizeSnippetColor(options.color ?? clip?.color);
+  const snippetRole = normalizeSnippetRole(options.snippetRole ?? clip?.snippetRole ?? clip?.role);
   const tags = [enrichWithAI ? "#rewind/pending" : "#rewind/ready"];
   if (commentBody && enrichWithAI) tags.push("#rewind/has-ctx");
-  tags.push(`#source/${platform}`, ...defaultTags.map((tag) => `#${tag}`));
+  tags.push(`#source/${platform}`);
+  if (color) tags.push(`#${COLOR_TAG_PREFIX}${color}`);
+  if (snippetRole) tags.push(`#${ROLE_TAG_PREFIX}${snippetRole}`);
+  tags.push(...defaultTags.map((tag) => `#${tag}`));
 
   const i18n = globalThis.CodingRewindI18n;
   const resolvedLocale = i18n.resolveLocale(options.locale ?? "auto");
@@ -300,8 +530,61 @@ export function enqueueOutboxItem(existingOutbox, envelope, maxItems = MAX_OUTBO
   return list;
 }
 
-function isRetryableStatus(status) {
-  return status >= 500 || status === 408 || status === 429;
+const RESOURCE_EXHAUSTED_RE =
+  /resource_exhausted|content\s+(?:is\s+)?too\s+long|content\s+length|exceeds?\s+(?:the\s+)?(?:max(?:imum)?|limit)|max(?:imum)?\s+(?:content\s+)?length/i;
+
+export function isDeterministicQuarantineFailure(status, body = "") {
+  if (typeof status !== "number" || status < 400 || status >= 500) return false;
+  if (status === 401 || status === 403 || status === 408 || status === 409) return false;
+  if (status === 429) {
+    return RESOURCE_EXHAUSTED_RE.test(String(body || ""));
+  }
+  return true;
+}
+
+function isRetryableStatus(status, body = "") {
+  if (status >= 500 || status === 408) return true;
+  if (status === 429) {
+    return !RESOURCE_EXHAUSTED_RE.test(String(body || ""));
+  }
+  return false;
+}
+
+async function readResponseErrorBody(resp) {
+  if (!resp) return "";
+  try {
+    if (typeof resp.text === "function") {
+      return String(await resp.text());
+    }
+    if (typeof resp.json === "function") {
+      const data = await resp.json();
+      return typeof data === "string" ? data : JSON.stringify(data ?? "");
+    }
+  } catch {}
+  return "";
+}
+
+function makeDeadLetterRecord(item, result, failedAtIso) {
+  const rawReason = String(result?.error || `HTTP ${result?.status ?? "error"}`).trim();
+  return {
+    ...item,
+    serverId: result?.serverId || item?.serverId || null,
+    deadLetter: {
+      status: typeof result?.status === "number" ? result.status : null,
+      reason: rawReason.slice(0, 500),
+      failedAt: failedAtIso
+    }
+  };
+}
+
+async function persistDeadLetterItems(storage, records) {
+  if (!Array.isArray(records) || records.length === 0) return;
+  if (typeof storage?.getDeadLetter !== "function" || typeof storage?.setDeadLetter !== "function") return;
+  let merged = await storage.getDeadLetter();
+  for (const record of records) {
+    merged = enqueueOutboxItem(merged, record, MAX_DEAD_LETTER_ITEMS);
+  }
+  await storage.setDeadLetter(merged);
 }
 
 export function buildAuthHeaders(token, { includeJsonContentType = true } = {}) {
@@ -362,10 +645,13 @@ export async function deliverEnvelopeToMemos({
         serverId = envelope.clipId;
       }
     } else if (!memoResp.ok) {
+      const errorBody = await readResponseErrorBody(memoResp);
       return {
         ok: false,
-        retryable: isRetryableStatus(memoResp.status),
+        retryable: isRetryableStatus(memoResp.status, errorBody),
+        quarantine: isDeterministicQuarantineFailure(memoResp.status, errorBody),
         status: memoResp.status,
+        error: errorBody || `HTTP ${memoResp.status}`,
         serverId: null
       };
     } else {
@@ -394,10 +680,13 @@ export async function deliverEnvelopeToMemos({
     }
 
     if (!commentResp.ok && commentResp.status !== 409) {
+      const errorBody = await readResponseErrorBody(commentResp);
       return {
         ok: false,
-        retryable: isRetryableStatus(commentResp.status),
+        retryable: isRetryableStatus(commentResp.status, errorBody),
+        quarantine: isDeterministicQuarantineFailure(commentResp.status, errorBody),
         status: commentResp.status,
+        error: errorBody || `HTTP ${commentResp.status}`,
         serverId
       };
     }
@@ -410,7 +699,8 @@ export async function flushOutbox({
   baseUrl,
   token = "",
   storage,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  nowMs
 }) {
   const normalizedUrl = normalizeMemosBaseUrl(baseUrl);
   const current = await storage.getOutbox();
@@ -419,11 +709,13 @@ export async function flushOutbox({
   }
 
   const remaining = [];
+  const deadLetters = [];
   let flushed = 0;
-  let networkBlocked = false;
+  let quarantined = 0;
+  let haltFlush = false;
 
   for (const item of current) {
-    if (networkBlocked) {
+    if (haltFlush) {
       remaining.push(item);
       continue;
     }
@@ -435,24 +727,24 @@ export async function flushOutbox({
     });
     if (result.ok) {
       flushed += 1;
-    } else if (result.retryable) {
-      remaining.push({ ...item, serverId: result.serverId || item.serverId || null });
-      networkBlocked = true;
+    } else if (result.quarantine) {
+      deadLetters.push(makeDeadLetterRecord(item, result, formatUtcIso(nowMs)));
+      quarantined += 1;
     } else {
       remaining.push({ ...item, serverId: result.serverId || item.serverId || null });
-      break;
+      haltFlush = true;
     }
   }
 
-  if (remaining.length < current.length - flushed) {
-    const processedCount = flushed + remaining.length;
-    for (let i = processedCount; i < current.length; i += 1) {
-      remaining.push(current[i]);
-    }
+  if (deadLetters.length > 0) {
+    await persistDeadLetterItems(storage, deadLetters);
   }
-
   await storage.setOutbox(remaining.slice(-MAX_OUTBOX_ITEMS));
-  return { flushed, remaining: Math.min(remaining.length, MAX_OUTBOX_ITEMS) };
+  const summary = { flushed, remaining: Math.min(remaining.length, MAX_OUTBOX_ITEMS) };
+  if (quarantined > 0) {
+    summary.quarantined = quarantined;
+  }
+  return summary;
 }
 
 export async function saveClipWithOutbox({
@@ -487,7 +779,7 @@ export async function saveClipWithOutbox({
     };
   }
 
-  await flushOutbox({ baseUrl: normalizedUrl, token, storage, fetchImpl });
+  await flushOutbox({ baseUrl: normalizedUrl, token, storage, fetchImpl, nowMs });
 
   const delivery = await deliverEnvelopeToMemos({
     baseUrl: normalizedUrl,
@@ -503,6 +795,23 @@ export async function saveClipWithOutbox({
       clipId: envelope.clipId,
       serverId: delivery.serverId,
       queued: false
+    };
+  }
+
+  if (delivery.quarantine) {
+    await persistDeadLetterItems(storage, [makeDeadLetterRecord(envelope, delivery, formatUtcIso(nowMs))]);
+    const i18n = globalThis.CodingRewindI18n;
+    const resolvedLocale = i18n.resolveLocale(locale);
+    const toastKey = delivery.status === 413 || delivery.status === 429
+      ? "toastPageReadingTooLarge"
+      : "toastSaveUnconfirmedError";
+    return {
+      status: "error",
+      queued: false,
+      quarantined: true,
+      clipId: envelope.clipId,
+      statusCode: delivery.status,
+      toast: i18n.t(resolvedLocale, toastKey)
     };
   }
 

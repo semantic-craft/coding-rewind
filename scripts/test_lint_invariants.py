@@ -355,6 +355,49 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("duplicate static AX identifier literal 'hud.launch'", dup_proc.stderr)
             self.assertIn("Fix:", dup_proc.stderr)
 
+    def test_q_rejects_roles_links_and_web_clipper_color_role_drift(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            contract_path = root / "contracts/wire-contract.json"
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+            self.assertIn("roles", contract)
+            self.assertIn("roleTagPrefix", contract)
+            self.assertIn("linkLinePrefix", contract)
+            self.assertIn("linkKinds", contract)
+
+            # Induce drift across Swift KnowledgeGraph, MemosWireFormat, enricher, cli-bridge, and web-clipper
+            contract["roles"] = ["question", "claim", "evidence", "decision", "hypothesis"]
+            contract["linkKinds"] = ["supports", "contradicts", "answers", "supersedes", "derives-from", "refutes"]
+            contract["linkLinePrefix"] = "> **LinkV2:**"
+            contract["colors"] = ["amber", "blue", "green", "purple", "rose", "teal"]
+            contract_path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: Sources/CodingRewindCore/KnowledgeGraph.swift:", proc.stderr)
+            self.assertIn("FAIL: Sources/CodingRewindCore/MemosWireFormat.swift:", proc.stderr)
+            self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
+            self.assertIn("FAIL: antigravity-pane/lib/cli-bridge.mjs:", proc.stderr)
+            self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
+            self.assertIn("contracts/wire-contract.json", proc.stderr)
+
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            js_payload = root / "extensions/web-clipper/memos_payload.mjs"
+            js_payload.write_text(
+                js_payload.read_text(encoding="utf-8").replace(
+                    "person|color|role",
+                    "person",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
+            self.assertIn("RESERVED_CAPTURE_TAG", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

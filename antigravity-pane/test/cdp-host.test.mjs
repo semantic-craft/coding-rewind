@@ -510,3 +510,88 @@ test('multi-window routing prioritizes matching sessionId over focus, and focus 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('startCdpHost with autoStart: false performs zero idle polling and probes lazily on jump, quote, check, or setPollingEnabled', async () => {
+  const dir = makeTempDir();
+  const portFile = join(dir, 'DevToolsActivePort');
+  const injectScriptPath = join(dir, 'inject-client.js');
+  writeFileSync(portFile, '9222\n/devtools/browser/lazy\n', 'utf8');
+  writeFileSync(injectScriptPath, 'globalThis.__codingRewindFixtureLoaded = true;', 'utf8');
+
+  const origin = 'https://127.0.0.1:44444';
+  const mockClient = createMockCdpClient({ origin, version: '0.11.1' });
+  let listFetchCount = 0;
+  let connectCount = 0;
+
+  const host = startCdpHost({
+    version: '0.11.1',
+    portFile,
+    injectScriptPath,
+    pollIntervalMs: 25,
+    autoStart: false,
+    connect: async () => {
+      connectCount += 1;
+      return mockClient;
+    },
+    fetchImpl: async () => {
+      listFetchCount += 1;
+      return {
+        ok: true,
+        json: async () => [
+          {
+            id: 'lazy-1',
+            type: 'page',
+            title: 'Antigravity',
+            url: `${origin}/c/conv-42`,
+            webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/lazy-1',
+          },
+        ],
+      };
+    },
+  });
+
+  try {
+    await host.ready;
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(listFetchCount, 0, 'idle autoStart:false host must do ZERO /json/list polling');
+    assert.equal(connectCount, 0, 'idle autoStart:false host must not open CDP websockets');
+
+    const idleHealth = await host.health();
+    assert.equal(idleHealth.connected, false);
+    assert.equal(listFetchCount, 0, 'passive health() must not trigger /json/list probe when idle');
+
+    const idleConv = await host.getActiveConversation();
+    assert.deepEqual(idleConv, { conversationId: '', conversationTitle: '' });
+    assert.equal(listFetchCount, 0, 'getActiveConversation() must not trigger /json/list probe when idle');
+
+    // Explicit jumpToSnippet lazily connects and dispatches without starting periodic polling
+    const jumpRes = await host.jumpToSnippet({ sessionId: 'conv-42', stepIndex: 2 });
+    assert.equal(jumpRes.ok, true);
+    assert.equal(listFetchCount, 1);
+    assert.equal(connectCount, 1);
+
+    const evalsAfterJump = mockClient.sent.filter((c) => c.method === 'Runtime.evaluate').length;
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(listFetchCount, 1, 'on-demand jump must not start periodic /json/list polling');
+    assert.equal(
+      mockClient.sent.filter((c) => c.method === 'Runtime.evaluate').length,
+      evalsAfterJump,
+      'on-demand jump must not start periodic Runtime.evaluate polling'
+    );
+
+    // Enabling polling starts periodic probes; disabling stops them again
+    await host.setPollingEnabled(true);
+    const fetchesAtEnable = listFetchCount;
+    assert.ok(fetchesAtEnable >= 2);
+    await new Promise((r) => setTimeout(r, 85));
+    assert.ok(listFetchCount > fetchesAtEnable, 'setPollingEnabled(true) must run periodic polling');
+
+    await host.setPollingEnabled(false);
+    const fetchesAfterDisable = listFetchCount;
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(listFetchCount, fetchesAfterDisable, 'setPollingEnabled(false) must stop periodic polling');
+  } finally {
+    await host.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

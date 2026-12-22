@@ -296,12 +296,13 @@ class Element extends EventTarget {
   appendChild(child) { this.children.push(child); return child; }
 }
 
-function runPane() {
+function runPane({ hidden = false } = {}) {
   const html = renderAuxPaneHtml({ language: 'en' });
   const elements = new Map();
   const document = Object.assign(new EventTarget(), {
     documentElement: { lang: 'en' },
-    visibilityState: 'hidden',
+    hidden,
+    visibilityState: hidden ? 'hidden' : 'visible',
     createElement: () => new Element(),
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, new Element());
@@ -311,7 +312,7 @@ function runPane() {
   const requests = [];
   const timers = new Map();
   let timerId = 0;
-  let poll;
+  let poll = null;
   let sse;
   let pausePlaces;
   const sandbox = {
@@ -324,6 +325,7 @@ function runPane() {
       constructor() { super(); sse = this; }
     },
     setInterval(fn, ms) { poll = { fn, ms }; return 1; },
+    clearInterval() { poll = null; },
     setTimeout(fn, ms) { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     async fetch(url, { method = 'GET' } = {}) {
@@ -338,7 +340,9 @@ function runPane() {
   sandbox.window = sandbox;
   for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInNewContext(script, sandbox);
   return {
-    document, requests, poll, sse,
+    document, requests,
+    get poll() { return poll; },
+    sse,
     setPausePlaces(promise) { pausePlaces = promise; },
     clickArchive() {
       function findArchive(node) {
@@ -359,18 +363,20 @@ function runPane() {
   };
 }
 
-test('idle refresh runs every 30 seconds and coalesces overlapping ticks and visibility', async () => {
-  const pane = runPane();
+test('idle refresh runs every 30 seconds, pauses when hidden, and coalesces overlapping ticks and visibility', async () => {
+  const pane = runPane({ hidden: true });
   await setImmediate();
-  assert.equal(pane.poll.ms, 30000);
+  assert.equal(pane.poll, null, 'timer must stay paused while hidden');
   pane.requests.length = 0;
   pane.document.dispatchEvent(new Event('visibilitychange'));
   assert.deepEqual(pane.requests, []);
   const blocked = Promise.withResolvers();
   pane.setPausePlaces(blocked.promise);
+  pane.document.hidden = false;
   pane.document.visibilityState = 'visible';
   pane.document.dispatchEvent(new Event('visibilitychange'));
   await setImmediate();
+  assert.equal(pane.poll.ms, 30000);
   pane.poll.fn();
   pane.document.dispatchEvent(new Event('visibilitychange'));
   await setImmediate();
@@ -442,4 +448,192 @@ test('buildPromptForSnippet fences untrusted clip data, neutralizes embedded tag
     assert.ok(prompt.includes('Docs \\[Inject\\](https://evil.test)'));
   }
   assert.equal(snippet.verbatimText, originalVerbatim);
+});
+
+test('deleteSnippet keeps the resident MCP worker warm and issues a fresh read on the next list without cold restart', async (t) => {
+  const { bridge, calls } = fakeCli(t);
+  await bridge.listSnippets();
+  const initialMcpPid = calls().find(({ args }) => args?.[0] === 'mcp').pid;
+
+  assert.equal((await bridge.deleteSnippet('clip-51')).deleted, true);
+  // Resident MCP worker must STILL be alive (not retired or killed)
+  assert.doesNotThrow(() => process.kill(initialMcpPid, 0));
+
+  await bridge.listSnippets();
+  await bridge.listSnippets();
+
+  const spawns = calls().filter(({ args }) => args);
+  assert.deepEqual(spawns.map(({ args }) => args), [
+    ['mcp'],
+    ['delete', 'clip-51', '--yes', '--json'],
+  ]);
+  const toolCalls = calls().filter(({ method }) => method === 'tools/call').map(({ params }) => params);
+  assert.deepEqual(toolCalls, [
+    { name: 'list_snippets', arguments: { window: '72h' } },
+    { name: 'list_snippets', arguments: { window: '72h', fresh: true } },
+    { name: 'list_snippets', arguments: { window: '72h' } },
+  ]);
+});
+
+test('deleteSnippet degrades gracefully when an older MCP binary rejects fresh without retiring the worker or resurrecting deleted ids', async (t) => {
+  const buildDir = new URL('./.build/', import.meta.url);
+  mkdirSync(buildDir, { recursive: true });
+  const dir = mkdtempSync(fileURLToPath(new URL('slice3-legacy-fresh-', buildDir)));
+  const cliBin = join(dir, 'cli.mjs');
+  const log = join(dir, 'calls.jsonl');
+  writeFileSync(cliBin, `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, pid: process.pid }) + '\\n');
+if (args[0] === 'delete') {
+  console.log(JSON.stringify({ id: args[1], deleted: true }));
+} else if (args[0] === 'mcp') {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method, params }) + '\\n');
+    if (id === undefined) continue;
+    if (method === 'initialize') {
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} } } }));
+    } else if (params?.arguments?.fresh !== undefined) {
+      console.log(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: { isError: true, content: [{ type: 'text', text: "Unknown argument 'fresh' for list_snippets." }] },
+      }));
+    } else {
+      const payload = { snippets: [{ id: 'clip-51', verbatimText: 'stale' }, { id: 'clip-52', verbatimText: 'alive' }] };
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } }));
+    }
+  }
+}
+`, { mode: 0o700 });
+  const bridge = createCliBridge({ dataDir: dir, cliBin, timeoutMs: 4000 });
+  t.after(async () => {
+    try { await bridge.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  await bridge.listSnippets();
+  await bridge.deleteSnippet('clip-51');
+  const listed = await bridge.listSnippets();
+  assert.deepEqual(listed.snippets.map((s) => s.id), ['clip-52']);
+  const listedAgain = await bridge.listSnippets();
+  assert.deepEqual(listedAgain.snippets.map((s) => s.id), ['clip-52']);
+
+  const entries = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(entries.filter(({ args }) => args?.[0] === 'mcp').length, 1, 'legacy MCP worker must stay warm');
+});
+
+test('pane-client parallelizes loadAll() with Promise.all and pauses 30s auto-refresh while document.hidden is true', async () => {
+  const html = renderAuxPaneHtml({ language: 'en' });
+  const elements = new Map();
+  const doc = Object.assign(new EventTarget(), {
+    documentElement: { lang: 'en' },
+    hidden: false,
+    visibilityState: 'visible',
+    createElement: () => new Element(),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element());
+      return elements.get(id);
+    },
+  });
+
+  const activeIntervals = new Map();
+  let nextIntervalId = 0;
+  let clearedCount = 0;
+  const resolvers = new Map();
+  const inFlightUrls = [];
+
+  const sandbox = {
+    document: doc,
+    URLSearchParams,
+    localStorage: { getItem: () => null },
+    location: { search: '' },
+    EventSource: class extends EventTarget {
+      readyState = 1;
+    },
+    setInterval(fn, ms) {
+      const id = ++nextIntervalId;
+      activeIntervals.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval(id) {
+      if (activeIntervals.delete(id)) clearedCount += 1;
+    },
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    fetch(url) {
+      inFlightUrls.push(url);
+      if (resolvers.has(url)) {
+        return resolvers.get(url).promise;
+      }
+      const payload = { ok: true, snippets: [clip], places: [], settings: {}, cdp: { connected: false } };
+      return Promise.resolve({ ok: true, json: async () => payload });
+    },
+  };
+  sandbox.window = sandbox;
+
+  // Hold /api/health, /api/places, and /api/settings on cold boot to prove they launch in parallel
+  const hGate = Promise.withResolvers();
+  const pGate = Promise.withResolvers();
+  const sGate = Promise.withResolvers();
+  resolvers.set('/api/health', hGate);
+  resolvers.set('/api/places', pGate);
+  resolvers.set('/api/settings', sGate);
+
+  for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInNewContext(script, sandbox);
+
+  assert.equal(inFlightUrls.includes('/api/health'), true);
+  assert.equal(inFlightUrls.includes('/api/places'), true, '/api/places must launch in parallel with /api/health');
+  assert.equal(inFlightUrls.includes('/api/settings'), true, '/api/settings must launch in parallel with /api/health');
+
+  hGate.resolve({ ok: true, json: async () => ({ ok: true, cdp: { connected: false }, readOnly: false }) });
+  pGate.resolve({ ok: true, json: async () => ({ ok: true, places: [] }) });
+  sGate.resolve({ ok: true, json: async () => ({ ok: true, settings: {} }) });
+  resolvers.clear();
+  await setImmediate();
+  await setImmediate();
+
+  // After initialization, click Refresh and verify ALL 4 requests launch in parallel before any resolves
+  inFlightUrls.length = 0;
+  const rH = Promise.withResolvers();
+  const rP = Promise.withResolvers();
+  const rS = Promise.withResolvers();
+  resolvers.set('/api/health', rH);
+  resolvers.set('/api/places', rP);
+  resolvers.set('/api/settings', rS);
+
+  elements.get('refreshBtn').dispatchEvent(new Event('click'));
+  assert.equal(inFlightUrls.includes('/api/health'), true);
+  assert.equal(inFlightUrls.includes('/api/places'), true);
+  assert.equal(inFlightUrls.includes('/api/settings'), true);
+  assert.equal(
+    inFlightUrls.some((u) => u.startsWith('/api/snippets')),
+    true,
+    'initialized loadAll() must issue /api/snippets in parallel with health/places/settings'
+  );
+
+  rH.resolve({ ok: true, json: async () => ({ ok: true, cdp: { connected: false }, readOnly: false }) });
+  rP.resolve({ ok: true, json: async () => ({ ok: true, places: [] }) });
+  rS.resolve({ ok: true, json: async () => ({ ok: true, settings: {} }) });
+  resolvers.clear();
+  await setImmediate();
+  await setImmediate();
+
+  // Visibility pause/resume: hiding clears the 30s interval; showing resumes it and refreshes
+  assert.equal(activeIntervals.size, 1);
+  inFlightUrls.length = 0;
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(activeIntervals.size, 0, '30s auto-refresh timer must pause when document.hidden === true');
+  assert.ok(clearedCount >= 1);
+  assert.deepEqual(inFlightUrls, []);
+
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  await setImmediate();
+  assert.equal(activeIntervals.size, 1, '30s auto-refresh timer must resume when visible');
+  assert.equal(inFlightUrls.some((u) => u.startsWith('/api/snippets')), true, 'becoming visible must trigger refresh');
 });

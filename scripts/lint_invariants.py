@@ -394,6 +394,10 @@ def check_wire_contract_parity(root: Path) -> list[str]:
         "placeKinds",
         "colorTagPrefix",
         "colors",
+        "roleTagPrefix",
+        "roles",
+        "linkLinePrefix",
+        "linkKinds",
         "anchorCommentPrefix",
     )
     for key in required_keys:
@@ -422,11 +426,16 @@ def check_wire_contract_parity(root: Path) -> list[str]:
     place_kinds: list[str] = contract["placeKinds"]
     color_tag_prefix: str = contract["colorTagPrefix"]
     colors: list[str] = contract["colors"]
+    role_tag_prefix: str = contract["roleTagPrefix"]
+    roles: list[str] = contract["roles"]
+    link_line_prefix: str = contract["linkLinePrefix"]
+    link_kinds: list[str] = contract["linkKinds"]
     anchor_comment_prefix: str = contract["anchorCommentPrefix"]
 
     tier_files = {
         "swift_client": "Sources/CodingRewindCore/MemosClient.swift",
         "swift_domain": "Sources/CodingRewindCore/DomainModels.swift",
+        "swift_knowledge": "Sources/CodingRewindCore/KnowledgeGraph.swift",
         "swift_wire": "Sources/CodingRewindCore/MemosWireFormat.swift",
         "swift_places": "Sources/CodingRewindCore/Places.swift",
         "swift_ctx": "Sources/CodingRewindCore/ContextCommentWireFormat.swift",
@@ -761,6 +770,7 @@ def check_wire_contract_parity(root: Path) -> list[str]:
         ("pane_cli_bridge", "VALID_COLORS"),
         ("pane_helpers", "COLOR_ORDER"),
         ("pane_core", "COLOR_ORDER"),
+        ("js", "VALID_COLORS"),
     )
     for tier_key, ident in pane_color_checks:
         found_colors = _extract_js_string_array(texts[tier_key], ident)
@@ -773,6 +783,151 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                     f"update {ident} in {tier_files[tier_key]} to match contracts/wire-contract.json",
                 )
             )
+    if f'"{color_tag_prefix}"' not in texts["js"] and f"'{color_tag_prefix}'" not in texts["js"]:
+        errors.append(
+            fmt_fail(
+                tier_files["js"],
+                _line_of_substr(texts["js"], "VALID_COLORS"),
+                f"wire contract drift for colorTagPrefix (missing '{color_tag_prefix}')",
+                f"use '{color_tag_prefix}' in {tier_files['js']} per contracts/wire-contract.json",
+            )
+        )
+
+    swift_role_enum_m = re.search(r"public enum SnippetRole\b[^{]*\{", texts["swift_knowledge"])
+    swift_role_body = ""
+    if swift_role_enum_m is not None:
+        extracted_role_enum = _extract_balanced_braces(texts["swift_knowledge"], swift_role_enum_m.end() - 1)
+        if extracted_role_enum is not None:
+            swift_role_body = extracted_role_enum[0]
+    swift_roles = re.findall(r"^\s*case\s+([a-z]+)\s*$", swift_role_body, flags=re.MULTILINE)
+    if swift_roles != roles:
+        errors.append(
+            fmt_fail(
+                tier_files["swift_knowledge"],
+                _line_of_substr(texts["swift_knowledge"], "enum SnippetRole"),
+                f"wire contract drift for roles (expected {roles}, found {swift_roles})",
+                f"update SnippetRole cases in {tier_files['swift_knowledge']} to match contracts/wire-contract.json",
+            )
+        )
+    if f'"{role_tag_prefix}"' not in texts["swift_knowledge"]:
+        errors.append(
+            fmt_fail(
+                tier_files["swift_knowledge"],
+                _line_of_substr(texts["swift_knowledge"], "enum SnippetRole"),
+                f"wire contract drift for roleTagPrefix (missing '{role_tag_prefix}')",
+                f"use '{role_tag_prefix}' in {tier_files['swift_knowledge']} per contracts/wire-contract.json",
+            )
+        )
+
+    js_role_checks = (
+        ("pane_cli_bridge", "VALID_ROLES"),
+        ("js", "VALID_ROLES"),
+    )
+    for tier_key, ident in js_role_checks:
+        found_roles = _extract_js_string_array(texts[tier_key], ident)
+        if found_roles != roles:
+            errors.append(
+                fmt_fail(
+                    tier_files[tier_key],
+                    _line_of_substr(texts[tier_key], ident),
+                    f"wire contract drift for roles in {ident} (expected {roles}, found {found_roles})",
+                    f"update {ident} in {tier_files[tier_key]} to match contracts/wire-contract.json",
+                )
+            )
+        if f'"{role_tag_prefix}"' not in texts[tier_key] and f"'{role_tag_prefix}'" not in texts[tier_key]:
+            errors.append(
+                fmt_fail(
+                    tier_files[tier_key],
+                    _line_of_substr(texts[tier_key], ident),
+                    f"wire contract drift for roleTagPrefix (missing '{role_tag_prefix}')",
+                    f"use '{role_tag_prefix}' in {tier_files[tier_key]} per contracts/wire-contract.json",
+                )
+            )
+    if f"'{role_tag_prefix}'" not in texts["pane_helpers"] and f'"{role_tag_prefix}"' not in texts["pane_helpers"]:
+        errors.append(
+            fmt_fail(
+                tier_files["pane_helpers"],
+                1,
+                f"wire contract drift for roleTagPrefix (missing '{role_tag_prefix}')",
+                f"use '{role_tag_prefix}' in {tier_files['pane_helpers']} per contracts/wire-contract.json",
+            )
+        )
+
+    reserved_tag_m = re.search(
+        r"const\s+RESERVED_CAPTURE_TAG\s*=\s*/\^\(\?:([a-z|]+)\)\(\?:\\\/\|\$\)/i;",
+        texts["js"],
+    )
+    reserved_namespaces = set(reserved_tag_m.group(1).split("|")) if reserved_tag_m else set()
+    color_ns = color_tag_prefix.rstrip("/")
+    role_ns = role_tag_prefix.rstrip("/")
+    required_reserved = {"rewind", "source", *place_kinds, color_ns, role_ns}
+    missing_reserved = sorted(required_reserved - reserved_namespaces)
+    if missing_reserved:
+        errors.append(
+            fmt_fail(
+                tier_files["js"],
+                _line_of_substr(texts["js"], "RESERVED_CAPTURE_TAG"),
+                f"RESERVED_CAPTURE_TAG is missing reserved namespaces {missing_reserved}",
+                f"include {', '.join(missing_reserved)} in RESERVED_CAPTURE_TAG in {tier_files['js']} per contracts/wire-contract.json",
+            )
+        )
+
+    swift_link_prefix_m = re.search(r'public static let linkLinePrefix\s*=\s*"([^"]+)"', texts["swift_wire"])
+    if swift_link_prefix_m is None or swift_link_prefix_m.group(1) != link_line_prefix:
+        found = swift_link_prefix_m.group(1) if swift_link_prefix_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["swift_wire"],
+                _line_of_substr(texts["swift_wire"], "linkLinePrefix"),
+                f"wire contract drift for linkLinePrefix (expected '{link_line_prefix}', found '{found}')",
+                f"update linkLinePrefix in {tier_files['swift_wire']} to '{link_line_prefix}' per contracts/wire-contract.json",
+            )
+        )
+
+    swift_link_enum_m = re.search(r"public enum SnippetLinkKind\b[^{]*\{", texts["swift_knowledge"])
+    swift_link_body = ""
+    if swift_link_enum_m is not None:
+        extracted_link_enum = _extract_balanced_braces(texts["swift_knowledge"], swift_link_enum_m.end() - 1)
+        if extracted_link_enum is not None:
+            swift_link_body = extracted_link_enum[0]
+    swift_link_kinds = re.findall(r'^\s*case\s+[A-Za-z0-9_]+\s*=\s*"([^"]+)"\s*$', swift_link_body, flags=re.MULTILINE)
+    if swift_link_kinds != link_kinds:
+        errors.append(
+            fmt_fail(
+                tier_files["swift_knowledge"],
+                _line_of_substr(texts["swift_knowledge"], "enum SnippetLinkKind"),
+                f"wire contract drift for linkKinds (expected {link_kinds}, found {swift_link_kinds})",
+                f"update SnippetLinkKind cases in {tier_files['swift_knowledge']} to match contracts/wire-contract.json",
+            )
+        )
+
+    py_link_re_m = re.search(r"_LINK_LINE_RE\s*=\s*re\.compile\s*\(", texts["python"])
+    py_link_expr = ""
+    if py_link_re_m is not None:
+        extracted_link_re = _extract_balanced_parens(texts["python"], py_link_re_m.end() - 1)
+        if extracted_link_re is not None:
+            py_link_expr = extracted_link_re[0]
+    escaped_link_prefix = link_line_prefix.replace("*", r"\*")
+    if f"^{escaped_link_prefix}" not in py_link_expr:
+        errors.append(
+            fmt_fail(
+                tier_files["python"],
+                _line_of_substr(texts["python"], "_LINK_LINE_RE"),
+                f"wire contract drift for linkLinePrefix in _LINK_LINE_RE (expected '^{escaped_link_prefix}')",
+                f"update _LINK_LINE_RE prefix in {tier_files['python']} to match contracts/wire-contract.json",
+            )
+        )
+    py_link_kinds_m = re.search(r"\(\?:([a-z-]+(?:\|[a-z-]+)*)\)", py_link_expr)
+    py_link_kinds = py_link_kinds_m.group(1).split("|") if py_link_kinds_m else []
+    if py_link_kinds != link_kinds:
+        errors.append(
+            fmt_fail(
+                tier_files["python"],
+                _line_of_substr(texts["python"], "_LINK_LINE_RE"),
+                f"wire contract drift for linkKinds (expected {link_kinds}, found {py_link_kinds})",
+                f"update _LINK_LINE_RE link kinds in {tier_files['python']} to match contracts/wire-contract.json",
+            )
+        )
 
     return errors
 

@@ -780,11 +780,25 @@ export async function startWebUi({
     const query = (options) => params.q
       ? cliBridge.searchSnippets(params.q, options)
       : cliBridge.listSnippets(options);
+    const effectiveCap = effectiveLimit ?? (params.q ? 20 : 50);
     let result;
     let globalResult;
+    let usedScopedQuery = false;
     try {
-      result = await query(scoped ? { ...queryOptions, conversationId: activeConversationId } : queryOptions);
-      globalResult = scoped && includeGlobalCount ? await query(queryOptions) : result;
+      if (scoped && !includeGlobalCount) {
+        result = await query({ ...queryOptions, conversationId: activeConversationId });
+        globalResult = result;
+        usedScopedQuery = true;
+      } else {
+        globalResult = await query(queryOptions);
+        const globalSnippets = Array.isArray(globalResult?.snippets) ? globalResult.snippets : [];
+        if (scoped && globalSnippets.length >= effectiveCap) {
+          result = await query({ ...queryOptions, conversationId: activeConversationId });
+          usedScopedQuery = true;
+        } else {
+          result = globalResult;
+        }
+      }
     } catch (err) {
       if (err && typeof err.statusCode === 'number') throw err;
       throw makeHttpError(502, err?.message || 'Failed to query snippets');
@@ -792,9 +806,12 @@ export async function startWebUi({
 
     const matchedSnippets = Array.isArray(result?.snippets) ? result.snippets : [];
     const totalCount = Array.isArray(globalResult?.snippets) ? globalResult.snippets.length : 0;
-    const currentSnippets = scoped
+    const currentSnippets = usedScopedQuery
       ? matchedSnippets.slice().sort(compareSnippetsByPosition)
       : matchedSnippets.filter((snippet) => snippetMatchesConversation(snippet, activeConversationId));
+    if (params.scope === 'current' && !usedScopedQuery) {
+      currentSnippets.sort(compareSnippetsByPosition);
+    }
     const snippets = params.scope === 'current' ? currentSnippets : matchedSnippets;
     const counts = {
       current: currentSnippets.length,
@@ -941,6 +958,10 @@ export async function startWebUi({
         }
 
         if (method === 'GET' && pathname === '/api/health') {
+          const probe = isTruthyParam(url.searchParams.get('probe'));
+          if (probe && host && typeof host.check === 'function') {
+            await host.check();
+          }
           const cdp =
             host && typeof host.health === 'function'
               ? await host.health()

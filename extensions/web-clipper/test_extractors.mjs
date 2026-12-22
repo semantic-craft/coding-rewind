@@ -5127,3 +5127,363 @@ test("security: normalizeMemosBaseUrl enforces https for remote hosts and restri
     assert.equal(normalizeMemosBaseUrl(insecure), "", `must reject ${insecure}`);
   }
 });
+
+test("parseCaptureTags rejects reserved color/role namespaces and buildMemosWirePayloads enforces canonical color/role parity", async () => {
+  const payloadMod = await import("./memos_payload.mjs");
+  assert.deepEqual(payloadMod.VALID_COLORS, ["amber", "blue", "green", "purple", "rose"]);
+  assert.deepEqual(payloadMod.VALID_ROLES, ["question", "claim", "evidence", "decision"]);
+
+  const parsed = payloadMod.parseCaptureTags(
+    "Swift, color, color/amber, #COLOR/blue, color/neon, role, role/claim, #RoLe/evidence, role/bogus, KeepTag"
+  );
+  assert.equal(parsed.hasInvalidTag, true);
+  assert.deepEqual(parsed.tags, ["Swift", "KeepTag"]);
+
+  const normalizedPrefs = normalizeCapturePreferences({
+    defaultTags: ["color/amber", "color/blue", "role/claim", "role/invalid", "valid-tag"]
+  });
+  assert.deepEqual(normalizedPrefs.defaultTags, ["valid-tag"]);
+
+  const withValidMeta = buildMemosWirePayloads(
+    {
+      selectedMarkdown: "Exact verbatim excerpt",
+      sourcePlatform: "chatgpt",
+      sessionTitle: "Role and Color Parity",
+      color: "#COLOR/Blue",
+      snippetRole: "#Role/Evidence"
+    },
+    {
+      clipId: "rw-1794366666123-colrole1",
+      createdAt: "2026-12-22T00:00:00Z",
+      capturePreferences: normalizedPrefs
+    }
+  );
+  assert.equal(
+    withValidMeta.memoBody.content.split("\n")[0],
+    "#rewind/pending #source/chatgpt #color/blue #role/evidence #valid-tag"
+  );
+  assert.ok(withValidMeta.memoBody.content.endsWith("\n\nExact verbatim excerpt"));
+
+  const withInvalidMeta = buildMemosWirePayloads(
+    {
+      selectedMarkdown: "Ignore invalid color and speaker role",
+      sourcePlatform: "web",
+      color: "neon",
+      role: "assistant"
+    },
+    {
+      clipId: "rw-1794366666123-colrole2",
+      createdAt: "2026-12-22T00:00:00Z",
+      capturePreferences: normalizedPrefs
+    }
+  );
+  assert.equal(
+    withInvalidMeta.memoBody.content.split("\n")[0],
+    "#rewind/pending #source/web #valid-tag"
+  );
+});
+
+test("context comments obey 7,680 UTF-8 byte budget without breaking UTF-8 scalars or code fences across all capture entry points", async (t) => {
+  const payloadMod = await import("./memos_payload.mjs");
+  assert.equal(payloadMod.MAX_CONTEXT_COMMENT_BYTES, 7680);
+
+  // 3,200 CJK + emoji characters is < 4,000 chars but > 11,000 UTF-8 bytes
+  const hugeTurns = `User: 请解释内存模型\n\nAssistant: \`\`\`swift\n${"并发安全🙂".repeat(1200)}\n\`\`\``;
+  const built = buildMemosWirePayloads(
+    {
+      selectedMarkdown: "Verbatim body stays 100% untouched",
+      sourcePlatform: "chatgpt",
+      sessionTitle: "Byte Budget Session",
+      sessionId: "sess-budget-1",
+      sessionOpening: "Opening goal preserved",
+      prompt: "Critical user prompt preserved",
+      recentTurns: hugeTurns
+    },
+    { clipId: "rw-1794366666123-byte0001", createdAt: "2026-12-22T00:00:00Z" }
+  );
+
+  assert.ok(built.commentBody);
+  assert.ok(
+    Buffer.byteLength(built.commentBody.content, "utf8") <= 7680,
+    `Expected <= 7680 UTF-8 bytes, got ${Buffer.byteLength(built.commentBody.content, "utf8")}`
+  );
+  assert.doesNotMatch(built.commentBody.content, /\uFFFD/);
+  assert.ok(built.commentBody.content.includes("<!-- rewind-context-v1 -->"));
+  assert.ok(built.commentBody.content.includes("Session Title: Byte Budget Session"));
+  assert.ok(built.commentBody.content.includes("Session ID: sess-budget-1"));
+  assert.ok(built.commentBody.content.includes("Prompt: Critical user prompt preserved"));
+  assert.ok(built.commentBody.content.includes("### Session Opening\nOpening goal preserved"));
+  assert.ok(built.commentBody.content.includes("### Recent Turns\n"));
+  assert.equal(built.commentBody.content.match(/```/g)?.length % 2, 0, "code fences must remain balanced");
+  assert.ok(built.memoBody.content.endsWith("\n\nVerbatim body stays 100% untouched"));
+
+  // Extreme case: prompt + pageLead alone exceed 7,680 UTF-8 bytes
+  const hugePromptLead = buildMemosWirePayloads(
+    {
+      selectedMarkdown: "Exact body",
+      sourcePlatform: "web",
+      sessionTitle: "标".repeat(500),
+      sessionId: "sess-extreme",
+      prompt: "问".repeat(3500),
+      pageLead: "导".repeat(3500),
+      recentTurns: "轮".repeat(3500)
+    },
+    { clipId: "rw-1794366666123-byte0002", createdAt: "2026-12-22T00:00:00Z" }
+  );
+  assert.ok(hugePromptLead.commentBody);
+  assert.ok(Buffer.byteLength(hugePromptLead.commentBody.content, "utf8") <= 7680);
+  assert.doesNotMatch(hugePromptLead.commentBody.content, /\uFFFD/);
+  assert.ok(hugePromptLead.commentBody.content.startsWith("<!-- rewind-context-v1 -->"));
+  assert.ok(hugePromptLead.commentBody.content.includes("Session ID: sess-extreme"));
+
+  // Verify all 4 background.js capture entry points enforce <= 7,680 UTF-8 bytes on context comments
+  const { chrome, self } = globalThis;
+  t.after(() => Object.assign(globalThis, { chrome, self }));
+  const ignoredEvent = { addListener() {} };
+  let onContextMenu;
+  let onMessage;
+  let resolveToast;
+  const savedOutboxes = [];
+  const oversizedClip = {
+    selectedMarkdown: "Exact entry-point body",
+    sourcePlatform: "web",
+    sessionTitle: "Long Context Page",
+    sourceUrl: "https://example.com/article",
+    pageLead: "导语🙂".repeat(2500),
+    prompt: "提问🙂".repeat(1200),
+    recentTurns: "对话🙂".repeat(2500)
+  };
+  globalThis.chrome = {
+    runtime: {
+      id: "rewind-budget-ext",
+      onInstalled: ignoredEvent,
+      onStartup: ignoredEvent,
+      onMessage: { addListener(fn) { onMessage = fn; } }
+    },
+    commands: { onCommand: ignoredEvent },
+    contextMenus: { onClicked: { addListener(fn) { onContextMenu = fn; } } },
+    tabs: {
+      async sendMessage(_tabId, message) {
+        if (message.type === "REWIND_EXTRACT_SELECTION") return { clip: oversizedClip };
+        if (message.type === "REWIND_EXTRACT_PAGE_READING") return { clip: oversizedClip, truncated: false };
+        if (message.type === "REWIND_SHOW_TOAST") resolveToast?.(message);
+      }
+    },
+    storage: {
+      local: {
+        async get() { return { outbox: [] }; },
+        async set(patch) { if (patch.outbox) savedOutboxes.push(structuredClone(patch.outbox)); }
+      }
+    }
+  };
+  globalThis.self = { addEventListener() {} };
+  await import("./background.js?context-byte-budget-all-entries");
+
+  // 1. Selection menu
+  const selToast = new Promise((r) => { resolveToast = r; });
+  onContextMenu({ menuItemId: "save-to-coding-rewind" }, { id: 1, url: oversizedClip.sourceUrl, title: "Long" });
+  await selToast;
+  // 2. Page link menu (long title stays valid, no oversized comment)
+  const linkToast = new Promise((r) => { resolveToast = r; });
+  onContextMenu({ menuItemId: "save-page-link-to-coding-rewind", pageUrl: oversizedClip.sourceUrl }, { id: 2, url: oversizedClip.sourceUrl, title: "Long" });
+  await linkToast;
+  // 3. Page reading menu
+  const readingToast = new Promise((r) => { resolveToast = r; });
+  onContextMenu({ menuItemId: "save-page-reading-to-coding-rewind", pageUrl: oversizedClip.sourceUrl }, { id: 3, url: oversizedClip.sourceUrl, title: "Long" });
+  await readingToast;
+  // 4. REWIND_SAVE_CLIP message
+  await new Promise((resolve) => {
+    onMessage({ type: "REWIND_SAVE_CLIP", clip: oversizedClip }, { id: "rewind-budget-ext" }, resolve);
+  });
+
+  assert.equal(savedOutboxes.length, 4);
+  for (const [idx, outbox] of savedOutboxes.entries()) {
+    const entry = outbox[0];
+    if (entry.commentBody) {
+      const byteLen = Buffer.byteLength(entry.commentBody.content, "utf8");
+      assert.ok(byteLen <= 7680, `entry ${idx} comment exceeded 7680 UTF-8 bytes (${byteLen})`);
+      assert.doesNotMatch(entry.commentBody.content, /\uFFFD/);
+    }
+  }
+});
+
+test("flushOutbox and saveClipWithOutbox quarantine deterministic 4xx and RESOURCE_EXHAUSTED 429 while preserving transient, 408, 409, and auth retries", async () => {
+  function createStorageWithDeadLetter(initialOutbox = []) {
+    let outbox = structuredClone(initialOutbox);
+    let deadLetter = [];
+    return {
+      async getOutbox() { return structuredClone(outbox); },
+      async setOutbox(items) { outbox = structuredClone(items); },
+      async getDeadLetter() { return structuredClone(deadLetter); },
+      async setDeadLetter(items) { deadLetter = structuredClone(items); },
+      peekOutbox() { return structuredClone(outbox); },
+      peekDeadLetter() { return structuredClone(deadLetter); }
+    };
+  }
+
+  const makeItem = (clipId, text = "body") => ({
+    clipId,
+    commentId: `${clipId}-ctx`,
+    hasContext: true,
+    createdAt: "2026-12-22T00:00:00Z",
+    memoBody: { content: `#rewind/pending #rewind/has-ctx #source/web\n\n> **Source:** Doc · 2026-12-22T00:00:00Z\n\n${text}`, visibility: "PRIVATE" },
+    commentBody: { content: "<!-- rewind-context-v1 -->\nPrompt: ctx", visibility: "PRIVATE" },
+    serverId: null
+  });
+
+  // 1. Deterministic 400 + 429 RESOURCE_EXHAUSTED (memo & comment phase) quarantine without blocking valid items behind them
+  const storage = createStorageWithDeadLetter([
+    makeItem("rw-poison-400", "bad-request"),
+    makeItem("rw-poison-429-res", "too-long-memo"),
+    makeItem("rw-poison-comment-429", "ok-memo-oversize-comment"),
+    makeItem("rw-good-after-poison", "good-body")
+  ]);
+
+  const res = await flushOutbox({
+    baseUrl: "https://memos.internal.test",
+    token: "tok",
+    storage,
+    nowMs: 1794366666000,
+    async fetchImpl(url) {
+      if (url.includes("rw-poison-400")) {
+        return { ok: false, status: 400, async text() { return '{"message":"invalid memo"}'; } };
+      }
+      if (url.includes("rw-poison-429-res")) {
+        return { ok: false, status: 429, async text() { return '{"code":8,"message":"RESOURCE_EXHAUSTED: content too long"}'; } };
+      }
+      if (url.includes("rw-poison-comment-429") && !url.includes("/comments")) {
+        return { ok: true, status: 200, async json() { return { name: "memos/srv-comment-poison" }; } };
+      }
+      if (url.includes("srv-comment-poison/comments")) {
+        return { ok: false, status: 429, async text() { return "RESOURCE_EXHAUSTED: content length limit exceeded"; } };
+      }
+      if (url.includes("rw-good-after-poison") && !url.includes("/comments")) {
+        return { ok: true, status: 200, async json() { return { name: "memos/srv-good" }; } };
+      }
+      if (url.includes("srv-good/comments")) {
+        return { ok: true, status: 200, async json() { return { name: "memos/srv-good/comments/1" }; } };
+      }
+      throw new Error(`Unexpected url: ${url}`);
+    }
+  });
+
+  assert.deepEqual(res, { flushed: 1, remaining: 0, quarantined: 3 });
+  assert.deepEqual(storage.peekOutbox(), []);
+  assert.equal(storage.peekDeadLetter().length, 3);
+  assert.deepEqual(storage.peekDeadLetter().map((x) => x.clipId), [
+    "rw-poison-400",
+    "rw-poison-429-res",
+    "rw-poison-comment-429"
+  ]);
+  assert.equal(storage.peekDeadLetter()[0].deadLetter.status, 400);
+  assert.equal(storage.peekDeadLetter()[1].deadLetter.status, 429);
+  assert.match(storage.peekDeadLetter()[1].deadLetter.reason, /RESOURCE_EXHAUSTED/);
+  assert.equal(storage.peekDeadLetter()[2].serverId, "srv-comment-poison");
+
+  // 2. Transient 408, plain rate-limit 429, 503, and auth 401/403 MUST NOT be quarantined
+  for (const [label, status, body] of [
+    ["408 timeout", 408, "Request Timeout"],
+    ["429 rate limit", 429, "Too Many Requests"],
+    ["503 unavailable", 503, "Service Unavailable"],
+    ["401 unauthorized", 401, "Unauthorized"],
+    ["403 forbidden", 403, "Forbidden"]
+  ]) {
+    const s = createStorageWithDeadLetter([makeItem("rw-keep-1"), makeItem("rw-keep-2")]);
+    let calls = 0;
+    const out = await flushOutbox({
+      baseUrl: "https://memos.internal.test",
+      token: "tok",
+      storage: s,
+      async fetchImpl() {
+        calls += 1;
+        return { ok: false, status, async text() { return body; } };
+      }
+    });
+    assert.deepEqual(out, { flushed: 0, remaining: 2 }, `${label} must stay queued`);
+    assert.equal(calls, 1, `${label} must halt flush loop without burning requests`);
+    assert.equal(s.peekOutbox().length, 2, `${label} must keep both items in outbox`);
+    assert.equal(s.peekDeadLetter().length, 0, `${label} must never quarantine`);
+  }
+
+  // 3. saveClipWithOutbox must not enqueue deterministic 429 RESOURCE_EXHAUSTED into outbox
+  const directStorage = createStorageWithDeadLetter();
+  const directRes = await saveClipWithOutbox({
+    clip: { selectedMarkdown: "A".repeat(9000), sourcePlatform: "web" },
+    baseUrl: "https://memos.internal.test",
+    token: "tok",
+    storage: directStorage,
+    nowMs: 1794366666999,
+    randomFn: () => 0.5,
+    async fetchImpl() {
+      return { ok: false, status: 429, async text() { return "RESOURCE_EXHAUSTED: content too long"; } };
+    }
+  });
+  assert.equal(directRes.status, "error");
+  assert.equal(directRes.queued, false);
+  assert.equal(directRes.quarantined, true);
+  assert.equal(directStorage.peekOutbox().length, 0);
+  assert.equal(directStorage.peekDeadLetter().length, 1);
+
+  // 4. background.js REWIND_FLUSH_OUTBOX persists quarantined poison pills into chrome.storage.local.outboxDeadLetter
+  const originalChrome = globalThis.chrome;
+  const originalSelf = globalThis.self;
+  const originalFetch = globalThis.fetch;
+  try {
+    let onMessage;
+    const store = {
+      memosUrl: "https://memos.internal.test",
+      memosToken: "tok",
+      outbox: [makeItem("rw-bg-poison-422"), makeItem("rw-bg-valid")],
+      outboxDeadLetter: []
+    };
+    const ignoredEvent = { addListener() {} };
+    globalThis.chrome = {
+      runtime: {
+        id: "rewind-dl-ext",
+        onInstalled: ignoredEvent,
+        onStartup: ignoredEvent,
+        onMessage: { addListener(fn) { onMessage = fn; } }
+      },
+      commands: { onCommand: ignoredEvent },
+      contextMenus: { onClicked: ignoredEvent },
+      storage: {
+        local: {
+          async get(keys) {
+            const out = {};
+            for (const k of Array.isArray(keys) ? keys : []) out[k] = structuredClone(store[k]);
+            return out;
+          },
+          async set(patch) {
+            for (const [k, v] of Object.entries(patch)) store[k] = structuredClone(v);
+          }
+        }
+      }
+    };
+    globalThis.self = { addEventListener() {} };
+    globalThis.fetch = async (url) => {
+      if (url.includes("rw-bg-poison-422")) {
+        return { ok: false, status: 422, async text() { return "Unprocessable Entity"; } };
+      }
+      if (url.includes("/comments")) {
+        return { ok: true, status: 200, async json() { return { name: "memos/srv-bg/comments/1" }; } };
+      }
+      return { ok: true, status: 200, async json() { return { name: "memos/srv-bg" }; } };
+    };
+    await import("./background.js?dead-letter-storage-test");
+
+    const flushResp = await new Promise((resolve) => {
+      onMessage({ type: "REWIND_FLUSH_OUTBOX" }, { id: "rewind-dl-ext" }, resolve);
+    });
+    assert.deepEqual(flushResp, { ok: true, flushed: 1, remaining: 0, quarantined: 1 });
+    assert.deepEqual(store.outbox, []);
+    assert.equal(store.outboxDeadLetter.length, 1);
+    assert.equal(store.outboxDeadLetter[0].clipId, "rw-bg-poison-422");
+    assert.equal(store.outboxDeadLetter[0].deadLetter.status, 422);
+  } finally {
+    if (originalChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = originalChrome;
+    if (originalSelf === undefined) delete globalThis.self;
+    else globalThis.self = originalSelf;
+    globalThis.fetch = originalFetch;
+  }
+});

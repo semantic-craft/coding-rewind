@@ -53,10 +53,17 @@ function resolveExtensionLocale(preferredLanguage = cachedUiLanguage) {
 const chromeOutboxStorage = {
   async getOutbox() {
     const data = await chrome.storage.local.get(["outbox"]);
-    return Array.isArray(data.outbox) ? data.outbox : [];
+    return Array.isArray(data?.outbox) ? data.outbox : [];
   },
   async setOutbox(items) {
     await chrome.storage.local.set({ outbox: items });
+  },
+  async getDeadLetter() {
+    const data = await chrome.storage.local.get(["outboxDeadLetter"]);
+    return Array.isArray(data?.outboxDeadLetter) ? data.outboxDeadLetter : [];
+  },
+  async setDeadLetter(items) {
+    await chrome.storage.local.set({ outboxDeadLetter: items });
   }
 };
 

@@ -291,6 +291,7 @@ export async function startAntigravityPane({
     }
   };
 
+  const initialSettings = paneSettings.get();
   cdpHost = enableCdp
     ? startCdpHost({
         version,
@@ -298,9 +299,29 @@ export async function startAntigravityPane({
         onStatus,
         onRpc,
         pollIntervalMs,
+        autoStart: Boolean(initialSettings.canvasButtonsEnabled),
         env,
       })
     : null;
+
+  const onWebUiMutation = async (eventName, payload) => {
+    if (
+      eventName === 'settings.changed' &&
+      cdpHost &&
+      typeof cdpHost.setPollingEnabled === 'function'
+    ) {
+      const enabled = Boolean(payload?.canvasButtonsEnabled);
+      if (enabled) {
+        await cdpHost.setPollingEnabled(true);
+        await broadcastToCdp(eventName, payload);
+      } else {
+        await broadcastToCdp(eventName, payload);
+        await cdpHost.setPollingEnabled(false);
+      }
+      return;
+    }
+    await broadcastToCdp(eventName, payload);
+  };
 
   let actionQueue;
   try {
@@ -313,7 +334,7 @@ export async function startAntigravityPane({
       cliBridge,
       host: cdpHost,
       paneSettings,
-      onMutation: broadcastToCdp,
+      onMutation: onWebUiMutation,
       env,
     });
     actionQueue = startActionQueue({
