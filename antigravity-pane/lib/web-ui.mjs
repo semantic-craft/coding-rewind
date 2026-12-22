@@ -279,7 +279,7 @@ export function snippetMatchesConversation(snippet, conversationId) {
   return Boolean(fromContext && fromContext.toLowerCase() === convLower);
 }
 
-export function renderAuxPaneHtml({ version = '0.11.1', language = 'zh-CN' } = {}) {
+export function renderAuxPaneHtml({ version = '0.12.0', language = 'zh-CN' } = {}) {
   const safeVersion = escapeHtmlAttr(version);
   const initialLang = String(language || 'zh-CN').toLowerCase().startsWith('en') ? 'en' : 'zh-CN';
 
@@ -393,7 +393,7 @@ export async function startWebUi({
   port,
   token,
   allowUnauthenticated = false,
-  version = '0.11.1',
+  version = '0.12.0',
   dataDir = null,
   cliBridge = null,
   host = null,

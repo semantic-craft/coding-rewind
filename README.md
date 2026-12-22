@@ -2,11 +2,11 @@
 
 本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [MIT License](LICENSE)。
 
-当前发布版本为 `v0.11.1`，围绕全栈架构深化与跨端缺陷修复完成四波升级：Chrome 剪藏扩展抽离共享策略模块 `clipper_policy.js` 并修复划词浮标范围迁移问题；CLI 与嵌入式 MCP 统一 `SnippetOperation` 穷尽式只读/写删门控与参数校验，Antigravity 侧栏改用单向请求编码、统一私有文件读写并修复 JSON 导入导出丢失认识论角色标签的问题；核心存储层统一 `SidecarFileLock` 有界锁读写、按请求实时解析 Keychain 凭据、修复归档丢边与极速删除/并发写删竞态，并收敛详情加载、`HotCache` 持久化、结构化 `RewindCard` 元数据与自定义标签过滤；macOS 桌面端抽离只读无障碍树接口以解除 5 文件循环引用、收敛浮窗与资料库按键判定与共享出处视图，并为资料库详情加载失败补齐「重试」按钮。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
+当前发布版本为 `v0.12.0`，围绕全栈端到端性能优化与跨端可靠性加固完成系统升级：核心与 CLI/MCP 引入原子只读全库快照缓存 `library_cache.json` 与 `--fresh`/`fresh: true` 强制远端同步（CLI 列表、检索、地点与张力查询提速至 ~21–25 ms）、离线队列确定性 4xx/`RESOURCE_EXHAUSTED` 429 死信隔离（`outbox_dead_letter.jsonl`）与 7,680 字节 UTF-8 上下文预算、MCP 30 秒非滑动 Keychain 缓存与 `credential.gen` 失效门控、`AppCoordinator.libraryProjection` 记忆化、`uploadOriginal` `Range` 64 字节快速校验（409/5xx 仍全量回读），以及事件驱动的零空转 `ConversationSidecar`；macOS 桌面端收敛 `SelectionPopupController` 监控生命周期与跨窗首击拖拽、将 `DSHCaptureBridgeWatcher` 改为事件驱动（空闲 CPU 降至 0.0%、0 CSW/s）、合并启动双扫为单次 `refresh(includeLibrary: true)` 并为原生聊天回链增加会话 URL 缓存（同会话复选零浏览器闪切）；Chrome 剪藏扩展补齐 `#color/*`/`#role/*` 跨端契约门禁、7,680 UTF-8 字节上下文预算与死信隔离；Antigravity 侧栏默认零空闲 CDP 轮询、删除卡片保留常驻 MCP 进程、`scope=current` 单快照计算并并行化 `loadAll()` 与后台隐藏停表。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.11.1，build 15；Chrome 扩展显示版本为 0.11.1，内部版本为 0.11.1.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
+桌面应用版本为 0.12.0，build 16；Chrome 扩展显示版本为 0.12.0，内部版本为 0.12.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
 
 ## 这是什么
 
