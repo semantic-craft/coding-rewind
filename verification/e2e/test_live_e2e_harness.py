@@ -988,6 +988,157 @@ assert.ok(!calls.some((c) => c.method === "Page.captureScreenshot"), "must not c
             f"expected skipped note in {trace_data}",
         )
 
+    def test_node_artifact_dir_rejects_system_temp_and_symlinks_and_accepts_safe_dirs(self) -> None:
+        work_dir = _make_temp_dir("node-guard")
+        self.addCleanup(lambda: shutil.rmtree(work_dir, ignore_errors=True))
+
+        outside_dir = work_dir / "outside-target"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+        outside_sentinel = outside_dir / "keep.txt"
+        outside_sentinel.write_text("untouched", encoding="utf-8")
+
+        symlink_dir = work_dir / "linked-artifact-dir"
+        os.symlink(outside_dir, symlink_dir)
+
+        symlink_parent = work_dir / "linked-parent"
+        os.symlink(outside_dir, symlink_parent)
+        nested_under_symlink = symlink_parent / "nested" / "suite-artifacts"
+
+        dangling_link = work_dir / "dangling-link"
+        os.symlink(work_dir / "nonexistent-target", dangling_link)
+
+        safe_dir = work_dir / "safe-nested" / "suite-artifacts"
+        tmp_dir = Path("/") / "tmp" / f"cr-node-guard-forbidden-{os.getpid()}"
+        private_tmp_dir = Path("/") / "private" / "tmp" / f"cr-node-guard-forbidden-{os.getpid()}"
+
+        script = r"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const mod = await import(pathToFileURL(process.env.MODULE_PATH).href);
+assert.equal(typeof mod.resolveArtifactDir, "function");
+assert.equal(typeof mod.captureSanitizedCdpFailure, "function");
+
+const tmpDir = process.env.TMP_DIR;
+const privateTmpDir = process.env.PRIVATE_TMP_DIR;
+const symlinkDir = process.env.SYMLINK_DIR;
+const nestedUnderSymlink = process.env.NESTED_UNDER_SYMLINK;
+const danglingLink = process.env.DANGLING_LINK;
+const safeDir = process.env.SAFE_DIR;
+
+let cdpCalls = 0;
+const fakeCdp = {
+  async send() {
+    cdpCalls += 1;
+    return {};
+  }
+};
+
+// (a) System temp paths (/tmp/... and /private/tmp/...) must be rejected by resolveArtifactDir and captureSanitizedCdpFailure.
+for (const badPath of [
+  path.join(path.sep, "tmp"),
+  tmpDir,
+  path.join(path.sep, "private", "tmp"),
+  privateTmpDir
+]) {
+  assert.throws(
+    () => mod.resolveArtifactDir(["--artifact-dir", badPath], {}),
+    /temp/i,
+    `resolveArtifactDir(--artifact-dir) must reject ${badPath}`
+  );
+  assert.throws(
+    () => mod.resolveArtifactDir([`--artifact-dir=${badPath}`], {}),
+    /temp/i,
+    `resolveArtifactDir(--artifact-dir=) must reject ${badPath}`
+  );
+  assert.throws(
+    () => mod.resolveArtifactDir([], { CODING_REWIND_E2E_ARTIFACT_DIR: badPath }),
+    /temp/i,
+    `resolveArtifactDir(env) must reject ${badPath}`
+  );
+
+  const res = await mod.captureSanitizedCdpFailure({
+    pageCdp: fakeCdp,
+    outDir: badPath,
+    suite: "guard-test",
+    error: new Error("boom")
+  });
+  assert.equal(res.ok, false, `captureSanitizedCdpFailure must reject ${badPath}`);
+  assert.equal(res.artifacts.length, 0);
+  assert.ok(
+    res.captureNotes.some((n) => /temp/i.test(String(n))),
+    `expected system temp refusal note for ${badPath}, got ${JSON.stringify(res)}`
+  );
+}
+
+// (b) Symlinked target dirs, symlinked existing parent prefixes, and dangling symlinks must be rejected.
+for (const badLink of [symlinkDir, nestedUnderSymlink, danglingLink]) {
+  assert.throws(
+    () => mod.resolveArtifactDir(["--artifact-dir", badLink], {}),
+    /symlink/i,
+    `resolveArtifactDir must reject symlink path ${badLink}`
+  );
+  assert.throws(
+    () => mod.resolveArtifactDir([], { CODING_REWIND_E2E_ARTIFACT_DIR: badLink }),
+    /symlink/i,
+    `resolveArtifactDir(env) must reject symlink path ${badLink}`
+  );
+
+  const res = await mod.captureSanitizedCdpFailure({
+    pageCdp: fakeCdp,
+    outDir: badLink,
+    suite: "guard-test",
+    error: new Error("boom")
+  });
+  assert.equal(res.ok, false, `captureSanitizedCdpFailure must reject symlink path ${badLink}`);
+  assert.equal(res.artifacts.length, 0);
+  assert.ok(
+    res.captureNotes.some((n) => /symlink/i.test(String(n))),
+    `expected symlink refusal note for ${badLink}, got ${JSON.stringify(res)}`
+  );
+}
+assert.equal(cdpCalls, 0, "rejected artifact dirs must not touch CDP before failing");
+
+// (c) Normal non-temp, non-symlink paths still resolve and capture artifacts normally.
+assert.equal(mod.resolveArtifactDir([], {}), null);
+const resolvedSafe = mod.resolveArtifactDir(["--artifact-dir", safeDir], {});
+assert.equal(resolvedSafe, path.resolve(safeDir));
+assert.equal(
+  mod.resolveArtifactDir([], { CODING_REWIND_E2E_ARTIFACT_DIR: safeDir }),
+  path.resolve(safeDir)
+);
+
+const okRes = await mod.captureSanitizedCdpFailure({
+  pageCdp: null,
+  outDir: resolvedSafe,
+  suite: "guard-test",
+  error: new Error("safe capture works")
+});
+assert.equal(okRes.ok, true, `expected safe capture to succeed, got ${JSON.stringify(okRes)}`);
+assert.ok(okRes.artifacts.includes("trace.json"));
+assert.ok(fs.existsSync(path.join(resolvedSafe, "trace.json")));
+"""
+        res = self._run_node_esm(
+            script,
+            extra_env={
+                "TMP_DIR": str(tmp_dir),
+                "PRIVATE_TMP_DIR": str(private_tmp_dir),
+                "SYMLINK_DIR": str(symlink_dir),
+                "NESTED_UNDER_SYMLINK": str(nested_under_symlink),
+                "DANGLING_LINK": str(dangling_link),
+                "SAFE_DIR": str(safe_dir),
+            },
+        )
+        self.assertEqual(res.returncode, 0, f"node failed:\nstdout={res.stdout}\nstderr={res.stderr}")
+        self.assertFalse(tmp_dir.exists(), f"forbidden temp dir should not be created: {tmp_dir}")
+        self.assertFalse(private_tmp_dir.exists(), f"forbidden private temp dir should not be created: {private_tmp_dir}")
+        self.assertFalse((outside_dir / "trace.json").exists(), "symlink target must not receive trace.json")
+        self.assertFalse((outside_dir / "nested").exists(), "symlink parent target must not be written")
+        self.assertEqual(outside_sentinel.read_text(encoding="utf-8"), "untouched")
+        self.assertTrue((safe_dir / "trace.json").is_file())
+
 
 class TestRunLiveE2E(unittest.TestCase):
     def test_cli_doctor_json_mode(self) -> None:

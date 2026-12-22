@@ -325,6 +325,116 @@ function redactHtmlSecrets(html, extraSecrets = []) {
   return redactText(scrubbed, extraSecrets);
 }
 
+function isSameOrWithin(candidatePath, rootPath) {
+  const rel = path.relative(rootPath, candidatePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function getForbiddenSystemTempRoots() {
+  const candidates = [
+    path.join(path.sep, "tmp"),
+    path.join(path.sep, "private", "tmp")
+  ];
+  const roots = new Set();
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    roots.add(resolved);
+    try {
+      roots.add(fs.realpathSync(resolved));
+    } catch {
+      // Forbidden root may not exist on this platform (for example private tmp on Linux).
+    }
+  }
+  return Array.from(roots);
+}
+
+function resolveWithExistingRealpath(lexicalPath) {
+  let cursor = lexicalPath;
+  const tail = [];
+  while (true) {
+    try {
+      const realBase = fs.realpathSync(cursor);
+      return tail.length > 0 ? path.join(realBase, ...tail.reverse()) : realBase;
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        const parent = path.dirname(cursor);
+        if (parent === cursor) {
+          return lexicalPath;
+        }
+        tail.push(path.basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      return lexicalPath;
+    }
+  }
+}
+
+export function guardNotSystemTemp(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new Error("Artifact directory path must be a non-empty string");
+  }
+  let expanded = rawPath.trim();
+  if (expanded === "~") {
+    expanded = os.homedir();
+  } else if (expanded.startsWith("~/")) {
+    expanded = path.join(os.homedir(), expanded.slice(2));
+  }
+  const lexicalPath = path.resolve(expanded);
+  const forbiddenRoots = getForbiddenSystemTempRoots();
+  for (const forbidden of forbiddenRoots) {
+    if (isSameOrWithin(lexicalPath, forbidden)) {
+      throw new Error(`Refusing to write failure artifacts under system temp directory: ${lexicalPath}`);
+    }
+  }
+
+  const parsed = path.parse(lexicalPath);
+  const relativeParts = lexicalPath.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let current = parsed.root;
+  for (const part of relativeParts) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (err) {
+      if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) {
+        break;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked artifact directory path: ${current}`);
+    }
+  }
+
+  const canonicalPath = resolveWithExistingRealpath(lexicalPath);
+  for (const forbidden of forbiddenRoots) {
+    if (isSameOrWithin(canonicalPath, forbidden)) {
+      throw new Error(`Refusing to write failure artifacts under system temp directory: ${canonicalPath}`);
+    }
+  }
+  return canonicalPath;
+}
+
+function writeArtifactFileSync(filePath, data, encoding) {
+  let stat = null;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") {
+      throw err;
+    }
+  }
+  if (stat && stat.isSymbolicLink()) {
+    throw new Error(`Refusing symlinked artifact file: ${filePath}`);
+  }
+  if (encoding) {
+    fs.writeFileSync(filePath, data, encoding);
+  } else {
+    fs.writeFileSync(filePath, data);
+  }
+}
+
 export function resolveArtifactDir(argv = process.argv.slice(2), env = process.env) {
   let raw = "";
   const args = Array.isArray(argv) ? argv : [];
@@ -342,7 +452,7 @@ export function resolveArtifactDir(argv = process.argv.slice(2), env = process.e
   if (!raw && env && typeof env.CODING_REWIND_E2E_ARTIFACT_DIR === "string") {
     raw = env.CODING_REWIND_E2E_ARTIFACT_DIR.trim();
   }
-  return raw ? path.resolve(raw) : null;
+  return raw ? guardNotSystemTemp(raw) : null;
 }
 
 export function redactText(input, extraSecrets = []) {
@@ -675,8 +785,17 @@ export async function captureSanitizedCdpFailure({
       return { ok: false, outDir: null, artifacts, captureNotes: ["outDir not provided"] };
     }
 
-    resolvedOutDir = path.resolve(outDir.trim());
     secrets = normalizeSecrets([...(Array.isArray(extraSecrets) ? extraSecrets : []), memosToken]);
+    try {
+      resolvedOutDir = guardNotSystemTemp(outDir);
+    } catch (guardErr) {
+      return {
+        ok: false,
+        outDir: null,
+        artifacts,
+        captureNotes: [redactText(guardErr?.message || String(guardErr), secrets)]
+      };
+    }
     try {
       fs.mkdirSync(resolvedOutDir, { recursive: true });
     } catch (mkdirErr) {
@@ -708,7 +827,7 @@ export async function captureSanitizedCdpFailure({
               "Page.captureScreenshot"
             );
             if (shot && typeof shot.data === "string" && shot.data.length > 0) {
-              fs.writeFileSync(path.join(resolvedOutDir, "failure_screen.png"), Buffer.from(shot.data, "base64"));
+              writeArtifactFileSync(path.join(resolvedOutDir, "failure_screen.png"), Buffer.from(shot.data, "base64"));
               artifacts.push("failure_screen.png");
             } else {
               captureNotes.push("screenshot returned empty base64 payload");
@@ -757,7 +876,7 @@ export async function captureSanitizedCdpFailure({
         try {
           const rawDom = await withTimeout(evalCdp(pageCdp, DOM_SNAPSHOT_EXPR), 4000, "DOM snapshot");
           const domSnapshot = sanitizeDomSnapshot(rawDom, secrets);
-          fs.writeFileSync(
+          writeArtifactFileSync(
             path.join(resolvedOutDir, "dom_snapshot.json"),
             `${JSON.stringify(domSnapshot, null, 2)}\n`,
             "utf8"
@@ -780,7 +899,7 @@ export async function captureSanitizedCdpFailure({
           memosToken,
           extraSecrets: secrets
         });
-        fs.writeFileSync(
+        writeArtifactFileSync(
           path.join(resolvedOutDir, "memos_snapshot.json"),
           `${JSON.stringify(memosSnap, null, 2)}\n`,
           "utf8"
@@ -813,7 +932,7 @@ export async function captureSanitizedCdpFailure({
         artifacts: traceArtifacts,
         captureNotes: redactObj(captureNotes, secrets)
       };
-      fs.writeFileSync(
+      writeArtifactFileSync(
         path.join(resolvedOutDir, "trace.json"),
         `${JSON.stringify(tracePayload, null, 2)}\n`,
         "utf8"

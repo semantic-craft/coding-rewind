@@ -299,9 +299,9 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
             if key == "2" || keyEvent.keyCode == 19 { dispatchIntent(.setLayoutMode(.sessionTimeline)); return true }
             if key == "3" || keyEvent.keyCode == 20 { dispatchIntent(.setLayoutMode(.readingStrip)); return true }
             if key == "d" || keyEvent.keyCode == 2 {
-                guard !state.hasConversationDraft else { return false }
+                guard !state.hasConversationDraft, !state.isEditingTextInput else { return false }
                 if state.hasCompareBench { return executeEscapeAction(.closeCompareBench) }
-                return state.isEditingTextInput ? false : triggerCompareBenchShortcut()
+                return triggerCompareBenchShortcut()
             }
         }
         return false

@@ -1534,6 +1534,84 @@ extension AppShortcutsTests {
             })
         }
 
+        @Test("Option+D does not open or close Compare Bench while editing text input, and still toggles when not editing")
+        func optionDRespectsTextInputFocusForCompareBench() async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+
+            let window = try #require(harness.controller.window)
+            await harness.coordinator.handleLibraryIntent(.toggleChecked("clip-hot-chatgpt"))
+            await harness.coordinator.handleLibraryIntent(.toggleChecked("clip-hot-gemini"))
+            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+
+            let optD = try makeLibraryKeyEvent(
+                windowNumber: window.windowNumber,
+                keyCode: 2,
+                characters: "∂",
+                charactersIgnoringModifiers: "d",
+                modifiers: [.option]
+            )
+
+            // Focus an editable text input while Compare Bench is closed: Option+D must NOT open it.
+            let contentView = try #require(window.contentView)
+            if let field = firstEditableLibraryField(in: contentView) {
+                _ = window.makeFirstResponder(field)
+                drainLibraryRunLoop(0.03)
+            }
+            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
+                contentView.addSubview(textView)
+                _ = window.makeFirstResponder(textView)
+                drainLibraryRunLoop(0.02)
+            }
+            #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
+            #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
+            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            #expect(harness.coordinator.libraryProjection.compareBench.isActive == false)
+
+            // Resign text focus: Option+D opens Compare Bench from checked clips.
+            WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
+            drainLibraryRunLoop(0.02)
+            #expect(!WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
+            #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == true)
+            #expect(try await waitForLibraryCondition {
+                harness.coordinator.libraryProjection.compareBench.isActive
+                    && harness.coordinator.libraryCompareBenchClipIDs.count == 2
+                    && hasLibraryAXIdentifier("library.compareBench", in: window)
+                    && hasLibraryAXIdentifier("library.compareBench.synth.title", in: window)
+            })
+
+            // Focus a text field inside the open Compare Bench drawer: Option+D must NOT close Compare Bench.
+            _ = setLibraryAXTextValue("Draft synthesis title", identifier: "library.compareBench.synth.title", in: window)
+            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
+                contentView.addSubview(textView)
+                _ = window.makeFirstResponder(textView)
+                drainLibraryRunLoop(0.02)
+            }
+            #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
+            #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
+            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            #expect(harness.coordinator.libraryProjection.compareBench.isActive == true)
+            #expect(harness.coordinator.libraryCompareBenchClipIDs.count == 2)
+
+            // Resign text focus again: Option+D closes Compare Bench when not editing text.
+            WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
+            drainLibraryRunLoop(0.02)
+            #expect(!WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
+            #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == true)
+            #expect(try await waitForLibraryCondition {
+                !harness.coordinator.libraryProjection.compareBench.isActive
+                    && harness.coordinator.libraryCompareBenchClipIDs.isEmpty
+                    && !hasLibraryAXIdentifier("library.compareBench", in: window)
+            })
+        }
+
         @Test("Library inspector exposes centralized retry AXID on .failed detail load and reloads provenance via reloadCardDetail")
         func inspectorFailedDetailShowsRetryButtonAndReloadsProvenance() async throws {
             let now = Date()
