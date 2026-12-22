@@ -18,7 +18,9 @@ private final class SidecarRunner: @unchecked Sendable {
     private let executable: URL
     private let initialIdentity: String
     private var nextRecovery: Date
-    private var sources: [any DispatchSourceProtocol] = []
+    private var requestWatcher: DispatchSourceFileSystemObject?
+    private var upgradeWatcher: DispatchSourceFileSystemObject?
+    private var sweepTimer: DispatchSourceTimer?
 
     init(
         store: ConversationHandoffStore,
@@ -36,38 +38,63 @@ private final class SidecarRunner: @unchecked Sendable {
     }
 
     func start(on queue: DispatchQueue) {
-        let requestsDir = store.directory.appendingPathComponent("requests", isDirectory: true)
-        if let requestWatcher = makeDirectoryWatcher(at: requestsDir, on: queue) {
-            sources.append(requestWatcher)
-        }
-        let executableDir = executable.deletingLastPathComponent()
-        if let upgradeWatcher = makeDirectoryWatcher(at: executableDir, on: queue) {
-            sources.append(upgradeWatcher)
-        }
-
-        let sweepTimer = DispatchSource.makeTimerSource(queue: queue)
-        sweepTimer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(500))
-        sweepTimer.setEventHandler { [weak self] in
-            self?.runCycle()
-        }
-        sweepTimer.resume()
-        sources.append(sweepTimer)
-
         queue.async { [weak self] in
-            self?.runCycle()
+            guard let self else { return }
+            self.installRequestWatcher(on: queue)
+            self.installUpgradeWatcher(on: queue)
+
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(500))
+            timer.setEventHandler { [weak self] in
+                self?.runCycle()
+            }
+            timer.resume()
+            self.sweepTimer = timer
+
+            self.runCycle()
         }
     }
 
-    private func makeDirectoryWatcher(at url: URL, on queue: DispatchQueue) -> DispatchSourceFileSystemObject? {
+    private func installRequestWatcher(on queue: DispatchQueue) {
+        requestWatcher?.cancel()
+        requestWatcher = nil
+        let requestsDir = store.directory.appendingPathComponent("requests", isDirectory: true)
+        requestWatcher = makeDirectoryWatcher(at: requestsDir, on: queue) { [weak self] flags in
+            guard let self else { return }
+            if flags.contains(.delete) || flags.contains(.revoke) {
+                self.installRequestWatcher(on: queue)
+            }
+            self.runCycle()
+        }
+    }
+
+    private func installUpgradeWatcher(on queue: DispatchQueue) {
+        upgradeWatcher?.cancel()
+        upgradeWatcher = nil
+        let executableDir = executable.deletingLastPathComponent()
+        upgradeWatcher = makeDirectoryWatcher(at: executableDir, on: queue) { [weak self] flags in
+            guard let self else { return }
+            if flags.contains(.delete) || flags.contains(.revoke) {
+                self.installUpgradeWatcher(on: queue)
+            }
+            self.runCycle()
+        }
+    }
+
+    private func makeDirectoryWatcher(
+        at url: URL,
+        on queue: DispatchQueue,
+        onEvent: @escaping (DispatchSource.FileSystemEvent) -> Void
+    ) -> DispatchSourceFileSystemObject? {
         let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
+            eventMask: [.write, .rename, .delete, .extend, .attrib, .revoke],
             queue: queue
         )
-        source.setEventHandler { [weak self] in
-            self?.runCycle()
+        source.setEventHandler { [weak source] in
+            onEvent(source?.data ?? [])
         }
         source.setCancelHandler {
             close(fd)
@@ -94,6 +121,9 @@ private final class SidecarRunner: @unchecked Sendable {
     }
 }
 
+// Retained at module scope so Swift cannot release the runner before `dispatchMain() -> Never`.
+private nonisolated(unsafe) var activeRunner: SidecarRunner?
+
 let arguments = CommandLine.arguments
 guard arguments.count == 3, arguments[1] == "--data-dir", arguments[2].hasPrefix("/") else {
     exit(64)
@@ -113,10 +143,9 @@ do {
         executable: executable,
         initialIdentity: identity
     )
+    activeRunner = runner
     runner.start(on: queue)
-    withExtendedLifetime(runner) {
-        dispatchMain()
-    }
+    dispatchMain()
 } catch {
     FileHandle.standardError.write(Data("Coding Rewind sidecar could not access its private queue.\n".utf8))
     exit(1)

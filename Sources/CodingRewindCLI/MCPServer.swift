@@ -2,7 +2,164 @@
 
 import CodingRewindCore
 import Darwin
+import Dispatch
 import Foundation
+
+/// Cooperative-pool-safe file descriptor reader for stdio/pipe CLI & MCP streams.
+/// Pipes and sockets are observed via a level-triggered `DispatchSourceRead` (0 idle OS threads),
+/// while regular files and character devices (`/dev/null`, etc.) read on a dedicated serial GCD queue.
+/// Never modifies `O_NONBLOCK` and never closes the caller-owned descriptor.
+package final class AsyncFDReader: @unchecked Sendable {
+    package enum ReadResult: Sendable {
+        case chunk([UInt8], Int)
+        case eof
+        case error(Int32)
+    }
+
+    private let fd: Int32
+    private let maxBytes: Int
+    private let queue: DispatchQueue
+    private var source: DispatchSourceRead?
+    private var isResumed = false
+    private var isClosed = false
+    private var pendingContinuation: CheckedContinuation<ReadResult, Never>?
+
+    package init(fd: Int32, maxBytes: Int = 8192) {
+        self.fd = fd
+        self.maxBytes = max(1, maxBytes)
+        self.queue = DispatchQueue(label: "dev.codingrewind.cli.fd-reader")
+        var st = stat()
+        if fstat(fd, &st) == 0 {
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFIFO || fileType == S_IFSOCK {
+                let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+                readSource.setEventHandler { [weak self] in
+                    self?.handleReadable()
+                }
+                self.source = readSource
+            }
+        }
+    }
+
+    deinit {
+        if let source {
+            source.setEventHandler(handler: nil)
+            source.setCancelHandler(handler: nil)
+            source.cancel()
+            if !isResumed {
+                isResumed = true
+                source.resume()
+            }
+        }
+    }
+
+    package func nextChunk() async -> ReadResult {
+        if source != nil {
+            return await withCheckedContinuation { continuation in
+                queue.async { [self] in
+                    if isClosed {
+                        continuation.resume(returning: .eof)
+                        return
+                    }
+                    precondition(pendingContinuation == nil, "Concurrent reads on AsyncFDReader are not supported")
+                    pendingContinuation = continuation
+                    if let source, !isResumed {
+                        isResumed = true
+                        source.resume()
+                    }
+                }
+            }
+        } else {
+            let fd = self.fd
+            let maxBytes = self.maxBytes
+            return await withCheckedContinuation { continuation in
+                queue.async { [self] in
+                    if isClosed {
+                        continuation.resume(returning: .eof)
+                        return
+                    }
+                    var chunk = [UInt8](repeating: 0, count: maxBytes)
+                    while true {
+                        let n = Darwin.read(fd, &chunk, chunk.count)
+                        if n < 0 {
+                            if errno == EINTR { continue }
+                            continuation.resume(returning: .error(errno))
+                            return
+                        }
+                        if n == 0 {
+                            continuation.resume(returning: .eof)
+                            return
+                        }
+                        continuation.resume(returning: .chunk(chunk, n))
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    /// Detaches any underlying `DispatchSourceRead` before returning so the caller can safely
+    /// close `fd` without racing libdispatch kqueue teardown or subsequent FD reuse.
+    package func close() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !isClosed else {
+                    continuation.resume()
+                    return
+                }
+                isClosed = true
+                if let pending = pendingContinuation {
+                    pendingContinuation = nil
+                    pending.resume(returning: .eof)
+                }
+                if let source {
+                    self.source = nil
+                    source.setEventHandler(handler: nil)
+                    source.setCancelHandler {
+                        continuation.resume()
+                    }
+                    source.cancel()
+                    if !isResumed {
+                        isResumed = true
+                        source.resume()
+                    }
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    private func handleReadable() {
+        guard let continuation = pendingContinuation else {
+            if let source, isResumed {
+                isResumed = false
+                source.suspend()
+            }
+            return
+        }
+        pendingContinuation = nil
+        if let source, isResumed {
+            isResumed = false
+            source.suspend()
+        }
+        var chunk = [UInt8](repeating: 0, count: maxBytes)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n < 0 {
+                if errno == EINTR { continue }
+                continuation.resume(returning: .error(errno))
+                return
+            }
+            if n == 0 {
+                continuation.resume(returning: .eof)
+                return
+            }
+            continuation.resume(returning: .chunk(chunk, n))
+            return
+        }
+    }
+}
 
 public struct MCPServer: Sendable {
     public static let serverName = "coding-rewind"
@@ -40,61 +197,66 @@ public struct MCPServer: Sendable {
     }
 
     public func run(inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO) async -> Int32 {
+        let reader = AsyncFDReader(fd: inputFD, maxBytes: 8192)
+        let outputQueue = DispatchQueue(label: "dev.codingrewind.mcp.fd-writer")
+        let exitCode = await runLoop(reader: reader, outputFD: outputFD, outputQueue: outputQueue)
+        await reader.close()
+        return exitCode
+    }
+
+    private func runLoop(reader: AsyncFDReader, outputFD: Int32, outputQueue: DispatchQueue) async -> Int32 {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 8192)
         var discardingOversizedLine = false
 
         while true {
-            let bytesRead = Darwin.read(inputFD, &chunk, chunk.count)
-            if bytesRead < 0 {
-                if errno == EINTR { continue }
+            switch await reader.nextChunk() {
+            case .error:
                 return 1
-            }
-            if bytesRead == 0 {
+            case .eof:
                 if discardingOversizedLine {
-                    guard writeOversizedLineError(to: outputFD) else { return 1 }
+                    guard await writeOversizedLineError(to: outputFD, on: outputQueue) else { return 1 }
                 } else if !buffer.isEmpty {
-                    guard await processLineData(buffer, outputFD: outputFD) else { return 1 }
+                    guard await processLineData(buffer, outputFD: outputFD, on: outputQueue) else { return 1 }
                     buffer.removeAll()
                 }
                 return 0
-            }
+            case .chunk(let chunk, let bytesRead):
+                var sliceStart = 0
+                while sliceStart < bytesRead {
+                    if discardingOversizedLine {
+                        if let relNewline = chunk[sliceStart..<bytesRead].firstIndex(of: 0x0A) {
+                            discardingOversizedLine = false
+                            sliceStart = relNewline + 1
+                            guard await writeOversizedLineError(to: outputFD, on: outputQueue) else { return 1 }
+                        } else {
+                            sliceStart = bytesRead
+                        }
+                        continue
+                    }
 
-            var sliceStart = 0
-            while sliceStart < bytesRead {
-                if discardingOversizedLine {
                     if let relNewline = chunk[sliceStart..<bytesRead].firstIndex(of: 0x0A) {
-                        discardingOversizedLine = false
-                        sliceStart = relNewline + 1
-                        guard writeOversizedLineError(to: outputFD) else { return 1 }
+                        let pieceCount = relNewline - sliceStart
+                        if buffer.count + pieceCount > Self.maxLineBytes {
+                            buffer.removeAll(keepingCapacity: false)
+                            sliceStart = relNewline + 1
+                            guard await writeOversizedLineError(to: outputFD, on: outputQueue) else { return 1 }
+                        } else {
+                            buffer.append(contentsOf: chunk[sliceStart..<relNewline])
+                            let lineData = buffer
+                            buffer.removeAll(keepingCapacity: true)
+                            sliceStart = relNewline + 1
+                            guard await processLineData(lineData, outputFD: outputFD, on: outputQueue) else { return 1 }
+                        }
                     } else {
+                        let pieceCount = bytesRead - sliceStart
+                        if buffer.count + pieceCount > Self.maxLineBytes {
+                            buffer.removeAll(keepingCapacity: false)
+                            discardingOversizedLine = true
+                        } else {
+                            buffer.append(contentsOf: chunk[sliceStart..<bytesRead])
+                        }
                         sliceStart = bytesRead
                     }
-                    continue
-                }
-
-                if let relNewline = chunk[sliceStart..<bytesRead].firstIndex(of: 0x0A) {
-                    let pieceCount = relNewline - sliceStart
-                    if buffer.count + pieceCount > Self.maxLineBytes {
-                        buffer.removeAll(keepingCapacity: false)
-                        sliceStart = relNewline + 1
-                        guard writeOversizedLineError(to: outputFD) else { return 1 }
-                    } else {
-                        buffer.append(contentsOf: chunk[sliceStart..<relNewline])
-                        let lineData = buffer
-                        buffer.removeAll(keepingCapacity: true)
-                        sliceStart = relNewline + 1
-                        guard await processLineData(lineData, outputFD: outputFD) else { return 1 }
-                    }
-                } else {
-                    let pieceCount = bytesRead - sliceStart
-                    if buffer.count + pieceCount > Self.maxLineBytes {
-                        buffer.removeAll(keepingCapacity: false)
-                        discardingOversizedLine = true
-                    } else {
-                        buffer.append(contentsOf: chunk[sliceStart..<bytesRead])
-                    }
-                    sliceStart = bytesRead
                 }
             }
         }
@@ -163,15 +325,23 @@ public struct MCPServer: Sendable {
         }
     }
 
-    private func processLineData(_ lineData: Data, outputFD: Int32) async -> Bool {
+    private func processLineData(_ lineData: Data, outputFD: Int32, on outputQueue: DispatchQueue) async -> Bool {
         guard let responseData = await handleLine(lineData) else { return true }
-        return CLIRunner.writeAll(responseData, to: outputFD)
+        return await Self.writeAllAsync(responseData, to: outputFD, on: outputQueue)
     }
 
-    private func writeOversizedLineError(to outputFD: Int32) -> Bool {
+    private func writeOversizedLineError(to outputFD: Int32, on outputQueue: DispatchQueue) async -> Bool {
         let errResponse = makeErrorResponse(id: .null, code: -32600, message: "Invalid Request")
         guard let responseData = try? JSONValue.encodeSingleLine(errResponse) else { return true }
-        return CLIRunner.writeAll(responseData, to: outputFD)
+        return await Self.writeAllAsync(responseData, to: outputFD, on: outputQueue)
+    }
+
+    private static func writeAllAsync(_ data: Data, to fd: Int32, on queue: DispatchQueue) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: CLIRunner.writeAll(data, to: fd))
+            }
+        }
     }
 
     private func handleMessageObject(_ object: [String: JSONValue]) async -> Data? {

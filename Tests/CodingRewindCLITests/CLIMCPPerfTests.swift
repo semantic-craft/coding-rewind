@@ -324,10 +324,110 @@ struct CLIMCPPerfTests {
         #expect(exitCode == 0)
     }
 
+    @Test("Concurrent interactive MCPServer.run sessions never starve the Swift cooperative thread pool")
+    func mcpServerConcurrentInteractiveSessionsNeverStarveCooperativePool() async throws {
+        // Exceed the host's active processor count so blocking Darwin.read inside async MCPServer.run
+        // would deterministically deadlock every thread in the Swift cooperative pool.
+        let sessionCount = max(ProcessInfo.processInfo.activeProcessorCount + 6, 12)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        func readLine(from fd: Int32) async -> Data? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var buffer = Data()
+                    var byte: UInt8 = 0
+                    while true {
+                        let count = Darwin.read(fd, &byte, 1)
+                        if count == 1 {
+                            buffer.append(byte)
+                            if byte == 0x0A { break }
+                        } else if count < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+                    continuation.resume(returning: buffer.isEmpty ? nil : buffer)
+                }
+            }
+        }
+
+        try await withThrowingTaskGroup(of: Int32.self) { group in
+            for sessionIndex in 0..<sessionCount {
+                group.addTask {
+                    let backend = FakeSnippetBackend(records: [])
+                    let server = MCPServer(repositoryProvider: { backend }, now: { now })
+                    let inPipe = Pipe()
+                    let outPipe = Pipe()
+                    let serverTask = Task {
+                        await server.run(
+                            inputFD: inPipe.fileHandleForReading.fileDescriptor,
+                            outputFD: outPipe.fileHandleForWriting.fileDescriptor
+                        )
+                    }
+
+                    // Yield once so serverTask enters MCPServer.run and waits on inPipe before we write.
+                    try await Task.sleep(for: .milliseconds(10))
+
+                    for round in 1...2 {
+                        let reqID = sessionIndex * 10 + round
+                        let frame = #"{"jsonrpc":"2.0","id":\#(reqID),"method":"ping"}"# + "\n"
+                        #expect(CLIRunner.writeUTF8(frame, to: inPipe.fileHandleForWriting.fileDescriptor))
+                        let line = try #require(await readLine(from: outPipe.fileHandleForReading.fileDescriptor))
+                        let text = String(decoding: line, as: UTF8.self)
+                        #expect(text.contains(#""id":\#(reqID)"#))
+                    }
+
+                    try? inPipe.fileHandleForWriting.close()
+                    let code = await serverTask.value
+                    try? outPipe.fileHandleForWriting.close()
+                    try? inPipe.fileHandleForReading.close()
+                    return code
+                }
+            }
+
+            var completed = 0
+            for try await code in group {
+                #expect(code == 0)
+                completed += 1
+            }
+            #expect(completed == sessionCount)
+        }
+
+        // Also verify AsyncFDReader fallback path for regular files and /dev/null.
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("requests.jsonl")
+        try AtomicFile.writeUTF8(#"{"jsonrpc":"2.0","id":77,"method":"ping"}"# + "\n", to: fileURL)
+        let fileIn = try FileHandle(forReadingFrom: fileURL)
+        defer { try? fileIn.close() }
+        let fileOut = Pipe()
+        let fileServer = MCPServer(repositoryProvider: { FakeSnippetBackend(records: []) }, now: { now })
+        let fileExit = await fileServer.run(
+            inputFD: fileIn.fileDescriptor,
+            outputFD: fileOut.fileHandleForWriting.fileDescriptor
+        )
+        try? fileOut.fileHandleForWriting.close()
+        let fileResp = String(decoding: fileOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(fileExit == 0)
+        #expect(fileResp.contains(#""id":77"#))
+
+        let devNull = try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
+        defer { try? devNull.close() }
+        let nullOut = Pipe()
+        let nullExit = await fileServer.run(
+            inputFD: devNull.fileDescriptor,
+            outputFD: nullOut.fileHandleForWriting.fileDescriptor
+        )
+        try? nullOut.fileHandleForWriting.close()
+        #expect(nullExit == 0)
+        #expect(nullOut.fileHandleForReading.readDataToEndOfFile().isEmpty)
+    }
+
     // MARK: - Deliverable 6: Sidecar Event-Driven DispatchSource
 
     @Test("ConversationSidecar dispatches handoff request via DispatchSource immediately with non-replay semantics")
-    func sidecarEventDrivenDispatchAndNonReplay() throws {
+    func sidecarEventDrivenDispatchAndNonReplay() async throws {
         let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -335,18 +435,22 @@ struct CLIMCPPerfTests {
         let staged = dir.appendingPathComponent("bin/coding-rewind-sidecar")
         let dataDir = dir.appendingPathComponent("Data", isDirectory: true)
         let fakeBinDir = dir.appendingPathComponent("fake-bin", isDirectory: true)
+        let stderrLog = dir.appendingPathComponent("sidecar.stderr.log")
         try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: fakeBinDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: stderrLog.path, contents: Data())
+        let stderrHandle = try FileHandle(forWritingTo: stderrLog)
+        defer { try? stderrHandle.close() }
 
         let expectedConvID = UUID().uuidString
         let invokeLog = dir.appendingPathComponent("invocations.log")
         let fakeAgentAPI = fakeBinDir.appendingPathComponent("agentapi")
+        // Use /bin/sh rather than /usr/bin/python3 to avoid multi-second cold xcrun/Python startup on CI
+        // while preserving exact argv logging and structured JSON response verification.
         let script = """
-        #!/usr/bin/python3
-        import json, os, sys
-        with open(os.environ['INVOKE_LOG'], 'a') as fh:
-            fh.write(sys.argv[2] + '\\n')
-        print(json.dumps({'response': {'newConversation': {'prompt': sys.argv[2], 'conversationId': '\(expectedConvID)'}}}))
+        #!/bin/sh
+        printf '%s\\n' "$2" >> "$INVOKE_LOG"
+        printf '{"response":{"newConversation":{"conversationId":"\(expectedConvID)"}}}\\n'
         """
         try AtomicFile.writeUTF8(script + "\n", to: fakeAgentAPI, permissions: 0o755)
         try AtomicFile.writeData(try Data(contentsOf: source), to: staged, permissions: 0o755)
@@ -360,46 +464,73 @@ struct CLIMCPPerfTests {
         ]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = stderrHandle
         try proc.run()
         defer {
             if proc.isRunning { _ = kill(proc.processIdentifier, SIGKILL) }
             proc.waitUntilExit()
         }
 
-        // Wait until sidecar acquires worker.lock
-        let readyDeadline = Date().addingTimeInterval(3)
-        while !FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("handoff/worker.lock").path),
+        // Wait until sidecar acquires worker.lock (generous budget for cold Mach-O launch on CI).
+        let workerLockPath = dataDir.appendingPathComponent("handoff/worker.lock").path
+        let readyDeadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: workerLockPath),
               proc.isRunning, Date() < readyDeadline {
-            Thread.sleep(forTimeInterval: 0.01)
+            try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(proc.isRunning)
+        let startupStderr = (try? String(contentsOf: stderrLog, encoding: .utf8)) ?? ""
+        #expect(proc.isRunning, "sidecar exited early: \(startupStderr)")
+        #expect(FileManager.default.fileExists(atPath: workerLockPath), "sidecar did not create worker.lock within 10s: \(startupStderr)")
 
         let store = try ConversationHandoffStore(dataDirectoryURL: dataDir)
-        let submitted = try store.submit(prompt: "Event-driven handoff check", cardIDs: ["rw-1"], markSynthesized: false)
 
-        let receiptDeadline = Date().addingTimeInterval(2.5)
-        var receipt: ConversationReceipt?
-        while Date() < receiptDeadline {
-            if let r = try store.receipt(for: submitted.requestId), r.state != .dispatching {
-                receipt = r
-                break
+        func awaitTerminalReceipt(for requestId: UUID, timeout: TimeInterval) async throws -> (terminal: ConversationReceipt?, lastSeen: ConversationReceipt?) {
+            let deadline = Date().addingTimeInterval(timeout)
+            var lastSeen: ConversationReceipt?
+            while Date() < deadline {
+                if let r = try store.receipt(for: requestId) {
+                    lastSeen = r
+                    if r.state != .dispatching {
+                        return (r, r)
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(10))
             }
-            Thread.sleep(forTimeInterval: 0.01)
+            return (nil, lastSeen)
         }
-        #expect(receipt?.state == .succeeded)
-        #expect(receipt?.conversationId == expectedConvID)
+
+        // Request 1: submitted immediately after worker.lock (proves zero startup race).
+        // Timeout 3.5s is strictly below the 5.0s fallback sweep timer so dispatch must be immediate/event-driven.
+        let submitted1 = try store.submit(prompt: "Event-driven handoff check 1", cardIDs: ["rw-1"], markSynthesized: false)
+        let (receipt1, lastSeen1) = try await awaitTerminalReceipt(for: submitted1.requestId, timeout: 3.5)
+        let stderr1 = (try? String(contentsOf: stderrLog, encoding: .utf8)) ?? ""
+        #expect(receipt1?.state == .succeeded, "lastSeen=\(String(describing: lastSeen1?.state)), running=\(proc.isRunning), stderr=\(stderr1)")
+        #expect(receipt1?.conversationId == expectedConvID)
         #expect(try store.pendingRequests().isEmpty)
 
-        // Confirm invoked exactly once (non-replay)
-        let logContent = try String(contentsOf: invokeLog, encoding: .utf8)
-        #expect(logContent.split(separator: "\n").count == 1)
+        // Request 2: submitted after clearing current while sidecar is idle (proves DispatchSource wakeup
+        // strictly under the 5.0s sweep interval and non-replay of Request 1).
+        try store.clearCurrent(requestId: submitted1.requestId)
+        try await Task.sleep(for: .milliseconds(50))
+        let submitted2 = try store.submit(prompt: "Event-driven handoff check 2", cardIDs: ["rw-2"], markSynthesized: false)
+        let (receipt2, lastSeen2) = try await awaitTerminalReceipt(for: submitted2.requestId, timeout: 3.5)
+        let stderr2 = (try? String(contentsOf: stderrLog, encoding: .utf8)) ?? ""
+        #expect(receipt2?.state == .succeeded, "lastSeen=\(String(describing: lastSeen2?.state)), running=\(proc.isRunning), stderr=\(stderr2)")
+        #expect(receipt2?.conversationId == expectedConvID)
+        #expect(try store.pendingRequests().isEmpty)
 
-        // Confirm atomic binary upgrade still causes prompt exit(0)
+        // Confirm each request was invoked exactly once (strict non-replay).
+        let logContent = try String(contentsOf: invokeLog, encoding: .utf8)
+        #expect(logContent.split(separator: "\n").map(String.init) == [
+            "Event-driven handoff check 1",
+            "Event-driven handoff check 2"
+        ])
+
+        // Confirm atomic binary upgrade causes prompt exit(0) via upgradeWatcher (< 5.0s sweep timer).
         try AtomicFile.writeData(try Data(contentsOf: source), to: staged, permissions: 0o755)
-        let exitDeadline = Date().addingTimeInterval(2.0)
+        let exitDeadline = Date().addingTimeInterval(3.5)
         while proc.isRunning && Date() < exitDeadline {
-            Thread.sleep(forTimeInterval: 0.01)
+            try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!proc.isRunning)
         if !proc.isRunning {

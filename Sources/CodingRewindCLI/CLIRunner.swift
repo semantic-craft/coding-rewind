@@ -233,7 +233,7 @@ public enum CLIRunner {
                     input.sourceTitle = source.title
                     input.sourceURL = source.url.absoluteString
                 }
-                resolvedText = try resolveTextSource(textSource, inputFD: inputFD, fieldName: "snippet text")
+                resolvedText = try await resolveTextSource(textSource, inputFD: inputFD, fieldName: "snippet text")
             } catch {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
@@ -282,7 +282,7 @@ public enum CLIRunner {
         case .note(let id, let textSource, let author, let dataDir, let json):
             let resolvedNote: String
             do {
-                resolvedNote = try resolveTextSource(textSource, inputFD: inputFD, fieldName: "note text")
+                resolvedNote = try await resolveTextSource(textSource, inputFD: inputFD, fieldName: "note text")
             } catch {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
@@ -627,27 +627,34 @@ public enum CLIRunner {
         _ source: CLITextSource,
         inputFD: Int32,
         fieldName: String
-    ) throws -> String {
+    ) async throws -> String {
         switch source {
         case .inline(let text):
             return text
         case .stdin:
-            var buffer = Data()
-            var chunk = [UInt8](repeating: 0, count: 8192)
-            while true {
-                let bytesRead = Darwin.read(inputFD, &chunk, chunk.count)
-                if bytesRead < 0 {
-                    if errno == EINTR { continue }
-                    throw RewindError.ioError("stdin read errno=\(errno)")
+            let reader = AsyncFDReader(fd: inputFD, maxBytes: 8192)
+            let readOutcome: Result<Data, any Error>
+            do {
+                var buffer = Data()
+                loop: while true {
+                    switch await reader.nextChunk() {
+                    case .error(let err):
+                        throw RewindError.ioError("stdin read errno=\(err)")
+                    case .eof:
+                        break loop
+                    case .chunk(let chunk, let bytesRead):
+                        if buffer.count + bytesRead > MCPServer.maxLineBytes {
+                            throw CLIValidationError("Standard input exceeds maximum size of \(MCPServer.maxLineBytes) bytes.")
+                        }
+                        buffer.append(contentsOf: chunk[0..<bytesRead])
+                    }
                 }
-                if bytesRead == 0 {
-                    break
-                }
-                if buffer.count + bytesRead > MCPServer.maxLineBytes {
-                    throw CLIValidationError("Standard input exceeds maximum size of \(MCPServer.maxLineBytes) bytes.")
-                }
-                buffer.append(contentsOf: chunk[0..<bytesRead])
+                readOutcome = .success(buffer)
+            } catch {
+                readOutcome = .failure(error)
             }
+            await reader.close()
+            let buffer = try readOutcome.get()
             let text = String(decoding: buffer, as: UTF8.self)
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CLIValidationError("Standard input did not contain any \(fieldName).")

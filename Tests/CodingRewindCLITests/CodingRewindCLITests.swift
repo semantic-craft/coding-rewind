@@ -33,7 +33,7 @@ struct CodingRewindCLITests {
     }
 
     @Test("A staged sidecar exits after its executable is atomically upgraded")
-    func sidecarUpgradeLifecycle() throws {
+    func sidecarUpgradeLifecycle() async throws {
         let dir = try makeIsolatedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let source = try builtExecutableURL(named: "coding-rewind-sidecar")
@@ -54,15 +54,19 @@ struct CodingRewindCLITests {
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
         }
-        let readyDeadline = Date().addingTimeInterval(3)
-        while !FileManager.default.fileExists(atPath: data.appendingPathComponent("handoff/worker.lock").path), process.isRunning, Date() < readyDeadline {
-            Thread.sleep(forTimeInterval: 0.01)
+        let workerLockPath = data.appendingPathComponent("handoff/worker.lock").path
+        let readyDeadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: workerLockPath), process.isRunning, Date() < readyDeadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
-        Thread.sleep(forTimeInterval: 0.3)
+        #expect(FileManager.default.fileExists(atPath: workerLockPath))
+        try await Task.sleep(for: .milliseconds(100))
         #expect(process.isRunning)
         try AtomicFile.writeData(binary, to: staged, permissions: 0o755)
-        let exitDeadline = Date().addingTimeInterval(3)
-        while process.isRunning && Date() < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        let exitDeadline = Date().addingTimeInterval(4)
+        while process.isRunning && Date() < exitDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(!process.isRunning)
         if !process.isRunning { #expect(process.terminationStatus == 0) }
     }
