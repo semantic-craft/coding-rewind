@@ -260,7 +260,9 @@ public final class AppCoordinator {
     public private(set) var isMutatingCards = false
     public private(set) var lockedConversationCardIDs: Set<String> = []
     var deletedClipIDs: Set<String> = []
-    var archivedClipIDs: Set<String> = []
+    var archivedClipIDs: Set<String> = [] {
+        didSet { archivedClipIDsProjectionRevision &+= 1 }
+    }
     private var inFlightDeleteCreatedRemoteIDs: [String: Set<String>] = [:]
     private var inFlightCaptureEntries: [String: OutboxEntry] = [:]
     private let pendingRemoteDeletes: PendingRemoteDeleteStore
@@ -281,7 +283,9 @@ public final class AppCoordinator {
         let request: Int
         let localRevision: Int
     }
-    public private(set) var cards: [RewindCard] = []
+    public private(set) var cards: [RewindCard] = [] {
+        didSet { cardsProjectionRevision &+= 1 }
+    }
     public var searchText: String = "" {
         didSet {
             if oldValue != searchText {
@@ -307,8 +311,12 @@ public final class AppCoordinator {
             }
         }
     }
-    public internal(set) var places: [PlaceRecord] = []
-    public internal(set) var libraryRecords: [SnippetRecord]?
+    public internal(set) var places: [PlaceRecord] = [] {
+        didSet { placesProjectionRevision &+= 1 }
+    }
+    public internal(set) var libraryRecords: [SnippetRecord]? {
+        didSet { libraryRecordsProjectionRevision &+= 1 }
+    }
     public internal(set) var placePicker: PlacePickerState?
     public var focusedRecordID: String?
     @ObservationIgnored var libraryRevision = 0
@@ -330,14 +338,29 @@ public final class AppCoordinator {
         }
     }
     public var libraryFocusedClipID: String?
-    public var libraryCompareBenchClipIDs: [String] = []
+    public var libraryCompareBenchClipIDs: [String] = [] {
+        didSet { compareBenchProjectionRevision &+= 1 }
+    }
     public var isLibraryInspectorPresented: Bool = true
     public internal(set) var triagedInSessionCount: Int = 0
     public var checkedCardIDs: Set<String> = []
     public var focusedCardID: String?
     public private(set) var inspectedCardID: String?
-    var cardDetailStates: [String: CardDetailLoadState] = [:]
-    @ObservationIgnored var cachedCardDetails: [String: CardDetail] = [:]
+    var cardDetailStates: [String: CardDetailLoadState] = [:] {
+        didSet { cardDetailStatesProjectionRevision &+= 1 }
+    }
+    @ObservationIgnored var cachedCardDetails: [String: CardDetail] = [:] {
+        didSet { cardDetailsProjectionRevision &+= 1 }
+    }
+    @ObservationIgnored var cardsProjectionRevision: UInt64 = 0
+    @ObservationIgnored var libraryRecordsProjectionRevision: UInt64 = 0
+    @ObservationIgnored var placesProjectionRevision: UInt64 = 0
+    @ObservationIgnored var cardDetailsProjectionRevision: UInt64 = 0
+    @ObservationIgnored var cardDetailStatesProjectionRevision: UInt64 = 0
+    @ObservationIgnored var archivedClipIDsProjectionRevision: UInt64 = 0
+    @ObservationIgnored var compareBenchProjectionRevision: UInt64 = 0
+    @ObservationIgnored var cachedLibraryProjectionEntry: (key: LibraryProjectionCacheKey, projection: LibraryWorkspaceProjection)?
+    @ObservationIgnored package var libraryProjectionComputeCount = 0
     @ObservationIgnored private var activeDetailTask: Task<Void, Never>?
     @ObservationIgnored private var activeDetailTaskGeneration: UInt64 = 0
     @ObservationIgnored private var benchDetailTasks: [String: Task<Void, Never>] = [:]
@@ -962,10 +985,14 @@ public final class AppCoordinator {
             let createdRemoteIDBox = OSAllocatedUnfairLock<String?>(initialState: nil)
             do {
                 if original == nil,
-                   let flushed = (try? await outbox.flush(using: memosClient, baseURL: baseURL, token: token))?.flushed,
-                   !flushed.isEmpty {
-                    let liveFlushed = await reconcileFlushedOutboxItems(flushed, baseURL: baseURL, token: token)
-                    applyFlushedOutboxItems(liveFlushed)
+                   let flushResult = try? await outbox.flushDetailed(using: memosClient, baseURL: baseURL, token: token) {
+                    if !flushResult.quarantined.isEmpty {
+                        applyQuarantinedOutboxItems(flushResult.quarantined)
+                    }
+                    if !flushResult.flushed.isEmpty {
+                        let liveFlushed = await reconcileFlushedOutboxItems(flushResult.flushed, baseURL: baseURL, token: token)
+                        applyFlushedOutboxItems(liveFlushed)
+                    }
                 }
                 if deletedClipIDs.contains(clientClipId) {
                     return .failed(.emptySelection)
@@ -1028,6 +1055,7 @@ public final class AppCoordinator {
                 if inspectedCardID == saved.id, cachedCardDetails[saved.id]?.isCompleteFromServer != true {
                     reloadCardDetail(id: saved.id)
                 }
+                try? LibraryCache(fileURL: paths.libraryCacheFileURL).markStale()
                 setBanner(.savedClip(sourceTitle: sourceTitle), isError: false)
                 return .saved(cardID: saved.id, sourceTitle: sourceTitle)
             } catch {
@@ -1045,6 +1073,14 @@ public final class AppCoordinator {
                 }
                 if let createdRemoteID, inFlightDeleteCreatedRemoteIDs[clientClipId] != nil {
                     inFlightDeleteCreatedRemoteIDs[clientClipId]?.insert(createdRemoteID)
+                }
+                if let failure = OfflineOutbox.nonRetryableFailure(for: error) {
+                    let failedEntry = createdRemoteID.map { entry.markingRemoteMemoCreated(id: $0) } ?? entry
+                    try? outbox.quarantine(failedEntry, statusCode: failure.statusCode, reason: failure.reason)
+                    if original != nil {
+                        _ = try? outbox.removeEntry(clientClipId: clientClipId)
+                    }
+                    throw error
                 }
                 if original == nil {
                     let failedEntry = createdRemoteID.map { entry.markingRemoteMemoCreated(id: $0) } ?? entry
@@ -1077,7 +1113,7 @@ public final class AppCoordinator {
         await refresh(includeLibrary: false)
     }
 
-    func refresh(includeLibrary: Bool) async {
+    public func refresh(includeLibrary: Bool) async {
         latestRefreshRequest += 1
         let ticket = RefreshTicket(request: latestRefreshRequest, localRevision: localCardsRevision)
         var hotCacheBaseline = hotCache.loadSnapshot()
@@ -1099,9 +1135,13 @@ public final class AppCoordinator {
             return
         }
         do {
-            let (flushed, _) = try await outbox.flush(using: memosClient, baseURL: baseURL, token: token)
-            if !flushed.isEmpty {
-                let liveFlushed = await reconcileFlushedOutboxItems(flushed, baseURL: baseURL, token: token)
+            let flushResult = try await outbox.flushDetailed(using: memosClient, baseURL: baseURL, token: token)
+            if !flushResult.quarantined.isEmpty {
+                applyQuarantinedOutboxItems(flushResult.quarantined)
+                hotCacheBaseline = hotCache.loadSnapshot()
+            }
+            if !flushResult.flushed.isEmpty {
+                let liveFlushed = await reconcileFlushedOutboxItems(flushResult.flushed, baseURL: baseURL, token: token)
                 if !liveFlushed.isEmpty {
                     applyFlushedOutboxItems(liveFlushed)
                     hotCacheBaseline = hotCache.loadSnapshot()
@@ -1220,6 +1260,20 @@ public final class AppCoordinator {
         }
     }
 
+    private func applyQuarantinedOutboxItems(_ quarantined: [OutboxDeadLetterEntry]) {
+        let quarantinedIDs = Set(quarantined.map(\.entry.clientClipId))
+        guard !quarantinedIDs.isEmpty else { return }
+        let offlinePendingIDs = Set(cards.filter { $0.isOfflinePending && quarantinedIDs.contains($0.id) }.map(\.id))
+        for id in quarantinedIDs {
+            if let cachedCard = hotCache.loadCards().first(where: { $0.id == id && $0.isOfflinePending }) {
+                _ = try? hotCache.removeCard(id: cachedCard.id)
+            }
+        }
+        if !offlinePendingIDs.isEmpty {
+            removeCardsFromCoordinatorState(offlinePendingIDs)
+        }
+    }
+
     private func applyFlushedOutboxItems(_ flushed: [(clientClipId: String, card: RewindCard)]) {
         let activeFlushed = flushed.filter {
             !deletedClipIDs.contains($0.clientClipId)
@@ -1255,6 +1309,7 @@ public final class AppCoordinator {
             removing: remappedOldIDs.union(deletedClipIDs).union(archivedClipIDs),
             preferIncomingOnConflict: true
         )
+        try? LibraryCache(fileURL: paths.libraryCacheFileURL).markStale(removingSnippetIDs: remappedOldIDs.union(deletedClipIDs))
         if focusedCardID == nil {
             focusedCardID = cards.first?.id
         }
@@ -1725,6 +1780,7 @@ public final class AppCoordinator {
                     _ = try? hotCache.removeCard(id: removedID)
                     _ = try? localNotes.removeNotes(for: removedID)
                 }
+                try? LibraryCache(fileURL: paths.libraryCacheFileURL).markStale(removingSnippetIDs: removedIDs)
                 removeCardsFromCoordinatorState(removedIDs)
                 if !lateRemoteIDs.isEmpty {
                     if let baseURL = paths.resolveMemosBaseURL(environment: environment),
@@ -1925,6 +1981,7 @@ public final class AppCoordinator {
         }
         if !settings.isTokenManaged && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try KeychainTokenStore.saveToken(token, environment: environment)
+            try? KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
             environment.removeValue(forKey: KeychainTokenStore.disableKeychainFallbackEnvironmentKey)
         }
         setBanner(.savedConnectionSettings, isError: false)

@@ -960,7 +960,9 @@ struct SnippetMCPServerTests {
         #expect(listAuthHistory.withLock { $0 } == ["A"])
 
         // 3) Rotate Keychain token on the SAME base URL from Account A -> Account B (while A is still valid!).
+        // In production KeychainTokenStore.saveToken bumps credential.gen atomically.
         keychainToken.withLock { $0 = "keychain-acct-b" }
+        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
         let r3 = try await callList(id: 3)
         #expect(!r3.isError)
         #expect(r3.result?.snippets.map(\.id) == ["rw-acct-b"])
@@ -974,6 +976,7 @@ struct SnippetMCPServerTests {
 
         // 5) Rotate back to Account A, verify 401 still invalidates Keychain snapshotCache.
         keychainToken.withLock { $0 = "keychain-acct-a" }
+        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
         let r5 = try await callList(id: 5)
         #expect(!r5.isError)
         #expect(r5.result?.snippets.map(\.id) == ["rw-acct-a"])
@@ -1000,6 +1003,7 @@ struct SnippetMCPServerTests {
 
         // 6) Clear Keychain token -> must drop cached snapshots and never serve Account A or B.
         keychainToken.withLock { $0 = nil }
+        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
         let r8 = try await callList(id: 8)
         if qaMode {
             // QA mode fails closed with missingCredentials instead of silently falling back to localOnly.

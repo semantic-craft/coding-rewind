@@ -2,9 +2,54 @@
 
 import Foundation
 
+struct LibraryProjectionCacheKey: Equatable, Sendable {
+    let libraryRevision: Int
+    let cardsRevision: UInt64
+    let libraryRecordsRevision: UInt64
+    let placesRevision: UInt64
+    let cardDetailsRevision: UInt64
+    let cardDetailStatesRevision: UInt64
+    let archivedClipIDsRevision: UInt64
+    let compareBenchRevision: UInt64
+    let scope: LibraryScope
+    let searchText: String
+    let focusedClipID: String?
+    let triagedInSessionCount: Int
+    let minuteBucket: Int64
+}
+
 extension AppCoordinator {
     public var libraryProjection: LibraryWorkspaceProjection {
-        LibraryProjector.project(
+        // Touch observable collections in O(1) so SwiftUI @Observable registers dependencies
+        // even on cache hits, while using monotonic revision counters for O(1) cache lookup.
+        _ = cards.count
+        _ = libraryRecords?.count
+        _ = places.count
+        _ = cardDetailStates.count
+        _ = archivedClipIDs.count
+        _ = libraryCompareBenchClipIDs.count
+
+        let now = Date()
+        let key = LibraryProjectionCacheKey(
+            libraryRevision: libraryRevision,
+            cardsRevision: cardsProjectionRevision,
+            libraryRecordsRevision: libraryRecordsProjectionRevision,
+            placesRevision: placesProjectionRevision,
+            cardDetailsRevision: cardDetailsProjectionRevision,
+            cardDetailStatesRevision: cardDetailStatesProjectionRevision,
+            archivedClipIDsRevision: archivedClipIDsProjectionRevision,
+            compareBenchRevision: compareBenchProjectionRevision,
+            scope: libraryScope,
+            searchText: librarySearchText,
+            focusedClipID: libraryFocusedClipID,
+            triagedInSessionCount: triagedInSessionCount,
+            minuteBucket: Int64(floor(now.timeIntervalSince1970 / 60.0))
+        )
+        if let cached = cachedLibraryProjectionEntry, cached.key == key {
+            return cached.projection
+        }
+        libraryProjectionComputeCount &+= 1
+        let computed = LibraryProjector.project(
             hotCards: cards,
             libraryRecords: libraryRecords ?? [],
             activePlaces: activePlaces,
@@ -15,8 +60,11 @@ extension AppCoordinator {
             focusedClipID: libraryFocusedClipID,
             triagedInSessionCount: triagedInSessionCount,
             archivedClipIDs: archivedClipIDs,
-            compareBenchClipIDs: libraryCompareBenchClipIDs
+            compareBenchClipIDs: libraryCompareBenchClipIDs,
+            now: now
         )
+        cachedLibraryProjectionEntry = (key, computed)
+        return computed
     }
 
     var allKnownClipIDs: Set<String> {

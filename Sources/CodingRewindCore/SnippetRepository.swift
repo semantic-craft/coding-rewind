@@ -453,6 +453,7 @@ public struct SnippetQuery: Equatable, Sendable {
     public var hasLinks: Bool?
     public let conversationID: String?
     public var resultLimit: SnippetResultLimit
+    public var fresh: Bool
 
     public init(
         windowHours: Double? = 72,
@@ -465,7 +466,8 @@ public struct SnippetQuery: Equatable, Sendable {
         role: SnippetRole? = nil,
         hasLinks: Bool? = nil,
         conversationID: String? = nil,
-        resultLimit: SnippetResultLimit = .clamped(50)
+        resultLimit: SnippetResultLimit = .clamped(50),
+        fresh: Bool = false
     ) {
         self.windowHours = windowHours
         self.status = status
@@ -483,6 +485,7 @@ public struct SnippetQuery: Equatable, Sendable {
         case .unbounded:
             self.resultLimit = .unbounded
         }
+        self.fresh = fresh
     }
 
     public init(
@@ -496,7 +499,8 @@ public struct SnippetQuery: Equatable, Sendable {
         role: SnippetRole? = nil,
         hasLinks: Bool? = nil,
         conversationID: String? = nil,
-        limit: Int
+        limit: Int,
+        fresh: Bool = false
     ) {
         self.init(
             windowHours: windowHours,
@@ -509,7 +513,8 @@ public struct SnippetQuery: Equatable, Sendable {
             role: role,
             hasLinks: hasLinks,
             conversationID: conversationID,
-            resultLimit: .clamped(limit)
+            resultLimit: .clamped(limit),
+            fresh: fresh
         )
     }
 }
@@ -563,6 +568,7 @@ public protocol SnippetQuerying: Sendable {
     func archiveSnippet(id: String) async throws -> SnippetRecord
     func deleteSnippet(id: String) async throws -> SnippetDeletionResult
     func listPlaces(includeArchived: Bool) async throws -> PlaceListResult
+    func listPlaces(includeArchived: Bool, fresh: Bool) async throws -> PlaceListResult
     func upsertPlace(_ place: PlaceRecord) async throws -> PlaceRecord
     func applyKnowledgeGraph(_ input: KnowledgeGraphApplyInput, now: Date) async throws -> KnowledgeGraphApplyResult
     func listKnowledgeTensions(
@@ -571,6 +577,31 @@ public protocol SnippetQuerying: Sendable {
         kinds: Set<KnowledgeTensionKind>?,
         now: Date
     ) async throws -> KnowledgeTensionsResult
+    func listKnowledgeTensions(
+        place: PlaceRef?,
+        windowHours: Double?,
+        kinds: Set<KnowledgeTensionKind>?,
+        fresh: Bool,
+        now: Date
+    ) async throws -> KnowledgeTensionsResult
+}
+
+public extension SnippetQuerying {
+    func listPlaces(includeArchived: Bool, fresh: Bool) async throws -> PlaceListResult {
+        _ = fresh
+        return try await listPlaces(includeArchived: includeArchived)
+    }
+
+    func listKnowledgeTensions(
+        place: PlaceRef?,
+        windowHours: Double?,
+        kinds: Set<KnowledgeTensionKind>?,
+        fresh: Bool,
+        now: Date
+    ) async throws -> KnowledgeTensionsResult {
+        _ = fresh
+        return try await listKnowledgeTensions(place: place, windowHours: windowHours, kinds: kinds, now: now)
+    }
 }
 
 // Hold a slot across suspension, including the GET preceding a PATCH. Only
@@ -670,6 +701,10 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         PlacesCache(fileURL: paths.placesCacheFileURL)
     }
 
+    private var libraryCache: LibraryCache {
+        LibraryCache(fileURL: paths.libraryCacheFileURL)
+    }
+
     private var isQAMode: Bool {
         environment[StoragePaths.qaEnvironmentKey] == "1"
     }
@@ -721,7 +756,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listSnippets(_ query: SnippetQuery = SnippetQuery(), now: Date = Date()) async throws -> SnippetQueryResult {
-        let snapshot = try await loadLibrarySnapshot(now: now)
+        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !query.fresh)
         return SnippetQueryResult(
             snippets: Self.applyQuery(query, to: snapshot.snippets, places: snapshot.places, now: now),
             resolution: snapshot.resolution,
@@ -760,16 +795,40 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             return try buildLibrarySnapshot(now: now, resolution: resolution)
         }
 
-        if allowCachedSnapshot, let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
-            if try pendingRemoteDeletes.load().isEmpty { return cached.snapshot }
-            invalidateSnapshotCache()
+        if allowCachedSnapshot {
+            let pending = try pendingRemoteDeletes.load()
+            if pending.isEmpty {
+                if let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
+                    return cached.snapshot
+                }
+                if let diskCached = libraryCache.loadFresh(baseURL: baseURL, token: token) {
+                    let snapshot = try buildLibrarySnapshot(
+                        now: now,
+                        resolution: .online,
+                        cachedEntry: diskCached
+                    )
+                    snapshotCache?.withLock { $0 = (snapshot, ContinuousClock.now + .seconds(5)) }
+                    return snapshot
+                }
+            } else {
+                invalidateSnapshotCache()
+            }
         }
         let previousPlaces = try? SidecarFile.read(at: paths.placesCacheFileURL)
+        let previousLibraryCache = try? SidecarFile.read(at: paths.libraryCacheFileURL)
         let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot(now: now) : nil
         do {
             let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
             let snapshot = try buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
             try? placesCache.saveSnapshot(snapshot.places, replacing: previousPlaces)
+            let syncedSnippets = snapshot.snippets.filter { $0.dataOrigin == .remote }
+            try? libraryCache.saveSnapshot(
+                snippets: syncedSnippets,
+                places: snapshot.places,
+                baseURL: baseURL,
+                token: token,
+                replacing: previousLibraryCache
+            )
             if let hotCacheBaseline {
                 let removedIDs = (try? pendingRemoteDeletes.load()) ?? []
                 _ = try? hotCache.mergeSnapshot(
@@ -783,7 +842,21 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             snapshotCache?.withLock { $0 = (snapshot, ContinuousClock.now + .seconds(5)) }
             return snapshot
         } catch {
-            return try buildLibrarySnapshot(now: now, resolution: .offlineFallback(reason: Self.describeFallbackReason(error)))
+            if case RewindError.httpError(statusCode: 401, _) = error {
+                invalidateSnapshotCache()
+                try? libraryCache.clear()
+                return try buildLibrarySnapshot(
+                    now: now,
+                    resolution: .offlineFallback(reason: Self.describeFallbackReason(error))
+                )
+            }
+            let fallbackEntry = libraryCache.loadOfflineFallback(baseURL: baseURL, token: token)
+            return try buildLibrarySnapshot(
+                now: now,
+                resolution: .offlineFallback(reason: Self.describeFallbackReason(error)),
+                cachedEntry: fallbackEntry,
+                markCachedAsLocalCache: true
+            )
         }
     }
 
@@ -818,6 +891,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         do {
             dto = try await client.getMemo(id: normalizedID, baseURL: baseURL, token: token)
         } catch let error as RewindError {
+            if case .httpError(let statusCode, _) = error, statusCode == 401 {
+                invalidateSnapshotCache()
+                try? libraryCache.clear()
+                throw error
+            }
             if case .httpError(let statusCode, _) = error, statusCode == 404 {
                 if let outboxRecord = loadOutboxSnippet(id: normalizedID, includeContext: includeContext) {
                     return outboxRecord
@@ -917,7 +995,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let clientClipId = MemosWireFormat.makeClientClipID(now: now)
         var validatedLinks: [SnippetLink] = []
         if !input.links.isEmpty {
-            let snapshot = try await loadLibrarySnapshot(now: now)
+            let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: false)
             let knownIDs = Set(snapshot.snippets.map(\.id))
             for link in input.links {
                 let targetID = try MemosWireFormat.normalizeSnippetID(link.targetID)
@@ -958,6 +1036,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             hasContext: contextComment != nil
         )
         invalidateSnapshotCache()
+        try? libraryCache.markStale()
 
         guard let request = provider.request() else {
             return try enqueueLocalCreatedClip(
@@ -1105,6 +1184,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         effectivePatch.removeLinks = normalizedRemoveLinks
 
         invalidateSnapshotCache()
+        try? libraryCache.markStale()
 
         guard let request = provider.request() else {
             return try updateLocalSnippetMetadata(id: normalizedID, patch: effectivePatch, now: now)
@@ -1280,6 +1360,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let finalName = (patchedDTO?.name.isEmpty == false) ? patchedDTO!.name : record.id
 
         _ = try? hotCache.removeCard(id: targetID)
+        invalidateSnapshotCache()
+        try? libraryCache.markStale()
 
         guard let updatedRecord = MemosWireFormat.parseSnippetRecord(
             id: finalName,
@@ -1409,6 +1491,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let existedRemote = try await client.deleteMemo(id: normalizedID, baseURL: baseURL, token: token)
         try outbox.removeEntry(clientClipId: normalizedID)
         invalidateSnapshotCache()
+        try? libraryCache.markStale(removingSnippetIDs: [normalizedID])
         _ = try? localNotesStore.removeNotes(for: normalizedID)
         let removedCache = (try? hotCache.removeCard(id: normalizedID)) ?? false
         return SnippetDeletionResult(
@@ -1419,7 +1502,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listPlaces(includeArchived: Bool = false) async throws -> PlaceListResult {
-        let snapshot = try await loadLibrarySnapshot(now: Date())
+        try await listPlaces(includeArchived: includeArchived, fresh: false)
+    }
+
+    public func listPlaces(includeArchived: Bool, fresh: Bool) async throws -> PlaceListResult {
+        let snapshot = try await loadLibrarySnapshot(now: Date(), allowCachedSnapshot: !fresh)
         return PlaceListResult(
             places: snapshot.places.filter { includeArchived || !$0.archived },
             resolution: snapshot.resolution
@@ -1432,6 +1519,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         }
         let baseURL = request.baseURL
         let token = try request.requiredToken()
+        invalidateSnapshotCache()
+        try? libraryCache.markStale()
 
         let memoID = place.ref.memoID
         let savedContent: String
@@ -1455,6 +1544,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.invalidServerResponse
         }
         try? placesCache.upsert(saved)
+        try? libraryCache.markStale(upsertingPlace: saved)
         invalidateSnapshotCache()
         return saved
     }
@@ -1467,7 +1557,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             throw RewindError.invalidMetadataUpdate("At least one role assignment or link change is required.")
         }
         invalidateSnapshotCache()
-        let snapshot = try await loadLibrarySnapshot(now: now)
+        try? libraryCache.markStale()
+        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: false)
         let knownIDs = Set(snapshot.snippets.map(\.id))
 
         var roleByClipID: [String: SnippetRole?] = [:]
@@ -1538,6 +1629,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             updatedIDs.append(updated.id)
         }
         invalidateSnapshotCache()
+        try? libraryCache.markStale()
         return KnowledgeGraphApplyResult(
             updatedClipIDs: updatedIDs,
             appliedRoles: input.setRoles.count,
@@ -1552,7 +1644,17 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         kinds: Set<KnowledgeTensionKind>? = nil,
         now: Date = Date()
     ) async throws -> KnowledgeTensionsResult {
-        let snapshot = try await loadLibrarySnapshot(now: now)
+        try await listKnowledgeTensions(place: place, windowHours: windowHours, kinds: kinds, fresh: false, now: now)
+    }
+
+    public func listKnowledgeTensions(
+        place: PlaceRef?,
+        windowHours: Double?,
+        kinds: Set<KnowledgeTensionKind>?,
+        fresh: Bool,
+        now: Date
+    ) async throws -> KnowledgeTensionsResult {
+        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !fresh)
         let nodes = snapshot.snippets.map(KnowledgeNodeSnapshot.init(record:))
         let analysis = KnowledgeTensionDetector.analyze(nodes: nodes, now: now)
         let recordsByID = Dictionary(uniqueKeysWithValues: snapshot.snippets.map { ($0.id, $0) })
@@ -1589,6 +1691,9 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     ) throws -> SnippetDeletionResult {
         try outbox.removeEntry(clientClipId: normalizedID)
         invalidateSnapshotCache()
+        var removedIDs: Set<String> = [normalizedID]
+        if let remoteID { removedIDs.insert(remoteID) }
+        try? libraryCache.markStale(removingSnippetIDs: removedIDs)
         _ = try? hotCache.removeCard(id: normalizedID)
         _ = try? localNotesStore.removeNotes(for: normalizedID)
         if let remoteID, remoteID != normalizedID {
@@ -1752,7 +1857,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     private func buildLibrarySnapshot(
-        now: Date, resolution: SnippetResolutionMode, memos: [MemoWireDTO]? = nil
+        now: Date,
+        resolution: SnippetResolutionMode,
+        memos: [MemoWireDTO]? = nil,
+        cachedEntry: LibraryCache.Entry? = nil,
+        markCachedAsLocalCache: Bool = false
     ) throws -> LibrarySnapshot {
         let pending = try pendingRemoteDeletes.load()
         var snippets: [String: SnippetRecord] = [:]
@@ -1773,6 +1882,38 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 isOfflinePending: origin == .offlinePending
             )
         }
+        func addCachedRecord(_ record: SnippetRecord) {
+            guard !pending.contains(record.id) else { return }
+            let effectiveRecord: SnippetRecord
+            if markCachedAsLocalCache, record.dataOrigin == .remote {
+                effectiveRecord = SnippetRecord(
+                    id: record.id,
+                    status: record.status,
+                    sourcePlatform: record.sourcePlatform,
+                    title: record.title,
+                    sessionTopic: record.sessionTopic,
+                    contextSummary: record.contextSummary,
+                    keywords: record.keywords,
+                    sourceTitle: record.sourceTitle,
+                    sourceURL: record.sourceURL,
+                    verbatimText: record.verbatimText,
+                    createdAt: record.createdAt,
+                    dataOrigin: .localCache,
+                    conversationContext: record.conversationContext,
+                    tags: record.tags,
+                    links: record.links,
+                    notes: record.notes,
+                    hasOriginal: record.hasOriginal,
+                    messageAnchor: record.messageAnchor
+                )
+            } else {
+                effectiveRecord = record
+            }
+            snippets[effectiveRecord.id] = effectiveRecord
+            cards[effectiveRecord.id] = nil
+            guard effectiveRecord.createdAt >= cutoff, effectiveRecord.status != .synthesized else { return }
+            cards[effectiveRecord.id] = LibraryProjector.synthesizeRewindCard(from: effectiveRecord)
+        }
         if let memos {
             for dto in memos {
                 if let place = MemosWireFormat.parsePlaceMemo(dto.content)?.place {
@@ -1784,6 +1925,22 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                     if let date = created ?? dto.updateTime.flatMap(MemosWireFormat.parseISO8601) {
                         addSnippet(id: dto.name, content: dto.content, createdAt: date, origin: .remote, canBeHot: created != nil)
                     }
+                }
+            }
+        } else if let cachedEntry {
+            for place in cachedEntry.places { places[place.ref] = place }
+            if markCachedAsLocalCache {
+                for place in placesCache.load() { places[place.ref] = place }
+            }
+            for record in cachedEntry.snippets {
+                addCachedRecord(record)
+            }
+            if markCachedAsLocalCache {
+                for card in hotCache.loadCards(now: now) where snippets[card.id] == nil {
+                    addSnippet(
+                        id: card.id, content: card.rawContent, createdAt: card.createdAt,
+                        origin: card.isOfflinePending ? .offlinePending : .localCache
+                    )
                 }
             }
         } else {

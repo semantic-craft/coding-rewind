@@ -1143,7 +1143,11 @@ struct SnippetRepositoryPlacesTests {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 
         SnippetMockURLProtocol.unregister(suiteID: ctx.suiteID)
-        let offline = try await repo.listPlaces(includeArchived: false)
+        let cached = try await repo.listPlaces(includeArchived: false)
+        #expect(cached.resolution == .online)
+        #expect(cached.places == [paper, ada])
+
+        let offline = try await repo.listPlaces(includeArchived: false, fresh: true)
         guard case .offlineFallback = offline.resolution else {
             Issue.record("expected offline fallback, got \(offline.resolution)")
             return

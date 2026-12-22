@@ -288,11 +288,11 @@ public enum CLICommand: Equatable, Sendable {
     case note(id: String, textSource: CLITextSource, author: String?, dataDir: String?, json: Bool)
     case archive(id: String, dataDir: String?, json: Bool)
     case delete(id: String, confirmation: CLIDeleteConfirmation = .none, dataDir: String?, json: Bool)
-    case placeList(includeArchived: Bool, dataDir: String?, json: Bool)
+    case placeList(includeArchived: Bool, fresh: Bool = false, dataDir: String?, json: Bool)
     case placeAdd(place: PlaceRecord, dataDir: String?, json: Bool)
     case linkAdd(sourceID: String, kind: SnippetLinkKind, targetID: String, rationale: String?, dataDir: String?, json: Bool)
     case linkRemove(sourceID: String, kind: SnippetLinkKind, targetID: String, dataDir: String?, json: Bool)
-    case tensions(place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, dataDir: String?, json: Bool)
+    case tensions(place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, fresh: Bool = false, dataDir: String?, json: Bool)
     case installPath(targetDir: String?, dataDir: String?, json: Bool)
     case mcp(dataDir: String?)
 }
@@ -324,8 +324,8 @@ public enum CLIParser {
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server
 
         USAGE:
-          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--json]
-          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--json]
+          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--fresh] [--json]
+          coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--fresh] [--json]
           coding-rewind get <id> [--no-context | --with-context] [--json]
           coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--link <kind>:<targetId>[::<rationale>]...] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
           coding-rewind create (--text <markdown> | --stdin) --git-file <repo-relative-path> [--git-lines <N|N-M>] [--git-root <directory>] [--git-commit <full-id>] [--json]
@@ -333,11 +333,11 @@ public enum CLIParser {
           coding-rewind note <id> (--text <markdown> | --stdin) [--author <name>] [--json]
           coding-rewind archive <id> [--json]
           coding-rewind delete <id> (--prepare | --confirm-token <token> | --yes) [--json]
-          coding-rewind place list [--all] [--json]
+          coding-rewind place list [--all] [--fresh] [--json]
           coding-rewind place add --kind <project|topic|person> --slug <slug> --title <t> [--alias <a>...] [--ref <r>] [--archived] [--json]
           coding-rewind link add <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--rationale <text>] [--json]
           coding-rewind link remove <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--json]
-          coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--json]
+          coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--fresh] [--json]
           coding-rewind install-path [--target-dir <dir>] [--json]
           coding-rewind mcp
 
@@ -381,6 +381,7 @@ public enum CLIParser {
                   --conversation-id <id>                       Filter by conversation ID
                   --limit <1..500>                             Maximum results (default: 50)
                   --max-excerpt-chars <N>                      Truncate verbatimText excerpts to N chars (0 disables)
+                  --fresh                                      Force remote Memos sync instead of reading local snapshot cache
                   --data-dir <path>                            Override Coding Rewind data directory
                   --json                                       Output deterministic UTF-8 JSON
                 """
@@ -401,6 +402,7 @@ public enum CLIParser {
                   --conversation-id <id>                       Filter by conversation ID
                   --limit <1..500>                             Maximum results (default: 50)
                   --max-excerpt-chars <N>                      Truncate verbatimText excerpts to N chars (0 disables)
+                  --fresh                                      Force remote Memos sync instead of reading local snapshot cache
                   --data-dir <path>                            Override Coding Rewind data directory
                   --json                                       Output deterministic UTF-8 JSON
                 """
@@ -489,7 +491,7 @@ public enum CLIParser {
         case "place":
             return """
                 USAGE:
-                  coding-rewind place list [--all] [--data-dir <path>] [--json]
+                  coding-rewind place list [--all] [--fresh] [--data-dir <path>] [--json]
                   coding-rewind place add --kind <project|topic|person> --slug <slug> --title <t> [--alias <a>...] [--ref <r>] [--archived] [--data-dir <path>] [--json]
                 """
         case "link":
@@ -501,13 +503,14 @@ public enum CLIParser {
         case "tensions":
             return """
                 USAGE:
-                  coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--data-dir <path>] [--json]
+                  coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--fresh] [--data-dir <path>] [--json]
 
                 OPTIONS:
                   --place <kind>/<slug>    Restrict tension checks to a place
                   --window <72h|all|Nh>    Time window filter
                   --window-hours <N>       Positive number of hours
                   --kind <tension-kind>    Filter by kind (contradiction, answered_open_question, open_question, unsupported_claim, superseded_active, expiring_hot)
+                  --fresh                  Force remote Memos sync instead of reading local snapshot cache
                   --data-dir <path>        Override Coding Rewind data directory
                   --json                   Output KnowledgeTensionsResult JSON
                 """
@@ -1098,16 +1101,24 @@ public enum CLIParser {
         switch action {
         case "list":
             var includeArchived = false
+            var fresh = false
             for option in parsed.options {
-                guard option.name == "--all" else {
+                switch option.name {
+                case "--all":
+                    guard option.value == nil else {
+                        throw CLIValidationError("Option '--all' does not take a value.")
+                    }
+                    includeArchived = true
+                case "--fresh":
+                    guard option.value == nil else {
+                        throw CLIValidationError("Option '--fresh' does not take a value.")
+                    }
+                    fresh = true
+                default:
                     throw CLIValidationError("Unknown option '\(option.name)' for 'place list'.")
                 }
-                guard option.value == nil else {
-                    throw CLIValidationError("Option '--all' does not take a value.")
-                }
-                includeArchived = true
             }
-            return .placeList(includeArchived: includeArchived, dataDir: parsed.dataDir, json: parsed.json)
+            return .placeList(includeArchived: includeArchived, fresh: fresh, dataDir: parsed.dataDir, json: parsed.json)
         case "add":
             return .placeAdd(place: try parsePlaceAddOptions(parsed.options), dataDir: parsed.dataDir, json: parsed.json)
         default:
@@ -1237,6 +1248,7 @@ public enum CLIParser {
         var window = WindowOptions()
         var windowHours: Double?
         var kinds: Set<KnowledgeTensionKind> = []
+        var fresh = false
         for option in parsed.options {
             switch option.name {
             case "--place":
@@ -1245,6 +1257,11 @@ public enum CLIParser {
                 windowHours = try window.parse(option)
             case "--kind":
                 kinds.insert(try SnippetFilterParser.parseTensionKind(option.value ?? ""))
+            case "--fresh":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--fresh' does not take a value.")
+                }
+                fresh = true
             default:
                 throw CLIValidationError("Unknown option '\(option.name)' for 'tensions'.")
             }
@@ -1253,6 +1270,7 @@ public enum CLIParser {
             place: place,
             windowHours: windowHours,
             kinds: kinds.isEmpty ? nil : kinds,
+            fresh: fresh,
             dataDir: parsed.dataDir,
             json: parsed.json
         )
@@ -1359,6 +1377,7 @@ public enum CLIParser {
         var hasLinks: Bool?
         var limit = defaultLimit
         var maxExcerptChars: Int?
+        var fresh = false
 
         for option in options {
             switch option.name {
@@ -1390,6 +1409,11 @@ public enum CLIParser {
                     throw CLIValidationError("Option '--has-links' does not take a value.")
                 }
                 hasLinks = true
+            case "--fresh":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--fresh' does not take a value.")
+                }
+                fresh = true
             default:
                 throw CLIValidationError("Unknown option '\(option.name)'.")
             }
@@ -1409,7 +1433,8 @@ public enum CLIParser {
             role: snippetRole,
             hasLinks: hasLinks,
             conversationID: conversationID,
-            limit: limit
+            limit: limit,
+            fresh: fresh
         )
         return (query, maxExcerptChars)
     }

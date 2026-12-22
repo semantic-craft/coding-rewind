@@ -379,7 +379,8 @@ public struct MCPServer: Sendable {
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(record))
             case .listPlaces:
                 let includeArchived = try Self.parseOptionalBool(arguments, key: "include_archived") ?? false
-                let places = try await repositoryProvider().listPlaces(includeArchived: includeArchived)
+                let fresh = try Self.parseOptionalBool(arguments, key: "fresh") ?? false
+                let places = try await repositoryProvider().listPlaces(includeArchived: includeArchived, fresh: fresh)
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(places))
             case .upsertPlace:
                 let place = try Self.parsePlaceArguments(arguments)
@@ -390,11 +391,12 @@ public struct MCPServer: Sendable {
                 let applied = try await repositoryProvider().applyKnowledgeGraph(input, now: now())
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(applied))
             case .tensions:
-                let (place, windowHours, kinds) = try Self.parseListKnowledgeTensionsArguments(arguments)
+                let (place, windowHours, kinds, fresh) = try Self.parseListKnowledgeTensionsArguments(arguments)
                 let tensions = try await repositoryProvider().listKnowledgeTensions(
                     place: place,
                     windowHours: windowHours,
                     kinds: kinds,
+                    fresh: fresh,
                     now: now()
                 )
                 payloadFrame = try Self.makeToolResultFrame(idBytes: idBytes, payloadJSON: Self.encodeCompactWirePayload(tensions))
@@ -684,7 +686,8 @@ public struct MCPServer: Sendable {
             role: parseOptionalString(arguments, key: "snippet_role").map(SnippetFilterParser.parseSnippetRole),
             hasLinks: parseOptionalBool(arguments, key: "has_links"),
             conversationID: parseOptionalString(arguments, key: "conversation_id"),
-            limit: parseOptionalInt(arguments, key: "limit").map(SnippetFilterParser.validateLimit) ?? (isSearch ? 20 : 50)
+            limit: parseOptionalInt(arguments, key: "limit").map(SnippetFilterParser.validateLimit) ?? (isSearch ? 20 : 50),
+            fresh: parseOptionalBool(arguments, key: "fresh") ?? false
         )
         return (query, maxExcerptChars)
     }
@@ -949,7 +952,7 @@ public struct MCPServer: Sendable {
 
     private static func parseListKnowledgeTensionsArguments(
         _ arguments: [String: JSONValue]
-    ) throws -> (place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?) {
+    ) throws -> (place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, fresh: Bool) {
         let place = try parseOptionalString(arguments, key: "place").map(SnippetFilterParser.parsePlaceRef)
         let windowHours = try SnippetFilterParser.resolveWindowHours(
             windowString: parseOptionalString(arguments, key: "window"),
@@ -963,7 +966,8 @@ public struct MCPServer: Sendable {
         } else {
             kinds = nil
         }
-        return (place, windowHours, kinds)
+        let fresh = try parseOptionalBool(arguments, key: "fresh") ?? false
+        return (place, windowHours, kinds, fresh)
     }
 
     private func makeSuccessResponse(id: JSONValue, result: JSONValue) -> JSONValue {
@@ -1001,6 +1005,12 @@ public struct MCPServer: Sendable {
         "enum": .array(SnippetLinkKind.allCases.map { .string($0.rawValue) })
     ])
 
+    private static let freshProperty = JSONValue.object([
+        "type": .string("boolean"),
+        "default": .bool(false),
+        "description": .string("Force a remote Memos sync instead of reading from the fresh local library snapshot cache.")
+    ])
+
     private static let queryProperties: [String: JSONValue] = [
         "window": .object(["type": .string("string"), "description": .string("Time window such as 72h (default), 168h, or all.")]),
         "window_hours": .object(["type": .string("number"), "exclusiveMinimum": .int(0)]),
@@ -1021,7 +1031,8 @@ public struct MCPServer: Sendable {
         "color": colorProperty,
         "snippet_role": snippetRoleProperty,
         "has_links": .object(["type": .string("boolean"), "description": .string("Filter by whether the snippet declares outgoing knowledge links.")]),
-        "conversation_id": .object(["type": .string("string"), "description": .string("Antigravity or DSH conversation ID.")])
+        "conversation_id": .object(["type": .string("string"), "description": .string("Antigravity or DSH conversation ID.")]),
+        "fresh": freshProperty
     ]
 
     private static let placeProperties: [String: JSONValue] = [
@@ -1240,7 +1251,10 @@ public struct MCPServer: Sendable {
         case .listPlaces:
             ToolSpec(
                 description: "List the place vocabulary. Archived places are excluded by default.",
-                properties: ["include_archived": .object(["type": .string("boolean"), "default": .bool(false)])]
+                properties: [
+                    "include_archived": .object(["type": .string("boolean"), "default": .bool(false)]),
+                    "fresh": freshProperty
+                ]
             )
         case .upsertPlace:
             ToolSpec(
@@ -1308,7 +1322,8 @@ public struct MCPServer: Sendable {
                             "type": .string("string"),
                             "enum": .array(KnowledgeTensionKind.allCases.map { .string($0.rawValue) })
                         ])
-                    ])
+                    ]),
+                    "fresh": freshProperty
                 ]
             )
         }

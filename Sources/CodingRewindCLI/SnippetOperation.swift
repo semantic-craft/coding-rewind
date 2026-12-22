@@ -48,11 +48,11 @@ extension CLICommand {
         case let .note(_, _, _, dir, json): (SnippetOperation.note.access, dir, json)
         case let .archive(_, dir, json): (SnippetOperation.archive.access, dir, json)
         case let .delete(_, _, dir, json): (.write, dir, json)
-        case let .placeList(_, dir, json): (SnippetOperation.listPlaces.access, dir, json)
+        case let .placeList(_, _, dir, json): (SnippetOperation.listPlaces.access, dir, json)
         case let .placeAdd(_, dir, json): (SnippetOperation.upsertPlace.access, dir, json)
         case let .linkAdd(_, _, _, _, dir, json), let .linkRemove(_, _, _, dir, json):
             (SnippetOperation.applyGraph.access, dir, json)
-        case let .tensions(_, _, _, dir, json): (SnippetOperation.tensions.access, dir, json)
+        case let .tensions(_, _, _, _, dir, json): (SnippetOperation.tensions.access, dir, json)
         }
     }
 }

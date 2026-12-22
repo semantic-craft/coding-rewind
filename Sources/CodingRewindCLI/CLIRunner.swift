@@ -13,22 +13,51 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
     private let lock = NSLock()
     private var key: Key?
     private var token: String?
+    private var tokenExpiresAt: Date?
+    private var lastTokenDigest: String?
     private var snapshots = LibrarySnapshotCache(initialState: nil)
 
-    func get(for key: Key?) -> (token: String?, snapshots: LibrarySnapshotCache?) {
+    func get(for key: Key?, now: Date) -> (token: String?, snapshots: LibrarySnapshotCache?) {
         lock.withLock {
             if self.key != key {
                 self.key = key
                 token = nil
+                tokenExpiresAt = nil
+                lastTokenDigest = nil
                 snapshots = LibrarySnapshotCache(initialState: nil)
+            } else if let expires = tokenExpiresAt, now >= expires {
+                token = nil
+                tokenExpiresAt = nil
             }
             return (token, key == nil ? nil : snapshots)
         }
     }
 
-    func set(_ token: String, for key: Key) {
+    func recordResolution(
+        _ resolution: DeveloperCredentialsResolver.TokenResolution,
+        for key: Key,
+        ttl: TimeInterval?,
+        now: Date
+    ) {
         lock.withLock {
-            if self.key == key { self.token = token }
+            guard self.key == key else { return }
+            switch resolution {
+            case .resolved(let resolvedToken):
+                let digest = LibraryCache.credentialDigest(for: resolvedToken)
+                if let previousDigest = lastTokenDigest, previousDigest != digest {
+                    snapshots.withLock { $0 = nil }
+                }
+                token = resolvedToken
+                lastTokenDigest = digest
+                tokenExpiresAt = ttl.map { now.addingTimeInterval($0) }
+            case .missing, .developerCredentialsFailed:
+                token = nil
+                tokenExpiresAt = nil
+                if lastTokenDigest != nil {
+                    snapshots.withLock { $0 = nil }
+                }
+                lastTokenDigest = nil
+            }
         }
     }
 
@@ -36,6 +65,8 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
         lock.withLock {
             if self.key == key, self.token == nil || self.token == token {
                 self.token = nil
+                self.tokenExpiresAt = nil
+                self.lastTokenDigest = nil
                 snapshots.withLock { $0 = nil }
             }
         }
@@ -47,6 +78,7 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
 }
 
 public enum CLIRunner {
+    package static let defaultKeychainCacheTTL: TimeInterval = 30
     private struct VersionPayload: Codable, Equatable, Sendable {
         let name: String
         let version: String
@@ -338,7 +370,7 @@ public enum CLIRunner {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
-        case .placeList(let includeArchived, let dataDir, let json):
+        case .placeList(let includeArchived, let fresh, let dataDir, let json):
             do {
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
@@ -346,7 +378,7 @@ public enum CLIRunner {
                     executablePath: executablePath,
                     factory: factory
                 )
-                let result = try await repo.listPlaces(includeArchived: includeArchived)
+                let result = try await repo.listPlaces(includeArchived: includeArchived, fresh: fresh)
                 if json {
                     writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
                 } else {
@@ -424,7 +456,7 @@ public enum CLIRunner {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
-        case .tensions(let place, let windowHours, let kinds, let dataDir, let json):
+        case .tensions(let place, let windowHours, let kinds, let fresh, let dataDir, let json):
             do {
                 let repo = try makeRepository(
                     dataDirOverride: dataDir,
@@ -436,6 +468,7 @@ public enum CLIRunner {
                     place: place,
                     windowHours: windowHours,
                     kinds: kinds,
+                    fresh: fresh,
                     now: now()
                 )
                 if json {
@@ -512,41 +545,56 @@ public enum CLIRunner {
                     let key: MCPSessionTokenBox.Key?
                     let snapshots: LibrarySnapshotCache?
                     let request: MemosCredentialContext?
-                    let shouldCacheToken: Bool
+                    let currentNow = now()
                     if let baseURL {
                         if provider.usesKeychain {
-                            let liveRequest = provider.request(for: baseURL, cachedToken: nil)
-                            let liveKey = MCPSessionTokenBox.Key(
+                            let generation = KeychainTokenStore.readCredentialGeneration(
+                                at: context.paths.credentialGenerationFileURL
+                            ) ?? "none"
+                            let keychainKey = MCPSessionTokenBox.Key(
                                 normalizedBaseURL: baseURL.absoluteString,
-                                credentialFingerprint: provider.keychainSessionFingerprint(for: liveRequest.resolution)
+                                credentialFingerprint: "\(provider.fingerprint):gen:\(generation)"
                             )
-                            key = liveKey
-                            snapshots = sessionTokenBox.get(for: liveKey).snapshots
-                            request = liveRequest
-                            shouldCacheToken = false
+                            key = keychainKey
+                            let cached = sessionTokenBox.get(for: keychainKey, now: currentNow)
+                            snapshots = cached.snapshots
+                            let resolved = provider.request(for: baseURL, cachedToken: cached.token)
+                            sessionTokenBox.recordResolution(
+                                resolved.resolution,
+                                for: keychainKey,
+                                ttl: Self.defaultKeychainCacheTTL,
+                                now: currentNow
+                            )
+                            request = resolved
                         } else {
                             let cachedKey = MCPSessionTokenBox.Key(
                                 normalizedBaseURL: baseURL.absoluteString,
                                 credentialFingerprint: provider.fingerprint
                             )
                             key = cachedKey
-                            let cached = sessionTokenBox.get(for: cachedKey)
+                            let cached = sessionTokenBox.get(for: cachedKey, now: currentNow)
                             snapshots = cached.snapshots
-                            request = provider.request(for: baseURL, cachedToken: cached.token)
-                            shouldCacheToken = true
+                            let resolved = provider.request(for: baseURL, cachedToken: cached.token)
+                            sessionTokenBox.recordResolution(
+                                resolved.resolution,
+                                for: cachedKey,
+                                ttl: nil,
+                                now: currentNow
+                            )
+                            request = resolved
                         }
                     } else {
                         key = nil
-                        snapshots = sessionTokenBox.get(for: nil).snapshots
+                        snapshots = sessionTokenBox.get(for: nil, now: currentNow).snapshots
                         request = nil
-                        shouldCacheToken = false
                     }
                     var client = MemosClient()
                     if let key, case .resolved(let token) = request?.resolution {
-                        if shouldCacheToken {
-                            sessionTokenBox.set(token, for: key)
-                        }
-                        client = MemosClient(onUnauthorized: { sessionTokenBox.invalidate(token, for: key) })
+                        let libraryCacheURL = context.paths.libraryCacheFileURL
+                        client = MemosClient(onUnauthorized: {
+                            sessionTokenBox.invalidate(token, for: key)
+                            try? LibraryCache(fileURL: libraryCacheURL).clear()
+                        })
                     }
                     return SnippetRepository(
                         provider: provider.fixed(request), client: client, snapshotCache: snapshots

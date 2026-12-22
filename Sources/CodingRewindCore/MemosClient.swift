@@ -175,6 +175,7 @@ public struct MemosClient: Sendable {
         token: String,
         fallbackCreatedAt: Date = Date(),
         original: ClipOriginal? = nil,
+        originalUploadAlreadyAttempted: Bool = false,
         onRemoteMemoCreated: (@Sendable (String) -> Void)?
     ) async throws -> RewindCard {
         guard MemosWireFormat.isValidMemoID(clientClipId) else {
@@ -263,7 +264,13 @@ public struct MemosClient: Sendable {
                   stored.verbatimText.utf8.elementsEqual(expected.verbatimText.utf8) else {
                 throw RewindError.invalidServerResponse
             }
-            try await uploadOriginal(original, clipID: serverId, baseURL: baseURL, token: token)
+            try await uploadOriginal(
+                original,
+                clipID: serverId,
+                baseURL: baseURL,
+                token: token,
+                alreadyAttempted: originalUploadAlreadyAttempted
+            )
         }
 
         if let parsed = MemosWireFormat.parseMemo(
@@ -285,13 +292,21 @@ public struct MemosClient: Sendable {
         )
     }
 
-    private func uploadOriginal(_ original: ClipOriginal, clipID: String, baseURL: URL, token: String) async throws {
-        do {
-            guard try await downloadOriginal(clipID: clipID, baseURL: baseURL, token: token) == original else {
-                throw RewindError.invalidServerResponse
+    private func uploadOriginal(
+        _ original: ClipOriginal,
+        clipID: String,
+        baseURL: URL,
+        token: String,
+        alreadyAttempted: Bool
+    ) async throws {
+        if alreadyAttempted {
+            do {
+                guard try await downloadOriginal(clipID: clipID, baseURL: baseURL, token: token) == original else {
+                    throw RewindError.invalidServerResponse
+                }
+                return
+            } catch RewindError.httpError(statusCode: 404, body: _) {
             }
-            return
-        } catch RewindError.httpError(statusCode: 404, body: _) {
         }
 
         let id = ClipOriginal.attachmentID(for: clipID)
@@ -300,12 +315,48 @@ public struct MemosClient: Sendable {
             path: "/api/attachments",
             queryItems: [URLQueryItem(name: "attachmentId", value: id)]
         )
+        let envelope = original.envelope
         let body = try JSONEncoder().encode(OriginalUploadDTO(
             filename: original.storedFilename,
-            content: original.envelope,
+            content: envelope,
             memo: "memos/\(clipID)"
         ))
         let (data, status) = try await performCheckedRequest(url: url, method: "POST", token: token, body: body)
+        if (200..<300).contains(status), !alreadyAttempted,
+           let metadata = try? JSONDecoder().decode(OriginalMetadataDTO.self, from: data) {
+            guard metadata.name == "attachments/\(id)",
+                  metadata.memo == "memos/\(clipID)",
+                  metadata.type == "application/octet-stream",
+                  metadata.filename == original.storedFilename,
+                  let size = Int(metadata.size),
+                  size == envelope.count else {
+                throw RewindError.invalidServerResponse
+            }
+            let expectedPrefix = Data(envelope.prefix(64))
+            let fileURL = try endpointURL(baseURL: baseURL, path: "/file/attachments/\(id)", queryItems: [])
+            let (prefixBytes, fileStatus) = try await performCheckedRequest(
+                url: fileURL,
+                method: "GET",
+                token: token,
+                body: nil,
+                additionalHeaders: ["Range": "bytes=0-63"]
+            )
+            if fileStatus == 206 {
+                guard prefixBytes == expectedPrefix else {
+                    throw RewindError.invalidServerResponse
+                }
+                return
+            } else if fileStatus == 200 {
+                guard prefixBytes.count == envelope.count, prefixBytes.starts(with: expectedPrefix) else {
+                    throw RewindError.invalidServerResponse
+                }
+                return
+            } else if (500..<600).contains(fileStatus) {
+                throw RewindError.httpError(statusCode: fileStatus, body: String(decoding: prefixBytes, as: UTF8.self))
+            } else {
+                throw RewindError.invalidServerResponse
+            }
+        }
         guard (200..<300).contains(status) || status == 409 || (500..<600).contains(status) else {
             throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
         }
@@ -614,10 +665,17 @@ public struct MemosClient: Sendable {
         url: URL,
         method: String,
         token: String,
-        body: Data?
+        body: Data?,
+        additionalHeaders: [String: String] = [:]
     ) async throws -> (Data, Int) {
         do {
-            return try await performRequest(url: url, method: method, token: token, body: body)
+            return try await performRequest(
+                url: url,
+                method: method,
+                token: token,
+                body: body,
+                additionalHeaders: additionalHeaders
+            )
         } catch let error as URLError {
             throw RewindError.networkFailure(error.localizedDescription)
         }
@@ -688,13 +746,17 @@ public struct MemosClient: Sendable {
         url: URL,
         method: String,
         token: String,
-        body: Data?
+        body: Data?,
+        additionalHeaders: [String: String] = [:]
     ) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 12
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (header, value) in additionalHeaders {
+            request.setValue(value, forHTTPHeaderField: header)
+        }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

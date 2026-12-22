@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -63,7 +64,10 @@ public struct StoragePaths: Equatable, Sendable {
 
     public var configFileURL: URL { dataDirectoryURL.appendingPathComponent("config.json", isDirectory: false) }
     public var outboxFileURL: URL { dataDirectoryURL.appendingPathComponent("outbox.jsonl", isDirectory: false) }
+    public var outboxDeadLetterFileURL: URL { dataDirectoryURL.appendingPathComponent("outbox_dead_letter.jsonl", isDirectory: false) }
     public var hotCacheFileURL: URL { dataDirectoryURL.appendingPathComponent("hot_cache.json", isDirectory: false) }
+    public var libraryCacheFileURL: URL { dataDirectoryURL.appendingPathComponent("library_cache.json", isDirectory: false) }
+    public var credentialGenerationFileURL: URL { dataDirectoryURL.appendingPathComponent("credential.gen", isDirectory: false) }
     public var localNotesFileURL: URL { dataDirectoryURL.appendingPathComponent("local_notes.json", isDirectory: false) }
     public var placesCacheFileURL: URL { dataDirectoryURL.appendingPathComponent("places_cache.json", isDirectory: false) }
     public var deleteConfirmTokensFileURL: URL {
@@ -411,6 +415,33 @@ public enum KeychainTokenStore {
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
     }
 
+    public static func bumpCredentialGeneration(at url: URL) throws {
+        try AtomicFile.writeUTF8(UUID().uuidString + "\n", to: url, permissions: 0o600)
+    }
+
+    public static func readCredentialGeneration(at url: URL) -> String? {
+        guard let data = try? SidecarFile.read(at: url, maxBytes: 256), !data.isEmpty else {
+            return nil
+        }
+        let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func bumpCredentialGenerationIfScoped(environment: [String: String]) {
+        let explicitDataDir = environment[StoragePaths.dataDirEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isQA = environment[StoragePaths.qaEnvironmentKey] == "1"
+        let customService = environment["CODING_REWIND_KEYCHAIN_SERVICE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Never touch the default personal Application Support directory from QA/custom-service calls without CODING_REWIND_DATA_DIR.
+        if explicitDataDir.isEmpty && (isQA || !customService.isEmpty) {
+            return
+        }
+        if let paths = try? StoragePaths.resolve(environment: environment) {
+            try? bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
+        }
+    }
+
     public static func saveToken(
         _ rawToken: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -426,6 +457,7 @@ public enum KeychainTokenStore {
             if status != errSecSuccess && status != errSecItemNotFound {
                 throw RewindError.keychainError(status)
             }
+            bumpCredentialGenerationIfScoped(environment: environment)
             return
         }
         let tokenData = Data(trimmed.utf8)
@@ -444,6 +476,7 @@ public enum KeychainTokenStore {
         } else if updateStatus != errSecSuccess {
             throw RewindError.keychainError(updateStatus)
         }
+        bumpCredentialGenerationIfScoped(environment: environment)
     }
 
     public static func deleteToken(
@@ -679,11 +712,145 @@ struct PendingRemoteDeleteStore: Sendable {
     }
 }
 
+public struct OutboxDeadLetterEntry: Codable, Equatable, Sendable {
+    public let entry: OutboxEntry
+    public let statusCode: Int?
+    public let reason: String
+    public let quarantinedAt: Date
+
+    public init(
+        entry: OutboxEntry,
+        statusCode: Int?,
+        reason: String,
+        quarantinedAt: Date = Date()
+    ) {
+        self.entry = entry
+        self.statusCode = statusCode
+        self.reason = reason
+        self.quarantinedAt = quarantinedAt
+    }
+}
+
 public struct OfflineOutbox: Sendable {
     public let fileURL: URL
 
+    public var deadLetterFileURL: URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("outbox_dead_letter.jsonl", isDirectory: false)
+    }
+
     public init(fileURL: URL) {
         self.fileURL = fileURL.standardizedFileURL
+    }
+
+    public func loadDeadLetterEntries() -> [OutboxDeadLetterEntry] {
+        (try? readDeadLetterEntries()) ?? []
+    }
+
+    private func readDeadLetterEntries() throws -> [OutboxDeadLetterEntry] {
+        guard let data = try SidecarFile.read(at: deadLetterFileURL), !data.isEmpty else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return String(decoding: data, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .compactMap { line in
+                try? decoder.decode(OutboxDeadLetterEntry.self, from: Data(line.utf8))
+            }
+    }
+
+    public func quarantine(
+        _ entry: OutboxEntry,
+        statusCode: Int?,
+        reason: String,
+        now: Date = Date()
+    ) throws {
+        try appendDeadLetters([
+            OutboxDeadLetterEntry(
+                entry: entry,
+                statusCode: statusCode,
+                reason: reason,
+                quarantinedAt: now
+            )
+        ])
+    }
+
+    private func appendDeadLetters(_ newEntries: [OutboxDeadLetterEntry]) throws {
+        guard !newEntries.isEmpty else { return }
+        try SidecarFileLock.withFileLock(at: deadLetterFileURL) {
+            var existing = try readDeadLetterEntries()
+            existing.append(contentsOf: newEntries)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let lines = try existing.map { record -> String in
+                let lineData = try encoder.encode(record)
+                return String(decoding: lineData, as: UTF8.self)
+            }
+            try SidecarFile.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: deadLetterFileURL)
+        }
+    }
+
+    /// Returns deterministic non-retryable failure metadata for poison-pill outbox entries,
+    /// or nil when the error is transient (network, 5xx, 401, 408, 409, ordinary 429 rate-limit) and should retry.
+    public static func nonRetryableFailure(for error: any Error) -> (statusCode: Int?, reason: String)? {
+        if let rewindError = error as? RewindError {
+            switch rewindError {
+            case .httpError(let statusCode, let body):
+                guard (400..<500).contains(statusCode) else {
+                    return nil
+                }
+                if statusCode == 401 || statusCode == 408 || statusCode == 409 {
+                    return nil
+                }
+                if statusCode == 429 {
+                    guard isDeterministic429Body(body) else {
+                        return nil
+                    }
+                    let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (statusCode: 429, reason: trimmed.isEmpty ? "HTTP 429 RESOURCE_EXHAUSTED" : trimmed)
+                }
+                let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (statusCode: statusCode, reason: trimmed.isEmpty ? "HTTP \(statusCode)" : trimmed)
+            case .invalidClipID(let clipID):
+                return (statusCode: nil, reason: "Invalid clip ID: \(clipID)")
+            case .invalidOriginal:
+                return (statusCode: nil, reason: "Invalid original attachment")
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private static func isDeterministic429Body(_ body: String) -> Bool {
+        let lower = body.lowercased()
+        let directSignals = [
+            "resource_exhausted",
+            "content length",
+            "content_length",
+            "content too long",
+            "too large",
+            "exceeds maximum",
+            "exceeds the maximum",
+            "exceeds limit",
+            "length limit",
+            "max length",
+            "maximum length",
+            "character limit",
+            "byte limit",
+            "max_length",
+            "payload too large"
+        ]
+        if directSignals.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let hasGRPCResourceExhaustedCode = lower.contains("\"code\":8") || lower.contains("\"code\": 8")
+        if hasGRPCResourceExhaustedCode {
+            let sizeHints = ["content", "length", "limit", "exceed", "too long", "too large", "bytes", "characters"]
+            return sizeHints.contains(where: { lower.contains($0) })
+        }
+        return false
     }
 
     public func loadEntries() -> [OutboxEntry] {
@@ -808,21 +975,22 @@ public struct OfflineOutbox: Sendable {
             ? try beginOriginalOperation(clipID: entry.clientClipId)
             : nil
         defer { ownedLease?.release() }
-        let sending = if entry.original != nil {
+        let (sending, originalUploadAlreadyAttempted): (OutboxEntry, Bool) = if entry.original != nil {
             try SidecarFileLock.withFileLock(at: fileURL) {
                 var current = try readEntries()
                 let marked = entry.markingOriginalUploadAttempt()
                 guard let index = current.firstIndex(where: { $0 == entry || $0 == marked }) else {
                     throw RewindError.snippetNotFound(entry.clientClipId)
                 }
+                let alreadyAttempted = current[index].originalUploadAttempted == true
                 if current[index] != marked {
                     current[index] = marked
                     try writeEntries(current)
                 }
-                return marked
+                return (marked, alreadyAttempted)
             }
         } else {
-            entry
+            (entry, false)
         }
         let createdRemoteIDBox = OSAllocatedUnfairLock<String?>(initialState: sending.remoteMemoID)
         let card = try await client.createClip(
@@ -833,6 +1001,7 @@ public struct OfflineOutbox: Sendable {
             token: token,
             fallbackCreatedAt: sending.createdAt,
             original: sending.original,
+            originalUploadAlreadyAttempted: originalUploadAlreadyAttempted,
             onRemoteMemoCreated: { serverID in
                 createdRemoteIDBox.withLock { $0 = serverID }
                 onRemoteMemoCreated?(serverID)
@@ -849,11 +1018,26 @@ public struct OfflineOutbox: Sendable {
         baseURL: URL,
         token: String
     ) async throws -> (flushed: [(clientClipId: String, card: RewindCard)], remaining: [OutboxEntry]) {
+        let result = try await flushDetailed(using: client, baseURL: baseURL, token: token)
+        return (result.flushed, result.remaining)
+    }
+
+    func flushDetailed(
+        using client: MemosClient,
+        baseURL: URL,
+        token: String,
+        now: Date = Date()
+    ) async throws -> (
+        flushed: [(clientClipId: String, card: RewindCard)],
+        remaining: [OutboxEntry],
+        quarantined: [OutboxDeadLetterEntry]
+    ) {
         let entries = try readEntries()
-        guard !entries.isEmpty else { return ([], []) }
+        guard !entries.isEmpty else { return ([], [], []) }
 
         var flushed: [(clientClipId: String, card: RewindCard)] = []
         var sentEntries: [String: OutboxEntry] = [:]
+        var deadLetterCandidates: [String: (entry: OutboxEntry, statusCode: Int?, reason: String)] = [:]
 
         for entry in entries {
             do {
@@ -861,24 +1045,54 @@ public struct OfflineOutbox: Sendable {
                 flushed.append((clientClipId: entry.clientClipId, card: delivered.card))
                 sentEntries[entry.clientClipId] = delivered.entry
             } catch {
+                if let failure = Self.nonRetryableFailure(for: error) {
+                    deadLetterCandidates[entry.clientClipId] = (entry, failure.statusCode, failure.reason)
+                }
                 continue
             }
         }
 
-        let remaining = try SidecarFileLock.withFileLock(at: fileURL) {
+        let (remaining, quarantined) = try SidecarFileLock.withFileLock(at: fileURL) {
             let current = try readEntries()
-            let remaining = current.filter { entry in
-                guard let sent = sentEntries[entry.clientClipId]?.persistedSnapshot else { return true }
-                return !(entry == sent
+            var nextRemaining: [OutboxEntry] = []
+            var toQuarantine: [OutboxDeadLetterEntry] = []
+            nextRemaining.reserveCapacity(current.count)
+
+            for entry in current {
+                if let sent = sentEntries[entry.clientClipId]?.persistedSnapshot,
+                   entry == sent
                     || entry.matchesExcludingConcurrentDeliveryFlags(sent)
-                    || sent.matchesExcludingConcurrentDeliveryFlags(entry))
+                    || sent.matchesExcludingConcurrentDeliveryFlags(entry) {
+                    continue
+                }
+                if let candidate = deadLetterCandidates[entry.clientClipId] {
+                    let snapshot = candidate.entry.persistedSnapshot
+                    if entry == snapshot
+                        || entry.matchesExcludingConcurrentDeliveryFlags(snapshot)
+                        || snapshot.matchesExcludingConcurrentDeliveryFlags(entry) {
+                        toQuarantine.append(
+                            OutboxDeadLetterEntry(
+                                entry: entry,
+                                statusCode: candidate.statusCode,
+                                reason: candidate.reason,
+                                quarantinedAt: now
+                            )
+                        )
+                        continue
+                    }
+                }
+                nextRemaining.append(entry)
             }
-            if remaining.count != current.count {
-                try writeEntries(remaining)
+
+            if !toQuarantine.isEmpty {
+                try appendDeadLetters(toQuarantine)
             }
-            return remaining
+            if nextRemaining.count != current.count {
+                try writeEntries(nextRemaining)
+            }
+            return (nextRemaining, toQuarantine)
         }
-        return (flushed, remaining)
+        return (flushed, remaining, quarantined)
     }
 
     private func writeEntries(_ entries: [OutboxEntry]) throws {
@@ -1145,6 +1359,182 @@ public struct PlacesCache: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(places.sorted { $0.ref < $1.ref })
+        try SidecarFile.write(data, to: fileURL)
+    }
+}
+
+public struct LibraryCache: Sendable {
+    public static let currentVersion = 1
+    public static let defaultFreshTTL: TimeInterval = 300
+
+    public struct Entry: Codable, Equatable, Sendable {
+        public let version: Int
+        public let memosBaseURL: String
+        public let credentialDigest: String
+        public let syncedAt: Date
+        public let isStale: Bool
+        public let snippets: [SnippetRecord]
+        public let places: [PlaceRecord]
+
+        public init(
+            version: Int = LibraryCache.currentVersion,
+            memosBaseURL: String,
+            credentialDigest: String,
+            syncedAt: Date,
+            isStale: Bool = false,
+            snippets: [SnippetRecord],
+            places: [PlaceRecord]
+        ) {
+            self.version = version
+            self.memosBaseURL = memosBaseURL
+            self.credentialDigest = credentialDigest
+            self.syncedAt = syncedAt
+            self.isStale = isStale
+            self.snippets = snippets
+            self.places = places
+        }
+    }
+
+    public let fileURL: URL
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL.standardizedFileURL
+    }
+
+    public static func credentialDigest(for token: String) -> String {
+        let digest = SHA256.hash(data: Data(token.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func load() -> Entry? {
+        try? readEntry()
+    }
+
+    public func loadFresh(
+        baseURL: URL,
+        token: String,
+        ttl: TimeInterval = LibraryCache.defaultFreshTTL,
+        now: Date = Date()
+    ) -> Entry? {
+        guard let entry = loadOfflineFallback(baseURL: baseURL, token: token),
+              !entry.isStale else {
+            return nil
+        }
+        let age = now.timeIntervalSince(entry.syncedAt)
+        guard age >= -60, age <= ttl else {
+            return nil
+        }
+        return entry
+    }
+
+    public func loadOfflineFallback(baseURL: URL, token: String) -> Entry? {
+        guard let entry = load(),
+              entry.version == Self.currentVersion else {
+            return nil
+        }
+        let normalizedBase = MemosWireFormat.normalizeBaseURLString(baseURL.absoluteString)
+        guard entry.memosBaseURL == normalizedBase,
+              entry.credentialDigest == Self.credentialDigest(for: token) else {
+            return nil
+        }
+        return entry
+    }
+
+    public func save(
+        snippets: [SnippetRecord],
+        places: [PlaceRecord],
+        baseURL: URL,
+        token: String,
+        syncedAt: Date = Date()
+    ) throws {
+        let entry = Entry(
+            version: Self.currentVersion,
+            memosBaseURL: MemosWireFormat.normalizeBaseURLString(baseURL.absoluteString),
+            credentialDigest: Self.credentialDigest(for: token),
+            syncedAt: syncedAt,
+            isStale: false,
+            snippets: snippets,
+            places: places.sorted { $0.ref < $1.ref }
+        )
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            try writeEntry(entry)
+        }
+    }
+
+    func saveSnapshot(
+        snippets: [SnippetRecord],
+        places: [PlaceRecord],
+        baseURL: URL,
+        token: String,
+        replacing previous: Data?,
+        syncedAt: Date = Date()
+    ) throws {
+        let entry = Entry(
+            version: Self.currentVersion,
+            memosBaseURL: MemosWireFormat.normalizeBaseURLString(baseURL.absoluteString),
+            credentialDigest: Self.credentialDigest(for: token),
+            syncedAt: syncedAt,
+            isStale: false,
+            snippets: snippets,
+            places: places.sorted { $0.ref < $1.ref }
+        )
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            guard (try SidecarFile.read(at: fileURL)) == previous else { return }
+            try writeEntry(entry)
+        }
+    }
+
+    public func markStale(
+        removingSnippetIDs: Set<String> = [],
+        upsertingPlace: PlaceRecord? = nil
+    ) throws {
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            guard let existing = try readEntry() else { return }
+            let updatedSnippets = removingSnippetIDs.isEmpty
+                ? existing.snippets
+                : existing.snippets.filter { !removingSnippetIDs.contains($0.id) }
+            let updatedPlaces: [PlaceRecord]
+            if let upsertingPlace {
+                updatedPlaces = (existing.places.filter { $0.ref != upsertingPlace.ref } + [upsertingPlace])
+                    .sorted { $0.ref < $1.ref }
+            } else {
+                updatedPlaces = existing.places
+            }
+            let updated = Entry(
+                version: existing.version,
+                memosBaseURL: existing.memosBaseURL,
+                credentialDigest: existing.credentialDigest,
+                syncedAt: existing.syncedAt,
+                isStale: true,
+                snippets: updatedSnippets,
+                places: updatedPlaces
+            )
+            try writeEntry(updated)
+        }
+    }
+
+    public func clear() throws {
+        try SidecarFileLock.withFileLock(at: fileURL) {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try FileManager.default.removeItem(at: fileURL)
+            }
+        }
+    }
+
+    private func readEntry() throws -> Entry? {
+        guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(Entry.self, from: data)
+    }
+
+    private func writeEntry(_ entry: Entry) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(entry)
         try SidecarFile.write(data, to: fileURL)
     }
 }
