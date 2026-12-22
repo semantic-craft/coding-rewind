@@ -1090,6 +1090,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             ) {
                 try? hotCache.upsertCard(hotCard, now: now)
             }
+            invalidateSnapshotCache()
+            try? libraryCache.markStale()
             guard let record = MemosWireFormat.parseSnippetRecord(
                 id: savedCard.id,
                 rawContent: savedCard.rawContent,
@@ -1239,6 +1241,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         } else {
             _ = try? hotCache.removeCard(id: targetID)
         }
+        invalidateSnapshotCache()
+        try? libraryCache.markStale()
 
         guard let updatedRecord = MemosWireFormat.parseSnippetRecord(
             id: finalName,

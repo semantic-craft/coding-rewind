@@ -792,7 +792,7 @@ public struct OfflineOutbox: Sendable {
     }
 
     /// Returns deterministic non-retryable failure metadata for poison-pill outbox entries,
-    /// or nil when the error is transient (network, 5xx, 401, 408, 409, ordinary 429 rate-limit) and should retry.
+    /// or nil when the error is transient (network, 5xx, 401, 403, 408, 409, ordinary 429 rate-limit) and should retry.
     public static func nonRetryableFailure(for error: any Error) -> (statusCode: Int?, reason: String)? {
         if let rewindError = error as? RewindError {
             switch rewindError {
@@ -800,7 +800,7 @@ public struct OfflineOutbox: Sendable {
                 guard (400..<500).contains(statusCode) else {
                     return nil
                 }
-                if statusCode == 401 || statusCode == 408 || statusCode == 409 {
+                if statusCode == 401 || statusCode == 403 || statusCode == 408 || statusCode == 409 {
                     return nil
                 }
                 if statusCode == 429 {

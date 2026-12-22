@@ -213,6 +213,7 @@ struct CorePerfAndResilienceTests {
         try outbox.enqueue(makeEntry("rw-poison-429-len", body: "oversize poison", comment: "<!-- rewind-context-v1 -->\nPrompt: huge"))
         try outbox.enqueue(makeEntry("rw-transient-429", body: "rate limited transient"))
         try outbox.enqueue(makeEntry("rw-transient-401", body: "auth expired transient"))
+        try outbox.enqueue(makeEntry("rw-transient-403", body: "proxy acl transient"))
         try outbox.enqueue(makeEntry("rw-transient-408", body: "timeout transient"))
         try outbox.enqueue(makeEntry("rw-transient-503", body: "server busy transient"))
         try outbox.enqueue(makeEntry("rw-transient-net", body: "offline transient"))
@@ -237,6 +238,8 @@ struct CorePerfAndResilienceTests {
                     return (429, [:], Data(#"{"message":"Too Many Requests - rate limit exceeded"}"#.utf8))
                 case "rw-transient-401":
                     return (401, [:], Data(#"{"message":"unauthorized"}"#.utf8))
+                case "rw-transient-403":
+                    return (403, [:], Data(#"{"message":"forbidden by temporary proxy ACL"}"#.utf8))
                 case "rw-transient-408":
                     return (408, [:], Data(#"{"message":"request timeout"}"#.utf8))
                 case "rw-transient-503":
@@ -266,6 +269,7 @@ struct CorePerfAndResilienceTests {
         #expect(remainingIDs == [
             "rw-transient-429",
             "rw-transient-401",
+            "rw-transient-403",
             "rw-transient-408",
             "rw-transient-503",
             "rw-transient-net"
@@ -796,5 +800,101 @@ struct CorePerfAndResilienceTests {
         try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
         let secondGen = try #require(KeychainTokenStore.readCredentialGeneration(at: paths.credentialGenerationFileURL))
         #expect(firstGen != secondGen)
+    }
+
+    @Test("createSnippet and updateSnippetMetadata invalidate fresh library_cache.json written mid-flight")
+    func postWriteInvalidationMarksMidFlightFreshCacheStale() async throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir.appendingPathComponent("Data"))
+        let suiteID = UUID().uuidString.lowercased()
+        defer { CorePerfMockURLProtocol.unregister(suiteID: suiteID) }
+
+        let now = Date(timeIntervalSince1970: 1_763_200_000)
+        let isoNow = MemosWireFormat.formatISO8601UTC(now)
+        let baseURL = URL(string: "https://\(suiteID).coreperf.mock.local")!
+        let token = "post-write-token"
+        let libraryCache = LibraryCache(fileURL: paths.libraryCacheFileURL)
+
+        let existingMemo = MemoWireDTO(
+            name: "memos/rw-existing",
+            content: "#rewind/ready #source/macos\n> **Title:** Before Update\n> **Source:** [Local](https://example.com) · \(isoNow)\n\nOriginal body",
+            createTime: isoNow
+        )
+        let staleRecord = try #require(MemosWireFormat.parseSnippetRecord(
+            id: existingMemo.name,
+            rawContent: existingMemo.content,
+            createdAt: now,
+            dataOrigin: .remote
+        ))
+        let serverMemos = OSAllocatedUnfairLock<[String: MemoWireDTO]>(initialState: ["rw-existing": existingMemo])
+        let listCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        CorePerfMockURLProtocol.register(suiteID: suiteID) { req, body in
+            let path = req.url?.path ?? ""
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            if req.httpMethod == "GET", path == "/api/memos" {
+                listCalls.withLock { $0 += 1 }
+                let all = serverMemos.withLock { Array($0.values) }
+                return (200, [:], try! encoder.encode(["memos": all]))
+            }
+            if req.httpMethod == "POST", path == "/api/memos" {
+                // Simulate a concurrent reader populating a fresh pre-create library_cache.json mid-flight.
+                try? libraryCache.save(snippets: [staleRecord], places: [], baseURL: baseURL, token: token)
+                let memoId = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "memoId" })?.value ?? "rw-created"
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let content = json["content"] as? String ?? ""
+                let dto = MemoWireDTO(name: "memos/\(memoId)", content: content, createTime: isoNow)
+                serverMemos.withLock { $0[memoId] = dto }
+                return (200, [:], try! encoder.encode(dto))
+            }
+            if req.httpMethod == "GET", path == "/api/memos/rw-existing" {
+                let dto = serverMemos.withLock { $0["rw-existing"]! }
+                return (200, [:], try! encoder.encode(dto))
+            }
+            if req.httpMethod == "GET", path == "/api/memos/rw-existing/comments" {
+                return (200, [:], Data(#"{"memos":[]}"#.utf8))
+            }
+            if req.httpMethod == "PATCH", path == "/api/memos/rw-existing" {
+                // Simulate a concurrent reader populating a fresh pre-update library_cache.json mid-flight.
+                try? libraryCache.save(snippets: [staleRecord], places: [], baseURL: baseURL, token: token)
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let content = json["content"] as? String ?? ""
+                let dto = MemoWireDTO(name: "memos/rw-existing", content: content, createTime: isoNow)
+                serverMemos.withLock { $0["rw-existing"] = dto }
+                return (200, [:], try! encoder.encode(dto))
+            }
+            return (404, [:], Data())
+        }
+
+        let env = [
+            StoragePaths.memosURLEnvironmentKey: baseURL.absoluteString,
+            StoragePaths.memosTokenEnvironmentKey: token,
+            StoragePaths.qaEnvironmentKey: "1"
+        ]
+        let repo = SnippetRepository(paths: paths, environment: env, client: makeMockClient())
+
+        // 1) createSnippet: concurrent reader wrote fresh pre-create cache mid-flight -> MUST be stale after create!
+        let created = try await repo.createSnippet(
+            SnippetCreateInput(text: "Brand new body", title: "Created Clip"),
+            now: now
+        )
+        #expect(libraryCache.load()?.isStale == true, "createSnippet must mark library_cache.json stale after remote write")
+        let afterCreate = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all), now: now)
+        #expect(afterCreate.snippets.contains { $0.id == created.id })
+        #expect(listCalls.withLock { $0 } == 1)
+
+        // 2) updateSnippetMetadata: concurrent reader wrote fresh pre-update cache mid-flight -> MUST be stale after update!
+        _ = try await repo.updateSnippetMetadata(
+            id: "rw-existing",
+            patch: SnippetMetadataPatch(title: "After Update"),
+            now: now
+        )
+        #expect(libraryCache.load()?.isStale == true, "updateSnippetMetadata must mark library_cache.json stale after remote write")
+        let afterUpdate = try await repo.listSnippets(SnippetQuery(windowHours: nil, status: .all), now: now)
+        #expect(afterUpdate.snippets.first(where: { $0.id == "rw-existing" })?.title == "After Update")
+        #expect(listCalls.withLock { $0 } == 2)
     }
 }

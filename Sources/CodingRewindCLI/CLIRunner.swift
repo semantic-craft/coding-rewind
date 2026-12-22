@@ -559,12 +559,14 @@ public enum CLIRunner {
                             let cached = sessionTokenBox.get(for: keychainKey, now: currentNow)
                             snapshots = cached.snapshots
                             let resolved = provider.request(for: baseURL, cachedToken: cached.token)
-                            sessionTokenBox.recordResolution(
-                                resolved.resolution,
-                                for: keychainKey,
-                                ttl: Self.defaultKeychainCacheTTL,
-                                now: currentNow
-                            )
+                            if cached.token == nil {
+                                sessionTokenBox.recordResolution(
+                                    resolved.resolution,
+                                    for: keychainKey,
+                                    ttl: Self.defaultKeychainCacheTTL,
+                                    now: currentNow
+                                )
+                            }
                             request = resolved
                         } else {
                             let cachedKey = MCPSessionTokenBox.Key(
@@ -575,12 +577,14 @@ public enum CLIRunner {
                             let cached = sessionTokenBox.get(for: cachedKey, now: currentNow)
                             snapshots = cached.snapshots
                             let resolved = provider.request(for: baseURL, cachedToken: cached.token)
-                            sessionTokenBox.recordResolution(
-                                resolved.resolution,
-                                for: cachedKey,
-                                ttl: nil,
-                                now: currentNow
-                            )
+                            if cached.token == nil {
+                                sessionTokenBox.recordResolution(
+                                    resolved.resolution,
+                                    for: cachedKey,
+                                    ttl: nil,
+                                    now: currentNow
+                                )
+                            }
                             request = resolved
                         }
                     } else {

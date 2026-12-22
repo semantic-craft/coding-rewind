@@ -272,36 +272,50 @@ struct CLIMCPPerfTests {
         #expect(r1.contains("Bearer kc-tok-1"))
         #expect(keychainReads.withLock { $0 } == 1)
 
-        // 2) Second call 10s later MUST reuse cached Keychain token (count STILL == 1!).
-        clock.withLock { $0 = $0.addingTimeInterval(10) }
+        // 2) Second call +15s later MUST reuse cached Keychain token (count STILL == 1!) without sliding TTL!
+        clock.withLock { $0 = $0.addingTimeInterval(15) }
         let r2 = try await callList(id: 2, fresh: true)
         #expect(r2.contains("Bearer kc-tok-1"))
         #expect(keychainReads.withLock { $0 } == 1)
 
-        // 3) Bumping credential.gen immediately invalidates cached Keychain token (count == 2) & switches account!
+        // 3) Advancing another +16s (+31s since initial fetch, only +16s since cache hit) MUST expire the
+        //    fixed 30s TTL and re-read Keychain (count == 2), proving TTL is non-sliding!
         keychainToken.withLock { $0 = "kc-tok-2" }
-        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
-        let r3 = try await callList(id: 3)
-        #expect(r3.contains("Bearer kc-tok-2"))
+        clock.withLock { $0 = $0.addingTimeInterval(16) }
+        let r2b = try await callList(id: 20, fresh: true)
+        #expect(r2b.contains("Bearer kc-tok-2"))
         #expect(keychainReads.withLock { $0 } == 2)
 
-        // 4) Advancing clock past 30s TTL forces Keychain re-read (count == 3) and picks up external rotation!
+        // 4) Bumping credential.gen immediately invalidates cached Keychain token (count == 3) & switches account!
         keychainToken.withLock { $0 = "kc-tok-1" }
-        clock.withLock { $0 = $0.addingTimeInterval(31) }
-        let r4 = try await callList(id: 4)
-        #expect(r4.contains("Bearer kc-tok-1"))
+        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
+        let r3 = try await callList(id: 3)
+        #expect(r3.contains("Bearer kc-tok-1"))
         #expect(keychainReads.withLock { $0 } == 3)
 
-        // 5) HTTP 401 immediately invalidates cached Keychain token AND clears library_cache.json!
+        // 5) Advancing clock past 30s TTL forces Keychain re-read (count == 4) and picks up external rotation!
+        keychainToken.withLock { $0 = "kc-tok-2" }
+        clock.withLock { $0 = $0.addingTimeInterval(31) }
+        let r4 = try await callList(id: 4)
+        #expect(r4.contains("Bearer kc-tok-2"))
+        #expect(keychainReads.withLock { $0 } == 4)
+
+        // 6) Rotate back to kc-tok-1 and verify HTTP 401 immediately invalidates cached Keychain token AND clears library_cache.json!
+        keychainToken.withLock { $0 = "kc-tok-1" }
+        try KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL)
+        let r4b = try await callList(id: 40)
+        #expect(r4b.contains("Bearer kc-tok-1"))
+        #expect(keychainReads.withLock { $0 } == 5)
+
         rejectToken1.withLock { $0 = true }
         keychainToken.withLock { $0 = "kc-tok-3" }
         let r5 = try await callList(id: 5, fresh: true)
         #expect(r5.contains("offlineFallback"))
         #expect(!FileManager.default.fileExists(atPath: paths.libraryCacheFileURL.path))
-        // Next call immediately re-reads Keychain (count == 4) and succeeds with kc-tok-3!
+        // Next call immediately re-reads Keychain (count == 6) and succeeds with kc-tok-3!
         let r6 = try await callList(id: 6)
         #expect(r6.contains("Bearer kc-tok-3"))
-        #expect(keychainReads.withLock { $0 } == 4)
+        #expect(keychainReads.withLock { $0 } == 6)
 
         try? mcpIn.fileHandleForWriting.close()
         let exitCode = await runTask.value
