@@ -22,14 +22,24 @@ let package = Package(
     ],
     dependencies: [.package(path: "Vendor/KeyboardShortcuts")],
     targets: [
-        .executableTarget(name: "CodingRewindCLI", dependencies: ["CodingRewindCore"]),
-        .executableTarget(name: "ConversationSidecar", dependencies: ["CodingRewindCore"]),
+        .executableTarget(
+            name: "CodingRewindCLI",
+            dependencies: ["CodingRewindCore"],
+            exclude: ["README.md"]
+        ),
+        .executableTarget(
+            name: "ConversationSidecar",
+            dependencies: ["CodingRewindCore"],
+            exclude: ["README.md"]
+        ),
         .target(
-            name: "CodingRewindCore"
+            name: "CodingRewindCore",
+            exclude: ["README.md"]
         ),
         .executableTarget(
             name: "CodingRewindApp",
-            dependencies: ["CodingRewindCore", .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")]
+            dependencies: ["CodingRewindCore", .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")],
+            exclude: ["README.md", "Library/README.md"]
         ),
         .executableTarget(
             name: "ShortcutConflictFixture",

@@ -4,7 +4,7 @@
 
 ## 本地使用与云端同步区别
 
-- **零配置本机模式**，不填写 Memos 服务时，桌面端仍支持划选或 `⌃⌥⇧⌘S` 暂存片段到本地队列与缓存、按 `⌃⌥R` 查看近 72 小时卡片，并勾选卡片在 Antigravity 或 Codex 开始对话。
+- **零配置本机模式**，不填写 Memos 服务时，桌面端仍支持划选或 `⌃⌥⇧⌘S` 暂存片段到本地队列与缓存、按 `⌃⌥R` 查看近 72 小时卡片，并勾选卡片在 Antigravity 或 DSH 开始对话。
 - **自托管 Memos 云端同步**，部署本目录服务栈后可解锁跨设备片段同步、Chrome 网页剪藏持久化，以及由 `rewind-enricher` 自动生成的中文或英文标题、会话主题、脉络摘要与关键词引用头（选中原文一字不改）。
 
 ## 快速部署步骤
@@ -24,7 +24,7 @@ cp .env.example .env
   - 兼容其他标准 OpenAI `chat/completions` 端点（非官方域名不会附加厂商专有思考开关字段）。
 - `REWIND_SUMMARY_LANGUAGE`，摘要语种模式，可选 `auto`（按剪藏正文自动判定中文或英文）、`zh-Hans` 或 `en`。
 - `PLACE_CACHE_SECONDS`，位置词表（`#rewind/place`）缓存有效期，默认 `300` 秒；仅在有待整理片段且命中缓存缺失/过期或收到位置变更 Webhook 时按标签过滤查询，不再在每次轮询扫描全表。
-- `MEMOS_IMAGE`、`MEMOS_DATA_DIR`、`MEMOS_BIND_ADDR`、`MEMOS_PORT`、`ENRICHER_BIND_ADDR` 与 `ENRICHER_PORT`，镜像版本、数据卷目录及监听端口，默认仅绑定 `127.0.0.1`。
+- `MEMOS_IMAGE`、`MEMOS_DATA_DIR`、`MEMOS_BIND_ADDR`、`MEMOS_PORT`、`MEMOS_INTERNAL_URL`（`rewind-enricher` 访问 Memos 的内部地址，默认 `http://memos:5230`）、`ENRICHER_BIND_ADDR` 与 `ENRICHER_PORT`，镜像版本、数据卷目录、内部通信地址及监听端口，默认仅绑定 `127.0.0.1`。
 
 3. 首次尚未申请令牌时，因为 [docker-compose.yml](docker-compose.yml) 在解析阶段会校验 `MEMOS_ACCESS_TOKEN` 与 `AI_API_KEY` 非空，请先临时传入非空占位值单独启动 `memos`（两项均已在 `.env` 填妥时直接运行 `docker compose up -d` 即可）。
 
@@ -51,3 +51,6 @@ docker compose up -d
 
 - 默认端口 `5230` 与 `8090` 均仅监听 `127.0.0.1`。若需公网访问或暴露原生 `/mcp` 流式接口，请参考 [Caddyfile.example](Caddyfile.example) 配置 TLS 反向代理。
 - `REWIND_WEBHOOK_SECRET` 为可选配置。设置后 `rewind-enricher` 会校验 `/hooks/rewind` 的 Standard Webhooks 签名并即时唤醒处理；当 `POLL_INTERVAL_SECONDS` 留空时，配置 Webhook 后自动切至 `60` 秒兜底轮询，未配置 Webhook 时默认 `5` 秒轮询（且留空密钥时 Webhook 端点默认故障关闭返回 `HTTP 401`）。
+
+## Subdirectories & Boundaries
+- `enricher`: [`./enricher/README.md`](./enricher/README.md) — Zero-dependency Python 3.12 companion service (`rewind-enricher`) polling `#rewind/pending` memos, verifying Standard Webhooks, invoking OpenAI-compatible chat completions, and patching metadata headers without mutating clipped bodies.

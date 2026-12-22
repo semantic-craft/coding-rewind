@@ -18,6 +18,9 @@ let package = Package(
 	targets: [
 		.target(
 			name: "KeyboardShortcuts",
+			exclude: [
+				"README.md"
+			],
 			swiftSettings: [
 				.defaultIsolation(MainActor.self),
 				.enableUpcomingFeature("NonisolatedNonsendingByDefault"),
