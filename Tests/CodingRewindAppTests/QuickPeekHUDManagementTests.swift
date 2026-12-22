@@ -964,11 +964,14 @@ extension AppShortcutsTests {
 
         await harness.delegate.runUnifiedRefresh(harness.coordinator)
 
-        let listRequests = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
-            .filter { $0.method == "GET" && $0.path == "/api/memos" }
+        let recorded = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
+        let listRequests = recorded.filter { $0.method == "GET" && $0.path == "/api/memos" }
+        let detailRequests = recorded.filter { $0.method == "GET" && $0.path.hasPrefix("/api/memos/") }
         #expect(listRequests.count == 1)
+        #expect(detailRequests.isEmpty)
         #expect(harness.coordinator.cards.map(\.id) == ["rw-unified-1"])
         #expect(harness.coordinator.places.map(\.ref.tag) == ["project/coding-rewind"])
         #expect(harness.coordinator.libraryRecords?.map(\.id) == ["rw-unified-1"])
+        #expect(FileManager.default.fileExists(atPath: harness.coordinator.paths.libraryCacheFileURL.path))
     }
 }

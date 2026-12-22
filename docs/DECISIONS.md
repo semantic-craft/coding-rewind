@@ -29,3 +29,12 @@
   3. JavaScript 模块说明符（如 `"https://..."`）内部含有 `//` 子串，若先用正则剥离行注释再提取字符串，会从 `//` 处截断字符串并漏报外部脚本依赖。
   4. RFC 3986 相对路径解析以引用所在文档路径为基准，而非软链接指向的物理目标目录。
 - **工程决定**，`normalized_css` 先剔除 `/*...*/` 再解码 CSS 转义后才提取资源；`srcset_urls` 先按非空白读取完整 URL token，仅当该 token 未以逗号结尾时才消费后续描述符至下一个逗号；`HTML.javascript` 在同一词法正则中将 `string` 分支置于 `comment` 分支之前；`relative_target` 先用 `os.path.normpath` 按引用位置折叠 `..`，再用 `resolve().is_relative_to(ROOT.resolve())` 校验物理越界。
+
+## ADR-005 本机全库只读缓存与 `> 1,000` 片段 SQLite WAL 演进阈值
+
+- **受影响文件与符号**，`Sources/CodingRewindCore/PlatformStorage.swift` 中的 `LibraryCache`、`Sources/CodingRewindCore/SnippetRepository.swift` 中的 `loadLibrarySnapshot`，以及 `Sources/CodingRewindCLI/` 中的 `--fresh` / `fresh: true` 查询路径。
+- **外部约束**：
+  1. 原版 `neosmemo/memos`（`/api/memos`）是唯一持久化事实源（见 `AGENTS.md` 与 `lessons.md`），客户端不得重新引入双库双向同步或第二份可写业务数据库。
+  2. 当前实机库规模约几十条片段与几十个地点（总 JSON 载荷 `< 100 KB`），性能瓶颈在于每次 CLI/MCP/App 读请求跨越远端隧道重新拉取全库，而非单文件 JSON 解析；原子替换的 `0600` 只读快照 `library_cache.json`（按规范化 `memosBaseURL` + SHA-256 `credentialDigest` 隔离、零明文令牌、写后 `markStale` + CAS `saveSnapshot` 防止删除复活）即可把 CLI 读延迟压到 `< 30 ms`、进程内读取压到 `< 1 ms`。
+  3. 当单人知识库增长超过 `1,000` 条片段（或快照体积达到数 MB 级，导致单文件 JSON 编解码与全表线性扫描超过 ~50 ms）时，纯 JSON 快照才会出现明显的反序列化与全文检索开销。
+- **工程决定**：在库规模 `<= 1,000` 条片段区间内，统一采用原子只读 `library_cache.json` 快照缓存，不引入本机 SQLite 依赖与迁移维护面；仅当活跃库实测持续超过 **`1,000` 条片段**（或本地读延迟实测突破预算）时，才触发引入**纯只读衍生** SQLite WAL + FTS5 索引（严格从 Memos 全量快照单向重建、可随时删除重建、绝不承担写入事实源），并在变更前重新核对 `scripts/check` 的单一事实源门禁。

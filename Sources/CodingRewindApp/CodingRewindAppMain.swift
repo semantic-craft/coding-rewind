@@ -627,9 +627,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     package func runUnifiedRefresh(_ coord: AppCoordinator) async {
-        // Post-merge seam (@core-perf / @verifier): replace `refreshLibraryWorkspace()`
-        // with `refresh(includeLibrary: true)` once `AppCoordinator.refresh(includeLibrary:)` is public.
-        await coord.refreshLibraryWorkspace()
+        await coord.refresh(includeLibrary: true)
         statusItemController?.refreshIcon()
     }
 
