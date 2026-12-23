@@ -357,7 +357,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         case .resignTextInput:
             resignTextInputIfNeeded()
             return true
-        case .passThroughForMarkedText, .closeHUDPanel, .closeCardPreview, .unhandled:
+        case .passThroughForMarkedText, .clearSearchText, .closeHUDPanel, .closeCardPreview, .unhandled:
             return false
         }
     }
@@ -366,6 +366,11 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         switch shortcut {
         case .consumeNoOp:
             return true
+        case .openRewindPalette:
+            onCommand(.presentHUDAndFocus)
+            return true
+        case .openSource:
+            return false
         case .openPlacePicker:
             return triggerPlacePickerShortcut()
         case .submitConversationDraft(let command):

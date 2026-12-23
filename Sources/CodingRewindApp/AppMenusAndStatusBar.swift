@@ -175,7 +175,15 @@ public enum MainMenuBuilder {
                 handler: onCommand
             )
         )
-        windowMenu.addItem(makeCommandMenuItem(title: AppStrings.bringHUDToFront(in: language), command: .presentHUDAndFocus, handler: onCommand))
+        windowMenu.addItem(
+            makeCommandMenuItem(
+                title: AppStrings.bringHUDToFront(in: language),
+                command: .presentHUDAndFocus,
+                keyEquivalent: "k",
+                modifiers: [.command],
+                handler: onCommand
+            )
+        )
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

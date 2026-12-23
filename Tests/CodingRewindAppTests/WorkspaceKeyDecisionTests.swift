@@ -207,4 +207,51 @@ struct WorkspaceKeyDecisionTests {
         #expect(CardDetailLoadState.failed(partial: sample, message: "Offline").resolvedDetail == sample)
         #expect(CardDetailLoadState.failed(partial: nil, message: "Offline").resolvedDetail == nil)
     }
+
+    @Test("Cmd+K, Cmd+O, arrow navigation, Return copy-with-context, and Esc search-clear respect IME and overlay guards")
+    func rewindPaletteKeyDecisions() {
+        let cmdK = WorkspaceKeyEvent(keyCode: 40, charactersIgnoringModifiers: "k", modifiers: [.command])
+        let cmdO = WorkspaceKeyEvent(keyCode: 31, charactersIgnoringModifiers: "o", modifiers: [.command])
+        let downArrow = WorkspaceKeyEvent(keyCode: 125, charactersIgnoringModifiers: nil)
+        let upArrow = WorkspaceKeyEvent(keyCode: 126, charactersIgnoringModifiers: nil)
+        let plainReturn = WorkspaceKeyEvent(keyCode: 36, charactersIgnoringModifiers: "\r")
+
+        let searchFocusedState = WorkspaceKeyState(
+            isEditingTextInput: true,
+            hasSearchText: true,
+            hasFocusedCard: true
+        )
+
+        // Cmd+K works on both HUD and Library even while editing search, blocked on marked text or draft.
+        for surface in [WorkspaceKeySurface.hud, WorkspaceKeySurface.library] {
+            #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: surface, event: cmdK, state: searchFocusedState) == .openRewindPalette)
+            #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: surface, event: cmdK, state: WorkspaceKeyState(hasMarkedText: true)) == nil)
+            #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: surface, event: cmdK, state: WorkspaceKeyState(hasConversationDraft: true)) == nil)
+        }
+
+        // Cmd+O works on HUD even while search is focused, blocked on metadata edit / place picker / draft / Library.
+        #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: .hud, event: cmdO, state: searchFocusedState) == .openSource)
+        #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: .hud, event: cmdO, state: WorkspaceKeyState(isEditingInspectorMetadata: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: .hud, event: cmdO, state: WorkspaceKeyState(hasPlacePicker: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideSharedPerformKeyEquivalent(surface: .library, event: cmdO, state: WorkspaceKeyState()) == nil)
+
+        // Arrow navigation works while search is focused, blocked during IME marked text or overlays.
+        #expect(WorkspaceKeyDecision.decideHUDNavigation(event: downArrow, state: searchFocusedState) == 1)
+        #expect(WorkspaceKeyDecision.decideHUDNavigation(event: upArrow, state: searchFocusedState) == -1)
+        #expect(WorkspaceKeyDecision.decideHUDNavigation(event: downArrow, state: WorkspaceKeyState(hasMarkedText: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideHUDNavigation(event: downArrow, state: WorkspaceKeyState(isEditingInspectorMetadata: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideHUDNavigation(event: downArrow, state: WorkspaceKeyState(hasPlacePicker: true)) == nil)
+
+        // Return copies focused clip with context even while search is focused, confirms pending delete when unfocused, and yields to IME/picker/metadata.
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: searchFocusedState) == .copyFocusedClipWithContext)
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: WorkspaceKeyState(hasPendingDeleteConfirmation: true, hasFocusedCard: true)) == .confirmPendingDelete)
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: WorkspaceKeyState(isEditingTextInput: true, hasPendingDeleteConfirmation: true, hasFocusedCard: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: WorkspaceKeyState(hasMarkedText: true, hasFocusedCard: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: WorkspaceKeyState(hasPlacePicker: true, hasFocusedCard: true)) == nil)
+        #expect(WorkspaceKeyDecision.decideHUDReturn(event: plainReturn, state: WorkspaceKeyState(isEditingInspectorMetadata: true, hasFocusedCard: true)) == nil)
+
+        // Esc clears search text before closing the HUD panel.
+        #expect(WorkspaceKeyDecision.decideEscape(surface: .hud, state: searchFocusedState) == .clearSearchText)
+        #expect(WorkspaceEscapeAction.clearSearchText.consumesTransientOverlay)
+    }
 }

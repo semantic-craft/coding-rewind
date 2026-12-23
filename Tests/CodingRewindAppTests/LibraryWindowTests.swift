@@ -1683,5 +1683,40 @@ extension AppShortcutsTests {
             #expect(hasLibraryAXText("Why did Library inspector miss retry?", in: window))
             #expect(hasLibraryAXText("Now shared via ClipProvenanceSectionView.", in: window))
         }
+
+        @Test("Cmd+K in LibraryWorkspaceWindow opens and focuses the Rewind Palette search field")
+        func cmdKOpensRewindPaletteFromLibraryWindow() async throws {
+            let nowISO = MemosWireFormat.formatISO8601UTC(Date())
+            let server = LibraryWindowMockServer(
+                memos: [
+                    "rw-cmdk-1": MemoWireDTO(
+                        name: "memos/rw-cmdk-1",
+                        content: "#rewind/ready #source/chatgpt\n\n> **Title:** Palette Target\n\nCmd+K palette excerpt",
+                        createTime: nowISO
+                    )
+                ],
+                isoNow: nowISO
+            )
+            let harness = try makeHarness(server: server, language: .zhHans)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+            #expect(!harness.hudPanel.isVisible)
+
+            let window = try #require(harness.controller.window)
+            let cmdK = try makeLibraryKeyEvent(
+                windowNumber: window.windowNumber,
+                keyCode: 40,
+                characters: "k",
+                modifiers: [.command]
+            )
+            #expect(window.performKeyEquivalent(with: cmdK))
+            try await settleLibraryLoop()
+
+            #expect(harness.hudPanel.isVisible)
+            #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.hudPanel.firstResponder))
+        }
     }
 }

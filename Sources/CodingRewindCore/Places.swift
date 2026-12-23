@@ -43,6 +43,69 @@ public struct PlaceSlug: Hashable, Comparable, Codable, Sendable {
         lhs.rawValue < rhs.rawValue
     }
 
+    /// Deterministically derives a valid kebab-case `PlaceSlug` (<= 28 chars, `^[a-z0-9]+(-[a-z0-9]+)*$`)
+    /// from an arbitrary human-readable title, transliterating Chinese / non-Latin scripts to Latin
+    /// and stripping diacritics.
+    public static func derive(from title: String) -> PlaceSlug? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Separate CJK / non-Latin script runs from adjacent ASCII alphanumerics so e.g.
+        // "论文02" -> "lun-wen-02" and "论文A" -> "lun-wen-a", while keeping accented Latin
+        // words like "Café" intact.
+        var spaced = ""
+        spaced.reserveCapacity(trimmed.count + 8)
+        var prevKind: UInt8 = 0 // 0 = other, 1 = ascii alnum, 2 = non-Latin script (>= 0x2E80)
+        for scalar in trimmed.unicodeScalars {
+            let kind: UInt8
+            if (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A) {
+                kind = 1
+            } else if scalar.value >= 0x2E80 {
+                kind = 2
+            } else {
+                kind = 0
+            }
+            if (prevKind == 1 && kind == 2) || (prevKind == 2 && kind == 1) {
+                spaced.append(" ")
+            }
+            spaced.unicodeScalars.append(scalar)
+            prevKind = kind
+        }
+
+        let mutable = NSMutableString(string: spaced)
+        CFStringTransform(mutable, nil, kCFStringTransformFullwidthHalfwidth, false)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        let folded = (mutable as String).lowercased()
+
+        var segments: [String] = []
+        var current = ""
+        for scalar in folded.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) {
+                current.unicodeScalars.append(scalar)
+            } else if !current.isEmpty {
+                segments.append(current)
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if !current.isEmpty {
+            segments.append(current)
+        }
+        guard !segments.isEmpty else { return nil }
+
+        var candidate = segments.joined(separator: "-")
+        if candidate.count > maxLength {
+            candidate = String(candidate.prefix(maxLength))
+            while candidate.hasSuffix("-") {
+                candidate.removeLast()
+            }
+        }
+        return PlaceSlug(candidate)
+    }
+
     private static func isValid(_ raw: String) -> Bool {
         let bytes = Array(raw.utf8)
         guard !bytes.isEmpty, bytes.count <= maxLength else { return false }

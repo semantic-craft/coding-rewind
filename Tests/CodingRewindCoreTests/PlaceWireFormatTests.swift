@@ -124,4 +124,29 @@ struct PlaceWireFormatTests {
         #expect(try !record("#rewind/pending #source/web").isUnplaced)
         #expect(try !record("#rewind/ready #source/web #person/ada").isUnplaced)
     }
+
+    @Test("PlaceSlug.derive handles English, Chinese Latin transliteration, mixed text, diacritics, and 28-char clamp")
+    func slugDerivation() throws {
+        let validPattern = try Regex("^[a-z0-9]+(-[a-z0-9]+)*$")
+
+        #expect(PlaceSlug.derive(from: "My Paper 02")?.rawValue == "my-paper-02")
+        #expect(PlaceSlug.derive(from: "  Swift_UI / Actor!!  ")?.rawValue == "swift-ui-actor")
+        #expect(PlaceSlug.derive(from: "Café Résumé")?.rawValue == "cafe-resume")
+        #expect(PlaceSlug.derive(from: "论文 02")?.rawValue == "lun-wen-02")
+        #expect(PlaceSlug.derive(from: "论文A")?.rawValue == "lun-wen-a")
+
+        let longChinese = try #require(PlaceSlug.derive(from: "著作权法研究与人工智能版权归属问题探讨"))
+        #expect(longChinese.rawValue.count <= PlaceSlug.maxLength)
+        #expect(!longChinese.rawValue.hasSuffix("-"))
+        #expect(longChinese.rawValue.wholeMatch(of: validPattern) != nil)
+
+        // Exact 28-char boundary with hyphen at index 28 must strip trailing hyphen
+        let boundary = try #require(PlaceSlug.derive(from: String(repeating: "a", count: 27) + " b"))
+        #expect(boundary.rawValue == String(repeating: "a", count: 27))
+        #expect(boundary.rawValue.wholeMatch(of: validPattern) != nil)
+
+        for empty in ["", "   ", "---", "!!!@@@###", "\n\t"] {
+            #expect(PlaceSlug.derive(from: empty) == nil, "'\(empty)' should return nil")
+        }
+    }
 }

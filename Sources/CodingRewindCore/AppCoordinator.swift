@@ -345,7 +345,7 @@ public final class AppCoordinator {
     public internal(set) var triagedInSessionCount: Int = 0
     public var checkedCardIDs: Set<String> = []
     public var focusedCardID: String?
-    public private(set) var inspectedCardID: String?
+    public internal(set) var inspectedCardID: String?
     var cardDetailStates: [String: CardDetailLoadState] = [:] {
         didSet { cardDetailStatesProjectionRevision &+= 1 }
     }
@@ -364,6 +364,7 @@ public final class AppCoordinator {
     @ObservationIgnored private var activeDetailTask: Task<Void, Never>?
     @ObservationIgnored private var activeDetailTaskGeneration: UInt64 = 0
     @ObservationIgnored private var benchDetailTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var backgroundOptimisticFlushTask: Task<Void, Never>?
     private var activeBannerNotice: BannerNotice?
     private var isUpdatingBannerFromNotice = false
     private var lastPluginInstallFailureNotice: BannerNotice?
@@ -529,25 +530,74 @@ public final class AppCoordinator {
         setBanner(.custom(message), isError: true)
     }
 
-    public var filteredCards: [RewindCard] {
-        guard hudSection == .hot else { return [] }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return cards.filter { card in
-            switch statusFilter {
-            case .all: break
-            case .ready: if card.status != .ready { return false }
-            case .pending: if card.status != .pending { return false }
+    private func matchesStatusFilter(_ card: RewindCard) -> Bool {
+        switch statusFilter {
+        case .all: return true
+        case .ready: return card.status == .ready
+        case .pending: return card.status == .pending
+        }
+    }
+
+    private func allSearchableCards() -> [RewindCard] {
+        var result = cards
+        var seen = Set(cards.map(\.id))
+        for record in libraryRecords ?? [] {
+            guard !deletedClipIDs.contains(record.id),
+                  seen.insert(record.id).inserted else {
+                continue
             }
-            guard !query.isEmpty else { return true }
-            let haystack = [
-                card.title ?? "",
-                card.sessionTopic ?? "",
-                card.contextSummary ?? "",
-                card.keywords.joined(separator: " "),
-                card.sourceTitle,
-                card.verbatimText
-            ].joined(separator: "\n").lowercased()
-            return haystack.contains(query) || placesMatch(card.places, query: query)
+            result.append(LibraryProjector.synthesizeRewindCard(from: record))
+        }
+        return result.sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt > rhs.createdAt
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private func cardMatchesSearch(_ card: RewindCard, query: String) -> Bool {
+        let haystack = [
+            card.title ?? "",
+            card.sessionTopic ?? "",
+            card.contextSummary ?? "",
+            card.keywords.joined(separator: " "),
+            card.customTags.joined(separator: " "),
+            card.sourceTitle,
+            card.sourcePlatform,
+            card.verbatimText
+        ].joined(separator: "\n").lowercased()
+        let stripped = query.hasPrefix("#") ? String(query.dropFirst()) : query
+        if haystack.contains(query)
+            || placesMatch(card.places, query: query)
+            || (!stripped.isEmpty && stripped != query && (haystack.contains(stripped) || placesMatch(card.places, query: stripped))) {
+            return true
+        }
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard tokens.count > 1 else { return false }
+        return tokens.allSatisfy { token in
+            let cleanToken = token.hasPrefix("#") ? String(token.dropFirst()) : token
+            guard !cleanToken.isEmpty else { return true }
+            return haystack.contains(token)
+                || haystack.contains(cleanToken)
+                || placesMatch(card.places, query: cleanToken)
+        }
+    }
+
+    public var filteredCards: [RewindCard] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !query.isEmpty {
+            return allSearchableCards().filter { card in
+                matchesStatusFilter(card) && cardMatchesSearch(card, query: query)
+            }
+        }
+        switch hudSection {
+        case .hot:
+            return cards.filter(matchesStatusFilter)
+        case .allHistory:
+            return allSearchableCards().filter(matchesStatusFilter)
+        case .unplaced, .map, .place:
+            return []
         }
     }
 
@@ -561,9 +611,7 @@ public final class AppCoordinator {
     }
 
     public func toggleFocusedCardCheck() {
-        guard hudSection == .hot else { return }
-        let targetID = focusedCardID ?? filteredCards.first?.id
-        if let targetID {
+        if let targetID = hudFocusedCard?.id {
             toggleCheck(for: targetID)
         }
     }
@@ -608,7 +656,10 @@ public final class AppCoordinator {
         if let focused = focusedCardID, filteredCards.contains(where: { $0.id == focused }) {
             return [focused]
         }
-        return filteredCards.first.map { [$0.id] } ?? []
+        if let first = filteredCards.first {
+            return [first.id]
+        }
+        return hudFocusedCard.map { [$0.id] } ?? []
     }
 
     public func cancelDeleteConfirmation() {
@@ -728,7 +779,7 @@ public final class AppCoordinator {
     }
 
     @discardableResult
-    public func captureSelection() async -> SelectionCaptureOutcome {
+    public func captureSelection(optimisticRemoteSync: Bool = false) async -> SelectionCaptureOutcome {
         guard !isCapturingSelection else { return .ignoredBusy }
         isCapturingSelection = true
         let preferences = resolvedCapturePreferences()
@@ -749,7 +800,8 @@ public final class AppCoordinator {
                 sourceURL: sourceURL,
                 context: context,
                 capturedAt: selection.capturedAt,
-                preferences: preferences
+                preferences: preferences,
+                optimisticRemoteSync: optimisticRemoteSync
             )
         } catch {
             let rewindError = (error as? RewindError) ?? .ioError(error.localizedDescription)
@@ -925,7 +977,8 @@ public final class AppCoordinator {
         context: CaptureContext?,
         capturedAt: Date,
         original: ClipOriginal? = nil,
-        preferences: CapturePreferences
+        preferences: CapturePreferences,
+        optimisticRemoteSync: Bool = false
     ) async -> SelectionCaptureOutcome {
         var provisionalCardID: String?
         let previousFocusedCardID = focusedCardID
@@ -955,7 +1008,9 @@ public final class AppCoordinator {
                 createdAt: capturedAt,
                 original: original
             )
-            if original != nil { try outbox.enqueue(entry) }
+            if original != nil || optimisticRemoteSync {
+                try outbox.enqueue(entry)
+            }
             inFlightCaptureEntries[clientClipId] = entry
             defer { inFlightCaptureEntries.removeValue(forKey: clientClipId) }
 
@@ -977,8 +1032,14 @@ public final class AppCoordinator {
 
             guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
                   let token = KeychainTokenStore.resolveToken(environment: environment) else {
-                if original == nil { try outbox.enqueue(entry) }
+                if original == nil && !optimisticRemoteSync { try outbox.enqueue(entry) }
                 setBanner(.savedOfflineNeedsConfig, isError: false)
+                return .queuedOffline(cardID: clientClipId)
+            }
+
+            if optimisticRemoteSync && original == nil {
+                setBanner(.savedClip(sourceTitle: sourceTitle), isError: false)
+                scheduleOptimisticOutboxFlush(baseURL: baseURL, token: token)
                 return .queuedOffline(cardID: clientClipId)
             }
 
@@ -1107,6 +1168,40 @@ public final class AppCoordinator {
             setBanner(.rewindError(rewindError), isError: true)
             return .failed(rewindError)
         }
+    }
+
+    private func scheduleOptimisticOutboxFlush(baseURL: URL, token: String) {
+        let prior = backgroundOptimisticFlushTask
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            if let prior {
+                await prior.value
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.activeExternalCaptureCount += 1
+            defer {
+                self.localCardsRevision += 1
+                self.activeExternalCaptureCount -= 1
+            }
+            guard let flushResult = try? await self.outbox.flushDetailed(
+                using: self.memosClient,
+                baseURL: baseURL,
+                token: token
+            ) else {
+                return
+            }
+            if !flushResult.quarantined.isEmpty {
+                self.applyQuarantinedOutboxItems(flushResult.quarantined)
+            }
+            if !flushResult.flushed.isEmpty {
+                let liveFlushed = await self.reconcileFlushedOutboxItems(
+                    flushResult.flushed,
+                    baseURL: baseURL,
+                    token: token
+                )
+                self.applyFlushedOutboxItems(liveFlushed)
+            }
+        }
+        backgroundOptimisticFlushTask = task
     }
 
     public func refresh() async {
@@ -2123,6 +2218,33 @@ public final class AppCoordinator {
         setBanner(.copiedClipText, isError: false)
     }
 
+    public func copyClipWithContext(for card: RewindCard) {
+        var headerLines: [String] = []
+        if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            headerLines.append("> **Title:** \(title)")
+        }
+        if let topic = card.sessionTopic?.trimmingCharacters(in: .whitespacesAndNewlines), !topic.isEmpty {
+            headerLines.append("> **Session:** \(topic)")
+        }
+        if let summary = card.contextSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            headerLines.append("> **Context:** \(summary)")
+        }
+        if let detail = cachedCardDetails[card.id]?.context,
+           !detail.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            headerLines.append("> **Prompt:** \(detail.prompt.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !card.places.isEmpty {
+            let placeLabels = card.places.map { "#\($0.tag) (\(placeTitle(for: $0)))" }.joined(separator: ", ")
+            headerLines.append("> **Places:** \(placeLabels)")
+        }
+        let sourcePart = card.sourceURL.map { "[\(card.sourceTitle)](\($0))" } ?? card.sourceTitle
+        headerLines.append("> **Source:** \(sourcePart)")
+        let formatted = headerLines.isEmpty
+            ? card.verbatimText
+            : headerLines.joined(separator: "\n") + "\n\n" + card.verbatimText
+        copyClipText(formatted)
+    }
+
     public func wakeAntigravity() {
         onWakeHost?(.antigravity)
     }
@@ -2134,10 +2256,27 @@ public final class AppCoordinator {
     public var inspectedCard: RewindCard? {
         guard let inspectedCardID else { return nil }
         return filteredCards.first(where: { $0.id == inspectedCardID })
+            ?? hudVisibleCards.first(where: { $0.id == inspectedCardID })
     }
 
     public func cardDetailState(for id: String) -> CardDetailLoadState {
         cardDetailStates[id] ?? .idle
+    }
+
+    public func ensureHUDCardDetailLoaded(id: String) {
+        if let cached = cachedCardDetails[id], cached.isCompleteFromServer {
+            if case .loaded = cardDetailStates[id] {
+                return
+            }
+            cardDetailStates[id] = .loaded(cached)
+            return
+        }
+        switch cardDetailStates[id] {
+        case .loading, .loaded:
+            return
+        case .none, .idle, .failed:
+            reloadCardDetail(id: id)
+        }
     }
 
     public func toggleCardPreview(id: String) {
@@ -2145,9 +2284,13 @@ public final class AppCoordinator {
             closeCardPreview()
             return
         }
-        guard filteredCards.contains(where: { $0.id == id }) else { return }
+        guard hudVisibleCards.contains(where: { $0.id == id }) else { return }
         dismissConversationDraft()
-        focusedCardID = id
+        if isHUDSearching || hudSection == .hot || hudSection == .allHistory {
+            focusedCardID = id
+        } else {
+            focusedRecordID = id
+        }
         inspectedCardID = id
         if let cached = cachedCardDetails[id], cached.isCompleteFromServer {
             cancelActiveDetailTask()
@@ -2162,13 +2305,7 @@ public final class AppCoordinator {
             closeCardPreview()
             return
         }
-        let targetID: String?
-        if let focused = focusedCardID, filteredCards.contains(where: { $0.id == focused }) {
-            targetID = focused
-        } else {
-            targetID = filteredCards.first?.id
-        }
-        guard let targetID else { return }
+        guard let targetID = hudFocusedCard?.id else { return }
         toggleCardPreview(id: targetID)
     }
 
@@ -2199,7 +2336,7 @@ public final class AppCoordinator {
     }
 
     private func isCardDetailVisible(_ id: String) -> Bool {
-        inspectedCardID == id || libraryFocusedClipID == id
+        inspectedCardID == id || hudFocusedCard?.id == id || libraryFocusedClipID == id
             || libraryProjection.inspectedItem?.id == id || libraryCompareBenchClipIDs.contains(id)
     }
 
@@ -2348,7 +2485,7 @@ public final class AppCoordinator {
 
     private func reconcileInspectedCardVisibility() {
         guard let currentInspected = inspectedCardID else { return }
-        if !filteredCards.contains(where: { $0.id == currentInspected }) {
+        if !hudVisibleCards.contains(where: { $0.id == currentInspected }) {
             closeCardPreview()
         }
     }

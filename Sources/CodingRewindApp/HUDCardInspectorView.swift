@@ -22,11 +22,21 @@ struct HUDCardInspectorView: View {
     let detailState: CardDetailLoadState
     let language: AppLanguage
     var isLocked: Bool = false
+    var showsCloseButton: Bool = false
+    var placeTitle: (PlaceRef) -> String = { $0.slug.rawValue }
     let actions: HUDCardInspectorActions
 
     @State private var isTurnsExpanded = true
     @State private var isNotesExpanded = true
     @State private var isEditingMetadata = false
+
+    private var hasContextSummaryHeader: Bool {
+        (card.title?.isEmpty == false)
+            || (card.sessionTopic?.isEmpty == false)
+            || (card.contextSummary?.isEmpty == false)
+            || !card.places.isEmpty
+            || !card.keywords.isEmpty
+    }
 
     var body: some View {
         let detail = detailState.resolvedDetail
@@ -35,7 +45,7 @@ struct HUDCardInspectorView: View {
         let dateStyle = Date.FormatStyle(date: .abbreviated, time: .shortened).locale(language.locale)
         let formattedDate = card.createdAt.formatted(dateStyle)
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("\(card.sourceTitle) · \(formattedDate)")
                     .font(.system(size: 11, weight: .semibold))
@@ -92,21 +102,23 @@ struct HUDCardInspectorView: View {
                     }
                 }
 
-                Button(action: actions.close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 18, height: 18)
+                if showsCloseButton {
+                    Button(action: actions.close) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(width: 18, height: 18)
+                    }
+                    .rewindButtonRole(.toolbar)
+                    .focusEffectDisabled()
+                    .accessibilityLabel(AppStrings.inspectorCloseLabel(in: language))
+                    .accessibilityIdentifier(AXID.HUD.Inspector.close)
                 }
-                .rewindButtonRole(.toolbar)
-                .focusEffectDisabled()
-                .accessibilityLabel(AppStrings.inspectorCloseLabel(in: language))
-                .accessibilityIdentifier(AXID.HUD.Inspector.close)
             }
 
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if isEditingMetadata, let onUpdateMetadata = actions.updateMetadata {
                         SnippetMetadataEditorView(
                             initialDraft: SnippetMetadataDraft(card: card),
@@ -122,6 +134,80 @@ struct HUDCardInspectorView: View {
                             }
                         )
                     }
+
+                    // Prominent "当时在讨论什么" provenance summary card
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "text.bubble.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.accentColor)
+                            Text(AppStrings.paletteContextCardHeading(in: language))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                            Spacer(minLength: 4)
+                            Text("#\(card.sourcePlatform)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let title = card.title, !title.isEmpty {
+                            Text(title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .textSelection(.enabled)
+                        }
+
+                        if let session = card.sessionTopic, !session.isEmpty {
+                            HStack(alignment: .top, spacing: 4) {
+                                Text("\(AppStrings.metadataSessionLabel(in: language)):")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(session)
+                                    .font(.system(size: 11))
+                                    .textSelection(.enabled)
+                            }
+                        }
+
+                        if let summary = card.contextSummary, !summary.isEmpty {
+                            Text(summary)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                        }
+
+                        if !card.places.isEmpty || !card.keywords.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(card.places, id: \.self) { ref in
+                                    Text(placeTitle(ref))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                }
+                                ForEach(card.keywords.prefix(5), id: \.self) { keyword in
+                                    Text("#\(keyword)")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        if !hasContextSummaryHeader {
+                            Text(card.sourceTitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.accentColor.opacity(0.07))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1)
+                            }
+                    )
 
                     ClipProvenanceSectionView(
                         detailState: detailState,
@@ -164,7 +250,7 @@ struct HUDCardInspectorView: View {
                                             .font(.system(size: 11))
                                             .textSelection(.enabled)
                                     }
-                                    .padding(5)
+                                    .padding(6)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.04)))
                                 }
@@ -175,14 +261,14 @@ struct HUDCardInspectorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, maxHeight: isEditingMetadata ? 304 : 220, alignment: .topLeading)
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 9)
                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
                 .overlay {
                     RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 }
         )
         .onChange(of: card.id) { _, _ in
