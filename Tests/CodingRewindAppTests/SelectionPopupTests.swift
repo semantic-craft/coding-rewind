@@ -1586,6 +1586,78 @@ extension AppShortcutsTests {
         #expect(ids.contains(AXID.Settings.selectionPopupScope))
         #expect(ids.contains(AXID.Settings.chatGPTWebBacklink))
     }
+
+    @Test func selectionPopupDoesNotSuppressWhenOwnWindowIsOccludedBehindFrontmostHost() async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (303, "com.openai.codex"))
+        let occludedWindow = NSWindow(
+            contentRect: NSRect(x: 400, y: 400, width: 600, height: 400),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        occludedWindow.orderFrontRegardless()
+        defer { occludedWindow.orderOut(nil) }
+
+        @MainActor final class TopWindowBox {
+            var windowNumber: Int
+            init(_ windowNumber: Int) { self.windowNumber = windowNumber }
+        }
+        let topWindowBox = TopWindowBox(occludedWindow.windowNumber + 999) // ChatGPT window is on top
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .saved(cardID: "rw-1", sourceTitle: "ChatGPT") },
+            onPresentErrorHUD: {},
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { state.frontmost },
+            mouseLocationProvider: { state.mouseLocation },
+            topWindowNumberProvider: { _ in topWindowBox.windowNumber },
+            onProbeTriggeredForTesting: { sample, pid, host in
+                state.probes.append((sample, pid, host))
+                return true
+            }
+        )
+        defer { controller.stop() }
+        controller.start()
+
+        func makeMouseEvent(_ type: NSEvent.EventType, at point: CGPoint, timestamp: TimeInterval) throws -> NSEvent {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: timestamp,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1
+            ))
+            return event
+        }
+
+        // 1. Background Settings/Library window occluded behind ChatGPT must NOT suppress popup.
+        state.mouseLocation = CGPoint(x: 500, y: 500)
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseDown, at: state.mouseLocation, timestamp: 1))
+        state.mouseLocation = CGPoint(x: 620, y: 500)
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseDragged, at: state.mouseLocation, timestamp: 1.05))
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseUp, at: state.mouseLocation, timestamp: 1.1))
+        #expect(state.probes.count == 1)
+
+        // 2. When our own window IS truly topmost at release point, suppress popup.
+        topWindowBox.windowNumber = occludedWindow.windowNumber
+        state.mouseLocation = CGPoint(x: 500, y: 500)
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseDown, at: state.mouseLocation, timestamp: 2))
+        state.mouseLocation = CGPoint(x: 620, y: 500)
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseDragged, at: state.mouseLocation, timestamp: 2.05))
+        spyMonitor.dispatchGlobal(try makeMouseEvent(.leftMouseUp, at: state.mouseLocation, timestamp: 2.1))
+        #expect(state.probes.count == 1)
+    }
 }
 
 @MainActor

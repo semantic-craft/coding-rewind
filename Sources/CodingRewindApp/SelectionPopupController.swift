@@ -1304,6 +1304,7 @@ public final class SelectionPopupController {
     private let mouseLocationProvider: @MainActor () -> CGPoint
     private let pressedMouseButtonsProvider: @MainActor () -> Int
     private let modifierFlagsProvider: @MainActor () -> NSEvent.ModifierFlags
+    private let topWindowNumberProvider: @MainActor (CGPoint) -> Int
     private let quickProbeRunner: @Sendable (pid_t, CGPoint, CGPoint, CGFloat) -> AXQuickSelectionProbe.Result?
     private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
     private let onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)?
@@ -1429,6 +1430,7 @@ public final class SelectionPopupController {
         mouseLocationProvider: @escaping @MainActor () -> CGPoint = { NSEvent.mouseLocation },
         pressedMouseButtonsProvider: @escaping @MainActor () -> Int = { NSEvent.pressedMouseButtons },
         modifierFlagsProvider: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
+        topWindowNumberProvider: @escaping @MainActor (CGPoint) -> Int = { NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0) },
         quickProbeRunner: @escaping @Sendable (pid_t, CGPoint, CGPoint, CGFloat) -> AXQuickSelectionProbe.Result? = { pid, mouseUp, mouseDown, screenHeight in
             AXQuickSelectionProbe().probe(
                 pid: pid,
@@ -1454,6 +1456,7 @@ public final class SelectionPopupController {
         self.mouseLocationProvider = mouseLocationProvider
         self.pressedMouseButtonsProvider = pressedMouseButtonsProvider
         self.modifierFlagsProvider = modifierFlagsProvider
+        self.topWindowNumberProvider = topWindowNumberProvider
         self.quickProbeRunner = quickProbeRunner
         self.onProbeTriggeredForTesting = onProbeTriggeredForTesting
         self.onAnyProbeTriggeredForTesting = onAnyProbeTriggeredForTesting
@@ -1845,16 +1848,7 @@ public final class SelectionPopupController {
             hideImmediately()
             return
         }
-        if NSApplication.shared.windows.contains(where: { window in
-            guard window.isVisible else { return false }
-            if window === panel {
-                return panel.interactiveFrame.contains(location)
-            }
-            if window === placePopoverPanel {
-                return placePopoverPanel.interactiveFrame.contains(location)
-            }
-            return window.frame.contains(location)
-        }) {
+        if isPointerOverOwnVisibleTopmostWindow(at: location) {
             return
         }
         guard sample.qualifies else {
@@ -1880,6 +1874,24 @@ public final class SelectionPopupController {
             return
         }
         scheduleProbe(sample: sample, targetPID: frontmost.pid, bundleIdentifier: bundleID)
+    }
+
+    private func isPointerOverOwnVisibleTopmostWindow(at location: CGPoint) -> Bool {
+        if panel.isVisible && panel.interactiveFrame.contains(location) {
+            return true
+        }
+        if placePopoverPanel.isVisible && placePopoverPanel.interactiveFrame.contains(location) {
+            return true
+        }
+        let topWindowNumber = topWindowNumberProvider(location)
+        guard topWindowNumber > 0 else { return false }
+        return NSApplication.shared.windows.contains { window in
+            window.isVisible
+                && window !== panel
+                && window !== placePopoverPanel
+                && window.windowNumber == topWindowNumber
+                && window.frame.contains(location)
+        }
     }
 
     private func scheduleProbe(

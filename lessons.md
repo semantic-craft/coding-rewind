@@ -287,3 +287,14 @@
 - 正确做法 `Done right`：状态栏按钮的旁白识别交由 `setAccessibilityLabel`，不用原生 `toolTip` 承载操作说明；用值类型模型表达菜单告警态，菜单只展示真正需要用户处理的动作，健康态保持克制。
 - 验证点：运行 `./scripts/check` 通过全部 7 项门禁；升级安装 `/Applications/CodingRewind.app` 后实机核对状态栏 AX 元素 `AXHelp` 为空、`AXDescription` 为 `Coding Rewind`，且进程无 `layer=103` 提示窗口残留。
 - 复发记录：`Seen 1x (2026-11-20)`，用户实机反馈屏幕底部悬浮提示无法关闭并要求精简菜单栏后定位修复。
+
+### 后台被遮挡的自身可见窗口不得拦截前台宿主的划词弹窗
+
+**全局鼠标抬起判断指针是否落在自身窗口上时，必须先用 `NSWindow.windowNumber(at:belowWindowWithWindowNumber:0)` 核验顶层窗口归属，不能仅凭 `window.isVisible && window.frame.contains(location)` 静默丢弃前台宿主的选区探测。**
+
+- 标签：#macOS原生 #窗口层级 #选区捕获 #验收
+- 起因与后果：2026-12-23 用户刚在 macOS 27.3 完成「系统与 App 保护覆盖」授权后直接切回本地 `ChatGPT.app` 拖选多段文字，因 `Coding Rewind 设置`（`800×588`）或 `资料库`（`1280×800`）仍开在 `ChatGPT.app` 背后且 `window.isVisible == true`，`SelectionPopupController.handleGlobalLeftMouseUp` 仅检查 `NSApplication.shared.windows.contains { $0.isVisible && $0.frame.contains(location) }`，将前台 `ChatGPT.app` 正文区域的全部划词静默吞掉。
+- 修复与证据：[SelectionPopupController.swift](Sources/CodingRewindApp/SelectionPopupController.swift) 引入可注入的 `topWindowNumberProvider`（默认 `NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0)`）与 `isPointerOverOwnVisibleTopmostWindow(at:)`，除已激活的胶囊与项目弹层外仅在自身普通窗口确实处于指针处最顶层时才抑制探测；[SelectionPopupTests.swift](Tests/CodingRewindAppTests/SelectionPopupTests.swift) 增加遮挡放行与顶层抑制双分支回归，并在 `Coding Rewind 资料库` 置于 `ChatGPT.app` 背后时用 `cua-driver` 实机验证三段拖选弹窗、项目切换弹层与 Memos 零闪屏落库。
+- 正确做法 `Done right`：在 macOS 上 `NSWindow.isVisible` 为真不等于窗口未被前台应用遮挡；任何基于全局指针坐标的自身窗口命中判定（如划词抑制、穿透放行）必须叠加 WindowServer 顶层窗口号核验。
+- 验证点：运行 `swift test --filter SelectionPopupTests` 通过 `selectionPopupDoesNotSuppressWhenOwnWindowIsOccludedBehindFrontmostHost`；保持 `Coding Rewind 资料库` 或 `设置` 在前台宿主背后打开，实机拖选确认胶囊正常弹出。
+- 复发记录：`Seen 1x (2026-12-23)`，用户授权后直接切回本地 `ChatGPT.app` 划词无弹窗后经 `cua-driver` 实机复现定位。
