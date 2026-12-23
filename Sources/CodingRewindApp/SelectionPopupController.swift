@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Two-phase non-intrusive selection probe and floating capsule adapted from GaimsDevSoftware/linuxpop (MIT) and p0deje/Maccy (MIT).
+// Two-phase non-intrusive selection probe and floating capsule adapted from GaimsDevSoftware/linuxpop (MIT),
+// tisfeng/SelectedTextKit (MIT), ganeshmshetty/openclip (MIT), and p0deje/Maccy (MIT).
 
 import AppKit
 import ApplicationServices
@@ -33,12 +34,161 @@ package enum SelectionPopupHost: Equatable, Sendable {
     }
 }
 
+package enum SelectionPopupHostPolicy {
+    package static let recommendedBundles: Set<String> = [
+        AppBundleID.antigravity,
+        AppBundleID.chatGPTDesktop,
+        AppBundleID.chatGPTStandalone,
+        AppBundleID.gemini,
+        "com.anthropic.claudefordesktop",
+        "ai.perplexity.mac",
+        "com.quora.poe.electron",
+        "com.apple.Preview",
+        "com.apple.iBooksX",
+        "com.apple.Notes",
+        "com.apple.mail",
+        "com.apple.MobileSMS",
+        "notion.id",
+        "com.tinyspeck.slackmacgap",
+        "com.hnc.Discord",
+        "ru.keepcoder.Telegram",
+        "com.tencent.xinWeChat",
+        "com.electron.lark",
+        "com.bytedance.feishu",
+        "md.obsidian",
+        "org.zotero.zotero",
+        "com.readdle.PDFExpert-Mac",
+        "com.linear",
+        "io.readwise.reader",
+        "net.shinyfrog.bear",
+        "com.lukilabs.lukiapp",
+        "com.reederapp.5.macOS",
+        "com.reederapp.macOS"
+    ]
+
+    package static let excludedBrowserBundles: Set<String> = [
+        "org.mozilla.firefox",
+        "com.microsoft.edgemac",
+        "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera",
+        "app.zen-browser.zen",
+        "com.kagi.kagimacOS",
+        "com.sigmaos.sigmaos.macos",
+        "ai.perplexity.comet",
+        "com.openai.atlas"
+    ]
+
+    package static let excludedIDEAndEditorBundles: Set<String> = [
+        "com.apple.dt.Xcode",
+        "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders",
+        "com.todesktop.230313mzl4w4u92",
+        "com.exafunction.windsurf",
+        "com.vscodium",
+        "dev.zed.Zed",
+        "com.sublimetext.4",
+        "com.sublimetext.3",
+        "com.panic.Nova"
+    ]
+
+    package static let excludedTerminalBundles: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+        "dev.warp.Warp",
+        "org.alacritty",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
+        "co.zeit.hyper",
+        "org.tabby",
+        "com.raphaelamorim.rio"
+    ]
+
+    package static let excludedPasswordManagerBundles: Set<String> = [
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "com.dashlane.Dashlane",
+        "in.sinew.Enpass-Desktop",
+        "me.proton.pass.electron",
+        "com.markmcguill.strongbox.mac"
+    ]
+
+    package static let excludedSystemUIBundles: Set<String> = [
+        "com.apple.loginwindow",
+        "com.apple.SecurityAgent",
+        "com.apple.ScreenSaver.Engine",
+        "com.apple.dock",
+        "com.apple.Spotlight",
+        "com.raycast.macos",
+        "com.runningwithcrayons.Alfred"
+    ]
+
+    package static let excludedPrefixes: [String] = [
+        "com.jetbrains.",
+        "com.1password.",
+        "com.agilebits.onepassword"
+    ]
+
+    package static func isAlwaysExcluded(_ bundleIdentifier: String?) -> Bool {
+        guard let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bundleID.isEmpty else {
+            return true
+        }
+        if AppBundleID.isSelf(bundleID) || bundleID == AppBundleID.dsh {
+            return true
+        }
+        if AppBundleID.isSupportedBrowser(bundleID) || excludedBrowserBundles.contains(bundleID) {
+            return true
+        }
+        return false
+    }
+
+    package static func isEligible(bundleIdentifier: String?, scope: SelectionPopupScope) -> Bool {
+        guard let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bundleID.isEmpty,
+              !isAlwaysExcluded(bundleID) else {
+            return false
+        }
+        switch scope {
+        case .recommendedApps:
+            return recommendedBundles.contains(bundleID)
+        case .allApps:
+            if excludedIDEAndEditorBundles.contains(bundleID)
+                || excludedTerminalBundles.contains(bundleID)
+                || excludedPasswordManagerBundles.contains(bundleID)
+                || excludedSystemUIBundles.contains(bundleID) {
+                return false
+            }
+            if excludedPrefixes.contains(where: { bundleID.hasPrefix($0) }) {
+                return false
+            }
+            return true
+        }
+    }
+
+    package static func preferredVerticalPlacement(
+        for bundleIdentifier: String?
+    ) -> SelectionPopupLayout.VerticalPlacement {
+        if AppBundleID.isChatGPTDesktop(bundleIdentifier) {
+            return .below
+        }
+        return .above
+    }
+}
+
 package enum SelectionPopupStyleMetrics {
     package static let pillHeight: CGFloat = 26
     package static let shadowOutset: CGFloat = 8
     package static let minPillWidth: CGFloat = 64
     package static let horizontalPadding: CGFloat = 10
+    package static let badgeHorizontalPadding: CGFloat = 8
     package static let itemSpacing: CGFloat = 5
+    package static let placePopoverWidth: CGFloat = 232
+    package static let placePopoverMaxHeight: CGFloat = 264
+    package static let placePopoverGap: CGFloat = 6
 }
 
 package struct SelectionGestureEvaluator: Equatable, Sendable {
@@ -192,6 +342,29 @@ package enum SelectionPopupLayout {
         return CGPoint(x: round(x), y: round(y))
     }
 
+    package static func popoverOrigin(
+        popoverSize: CGSize,
+        capsuleInteractiveFrame: CGRect,
+        visibleFrame: CGRect
+    ) -> CGPoint {
+        let minX = visibleFrame.minX + 8
+        let maxX = max(minX, visibleFrame.maxX - popoverSize.width - 8)
+        let alignedX = capsuleInteractiveFrame.maxX - popoverSize.width
+        let x = min(max(alignedX, minX), maxX)
+
+        let minY = visibleFrame.minY + 8
+        let maxY = max(minY, visibleFrame.maxY - popoverSize.height - 8)
+        let gap = SelectionPopupStyleMetrics.placePopoverGap
+        let belowY = capsuleInteractiveFrame.minY - popoverSize.height - gap
+        let rawY: CGFloat = if belowY >= minY {
+            belowY
+        } else {
+            capsuleInteractiveFrame.maxY + gap
+        }
+        let y = min(max(rawY, minY), maxY)
+        return CGPoint(x: round(x), y: round(y))
+    }
+
     package static func preferredVisibleFrame(
         selectionRect: CGRect?,
         releasePoint: CGPoint,
@@ -246,368 +419,505 @@ package enum SelectionPopupPhase: Equatable, Sendable {
     }
 }
 
+// MARK: - Inline Project Quick Switcher / Creator Popover
+
 @MainActor
-enum SelectionPopupAXProbe {
-    struct Result: Equatable {
-        let selectionRect: CGRect?
+@Observable
+package final class SelectionPlacePopoverModel {
+    package enum Row: Equatable, Identifiable {
+        case auto
+        case place(PlaceRecord)
+        case create(String)
+
+        package var id: String {
+            switch self {
+            case .auto: return "__auto__"
+            case .place(let record): return record.ref.tag
+            case .create(let title): return "__create__:\(title)"
+            }
+        }
     }
 
-    enum Outcome: Equatable {
-        case matched(Result)
-        case warmingUp
-        case none
+    package var query: String = "" {
+        didSet {
+            errorMessage = nil
+            reconcileHighlightAfterQueryChange()
+        }
+    }
+    package var places: [PlaceRecord] = []
+    package var currentPlace: PlaceRef?
+    package var language: AppLanguage = .zhHans
+    package var highlightedIndex: Int = 0
+    package private(set) var isCreating: Bool = false
+    package var errorMessage: String?
+
+    @ObservationIgnored private var onSelect: @MainActor (PlaceRef?) -> Void = { _ in }
+    @ObservationIgnored private var onCreate: (@MainActor (String) async throws -> PlaceRecord)?
+    @ObservationIgnored private var onDismiss: @MainActor () -> Void = {}
+
+    package init() {}
+
+    package var activePlaces: [PlaceRecord] {
+        places.filter { !$0.archived && $0.ref.kind != .person }
     }
 
-    static func warmUpAccessibilityIfNeeded(pid: pid_t, host: SelectionPopupHost) {
-        guard host == .chatGPTApp, AXSupport.isTrusted(prompt: false) else {
+    package var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    package var filteredPlaces: [PlaceRecord] {
+        let needle = trimmedQuery
+        guard !needle.isEmpty else {
+            return activePlaces
+        }
+        return PlaceRecord.fuzzyMatches(needle, in: activePlaces)
+    }
+
+    package var hasExactMatch: Bool {
+        let needle = trimmedQuery.lowercased()
+        guard !needle.isEmpty else { return true }
+        return activePlaces.contains { place in
+            place.title.lowercased() == needle
+                || place.ref.slug.rawValue.lowercased() == needle
+                || place.ref.tag.lowercased() == needle
+                || place.aliases.contains { $0.lowercased() == needle }
+        }
+    }
+
+    package var canCreatePlace: Bool {
+        !trimmedQuery.isEmpty && !hasExactMatch && onCreate != nil
+    }
+
+    package var rows: [Row] {
+        var result: [Row] = [.auto]
+        result.append(contentsOf: filteredPlaces.prefix(8).map(Row.place))
+        if canCreatePlace {
+            result.append(.create(trimmedQuery))
+        }
+        return result
+    }
+
+    package func configure(
+        places: [PlaceRecord],
+        currentPlace: PlaceRef?,
+        language: AppLanguage,
+        onSelect: @escaping @MainActor (PlaceRef?) -> Void,
+        onCreate: (@MainActor (String) async throws -> PlaceRecord)?,
+        onDismiss: @escaping @MainActor () -> Void
+    ) {
+        self.places = places
+        self.currentPlace = currentPlace
+        self.language = language
+        self.onSelect = onSelect
+        self.onCreate = onCreate
+        self.onDismiss = onDismiss
+        self.isCreating = false
+        self.errorMessage = nil
+        self.query = ""
+        if let currentPlace,
+           let idx = rows.firstIndex(where: {
+               if case .place(let record) = $0 { return record.ref == currentPlace }
+               return false
+           }) {
+            highlightedIndex = idx
+        } else {
+            highlightedIndex = 0
+        }
+    }
+
+    package func moveHighlight(delta: Int) {
+        let count = rows.count
+        guard count > 0 else {
+            highlightedIndex = 0
             return
         }
-        let appElement = AXUIElementCreateApplication(pid)
-        _ = AXSupport.value(appElement, "AXEnhancedUserInterface")
-        _ = AXSupport.focusedWindow(appElement)
+        let next = (highlightedIndex + delta) % count
+        highlightedIndex = next >= 0 ? next : next + count
     }
 
-    static func probe(
-        pid: pid_t,
-        host: SelectionPopupHost,
-        sample: SelectionGestureEvaluator.Sample,
-        primaryScreenHeight: CGFloat
-    ) -> Outcome {
-        guard AXSupport.isTrusted(prompt: false) else {
-            return .none
-        }
-        let appElement = AXUIElementCreateApplication(pid)
-        let isPointerSample = sample.mouseUpPoint != .zero || sample.mouseDownPoint != .zero
-        let quartzUp = SelectionPopupLayout.quartzPoint(fromAppKit: sample.mouseUpPoint, primaryScreenHeight: primaryScreenHeight)
-        let quartzDown = SelectionPopupLayout.quartzPoint(fromAppKit: sample.mouseDownPoint, primaryScreenHeight: primaryScreenHeight)
+    package func selectAuto() {
+        guard !isCreating else { return }
+        currentPlace = nil
+        onSelect(nil)
+        onDismiss()
+    }
 
-        let hitUp: AXUIElement?
-        if isPointerSample {
-            let hitUpOutcome = hitTestElement(at: quartzUp, expectedPID: pid, appElement: appElement)
-            if case .foreignApplication = hitUpOutcome {
-                return .none
+    package func selectPlace(_ record: PlaceRecord) {
+        guard !isCreating else { return }
+        currentPlace = record.ref
+        onSelect(record.ref)
+        onDismiss()
+    }
+
+    @discardableResult
+    package func createAndSelectCurrentQuery() async -> PlaceRecord? {
+        let title = trimmedQuery
+        guard !title.isEmpty, let onCreate, !isCreating else { return nil }
+        isCreating = true
+        errorMessage = nil
+        defer { isCreating = false }
+        do {
+            let created = try await onCreate(title)
+            if !places.contains(where: { $0.ref == created.ref }) {
+                places.append(created)
             }
-            hitUp = if case .element(let el) = hitUpOutcome { el } else { nil }
+            currentPlace = created.ref
+            onSelect(created.ref)
+            onDismiss()
+            return created
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    package func commitHighlighted() {
+        let currentRows = rows
+        guard currentRows.indices.contains(highlightedIndex) else { return }
+        switch currentRows[highlightedIndex] {
+        case .auto:
+            selectAuto()
+        case .place(let record):
+            selectPlace(record)
+        case .create:
+            Task { @MainActor [weak self] in
+                await self?.createAndSelectCurrentQuery()
+            }
+        }
+    }
+
+    private func reconcileHighlightAfterQueryChange() {
+        let currentRows = rows
+        guard !currentRows.isEmpty else {
+            highlightedIndex = 0
+            return
+        }
+        if !trimmedQuery.isEmpty, currentRows.count > 1 {
+            highlightedIndex = 1
         } else {
-            hitUp = nil
+            highlightedIndex = 0
         }
-
-        switch host {
-        case .antigravity:
-            if let result = probeAntigravity(
-                appElement: appElement,
-                hitUp: hitUp,
-                primaryScreenHeight: primaryScreenHeight
-            ) {
-                return .matched(result)
-            }
-            return .none
-        case .chatGPTApp:
-            return probeChatGPTApp(
-                pid: pid,
-                appElement: appElement,
-                hitUp: hitUp,
-                quartzDown: quartzDown,
-                isPointerSample: isPointerSample,
-                primaryScreenHeight: primaryScreenHeight
-            )
-        case .geminiApp:
-            if let result = probeGeminiApp(
-                pid: pid,
-                appElement: appElement,
-                hitUp: hitUp,
-                quartzDown: quartzDown,
-                sample: sample,
-                primaryScreenHeight: primaryScreenHeight
-            ) {
-                return .matched(result)
-            }
-            return .none
-        }
-    }
-
-    private enum HitTestOutcome {
-        case element(AXUIElement)
-        case foreignApplication
-        case none
-    }
-
-    private static func hitTestElement(
-        at quartzPoint: CGPoint,
-        expectedPID: pid_t,
-        appElement: AXUIElement
-    ) -> HitTestOutcome {
-        let systemWide = AXUIElementCreateSystemWide()
-        var systemHit: AXUIElement?
-        if AXUIElementCopyElementAtPosition(systemWide, Float(quartzPoint.x), Float(quartzPoint.y), &systemHit) == .success,
-           let systemHit {
-            var hitPID: pid_t = 0
-            if AXUIElementGetPid(systemHit, &hitPID) == .success {
-                return hitPID == expectedPID ? .element(systemHit) : .foreignApplication
-            }
-        }
-        var appHit: AXUIElement?
-        if AXUIElementCopyElementAtPosition(appElement, Float(quartzPoint.x), Float(quartzPoint.y), &appHit) == .success,
-           let appHit {
-            return .element(appHit)
-        }
-        return .none
-    }
-
-    private static func probeAntigravity(
-        appElement: AXUIElement,
-        hitUp: AXUIElement?,
-        primaryScreenHeight: CGFloat
-    ) -> Result? {
-        _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        let reader = LiveAXNodeReader.shared
-        let focused = AXSupport.focusedElement(appElement)
-        let window = AXSupport.focusedWindow(appElement)
-
-        let hitResolution = AntigravityAX.resolveWebArea(for: hitUp, in: window, using: reader)
-        let focusedResolution = AntigravityAX.resolveWebArea(for: focused, in: window, using: reader)
-        guard !hitResolution.isDisallowed, !focusedResolution.isDisallowed else {
-            return nil
-        }
-
-        let primaryResolution = hitResolution.isPopupEligible ? hitResolution : focusedResolution
-        let directWebArea = primaryResolution.popupEligibleWebArea
-        let parentConversationArea = primaryResolution.confirmedConversation?.webArea
-        var resolvedWebArea = directWebArea
-        var hasSelection = reader.hasNonEmptySelectedText(of: hitUp)
-            || reader.hasNonEmptySelectedText(of: focused)
-            || reader.hasNonEmptySelectedText(of: directWebArea)
-            || reader.hasNonEmptySelectedText(of: parentConversationArea)
-
-        if !hasSelection,
-           directWebArea == nil,
-           let window,
-           let uniqueArea = AntigravityAX.uniqueSelectedPopupWebArea(in: window, using: reader) {
-            resolvedWebArea = uniqueArea
-            hasSelection = true
-        }
-        guard hasSelection else { return nil }
-
-        let rect = resolvedWebArea.flatMap { markerSelectionBounds(on: $0, primaryScreenHeight: primaryScreenHeight) }
-            ?? parentConversationArea.flatMap { markerSelectionBounds(on: $0, primaryScreenHeight: primaryScreenHeight) }
-        return Result(selectionRect: rect)
-    }
-
-    private static func probeGeminiApp(
-        pid: pid_t,
-        appElement: AXUIElement,
-        hitUp: AXUIElement?,
-        quartzDown: CGPoint,
-        sample: SelectionGestureEvaluator.Sample,
-        primaryScreenHeight: CGFloat
-    ) -> Result? {
-        let reader = LiveAXNodeReader.shared
-        let focused = AXSupport.focusedElement(appElement)
-        guard !GeminiAX.hasDisallowedAncestor(of: focused, using: reader),
-              !GeminiAX.hasDisallowedAncestor(of: hitUp, using: reader) else {
-            return nil
-        }
-
-        let editState = editMenuCommandStates(in: appElement)
-        if editState.cutEnabled {
-            return nil
-        }
-
-        let directSelection = hasNonEmptySelectedTextOrRange(focused) || hasNonEmptySelectedTextOrRange(hitUp)
-        let menuCopyConfirmed = editState.copyEnabled
-        let gestureConfirmed: Bool = {
-            guard sample.dragDistance >= 8.0 || sample.clickCount >= 2 else { return false }
-            guard GeminiAX.isMessageContentElement(hitUp, using: reader) else { return false }
-            if sample.dragDistance >= 8.0 {
-                guard case .element(let hitDown) = hitTestElement(at: quartzDown, expectedPID: pid, appElement: appElement),
-                      GeminiAX.isMessageContentElement(hitDown, using: reader) else {
-                    return false
-                }
-            }
-            return true
-        }()
-
-        guard directSelection || menuCopyConfirmed || gestureConfirmed else {
-            return nil
-        }
-
-        let rect = rangeSelectionBounds(on: hitUp, primaryScreenHeight: primaryScreenHeight)
-            ?? rangeSelectionBounds(on: focused, primaryScreenHeight: primaryScreenHeight)
-        return Result(selectionRect: rect)
-    }
-
-    private static func probeChatGPTApp(
-        pid: pid_t,
-        appElement: AXUIElement,
-        hitUp: AXUIElement?,
-        quartzDown: CGPoint,
-        isPointerSample: Bool,
-        primaryScreenHeight: CGFloat
-    ) -> Outcome {
-        _ = AXSupport.value(appElement, "AXEnhancedUserInterface")
-        let reader = LiveAXNodeReader.shared
-        let window = AXSupport.focusedWindow(appElement)
-        let focused = AXSupport.focusedElement(appElement)
-
-        guard !ChatGPTAX.hasDisallowedWebArea(for: hitUp, using: reader),
-              !ChatGPTAX.hasDisallowedWebArea(for: focused, using: reader) else {
-            return .none
-        }
-
-        let shellWebArea = ChatGPTAX.owningShellWebArea(for: hitUp, using: reader)
-            ?? ChatGPTAX.owningShellWebArea(for: focused, using: reader)
-            ?? window.flatMap { ChatGPTWebAreaClassification.findShellWebArea(in: $0, using: reader) }
-        guard let shellWebArea else {
-            if let window, !ChatGPTWebAreaClassification.containsAnyWebArea(in: window, using: reader) {
-                return .warmingUp
-            }
-            return .none
-        }
-
-        let focusedInspection = ChatGPTAX.inspectAncestry(of: focused, shellWebArea: shellWebArea, using: reader)
-        let hitUpInspection = ChatGPTAX.inspectAncestry(of: hitUp, shellWebArea: shellWebArea, using: reader)
-        guard !focusedInspection.hasDisallowedAncestor,
-              !hitUpInspection.hasDisallowedAncestor else {
-            return .none
-        }
-
-        var hitDownInspection: ChatGPTAX.AncestryInspection<AXUIElement> = .empty
-        if !hitUpInspection.hasSelectableContainer, isPointerSample {
-            if case .element(let downEl) = hitTestElement(at: quartzDown, expectedPID: pid, appElement: appElement) {
-                if ChatGPTAX.hasDisallowedWebArea(for: downEl, using: reader) {
-                    return .none
-                }
-                hitDownInspection = ChatGPTAX.inspectAncestry(of: downEl, shellWebArea: shellWebArea, using: reader)
-            }
-        }
-
-        let markerRect = markerSelectionBounds(on: shellWebArea, primaryScreenHeight: primaryScreenHeight)
-
-        var keyboardHitInspection: ChatGPTAX.AncestryInspection<AXUIElement> = .empty
-        if !isPointerSample,
-           !focusedInspection.hasSelectableContainer,
-           let markerRect {
-            let midQuartz = SelectionPopupLayout.quartzPoint(
-                fromAppKit: CGPoint(x: markerRect.midX, y: markerRect.midY),
-                primaryScreenHeight: primaryScreenHeight
-            )
-            if case .element(let midEl) = hitTestElement(at: midQuartz, expectedPID: pid, appElement: appElement) {
-                if ChatGPTAX.hasDisallowedWebArea(for: midEl, using: reader) {
-                    return .none
-                }
-                keyboardHitInspection = ChatGPTAX.inspectAncestry(of: midEl, shellWebArea: shellWebArea, using: reader)
-                if keyboardHitInspection.hasDisallowedAncestor {
-                    return .none
-                }
-            }
-        }
-
-        let selectableMatched = hitUpInspection.hasSelectableContainer
-            || focusedInspection.hasSelectableContainer
-            || (!hitDownInspection.hasDisallowedAncestor && hitDownInspection.hasSelectableContainer)
-            || (!keyboardHitInspection.hasDisallowedAncestor && keyboardHitInspection.hasSelectableContainer)
-        guard selectableMatched else {
-            return .none
-        }
-
-        let codeEditor = hitUpInspection.allowedCodeEditor
-            ?? focusedInspection.allowedCodeEditor
-            ?? (hitDownInspection.hasDisallowedAncestor ? nil : hitDownInspection.allowedCodeEditor)
-            ?? keyboardHitInspection.allowedCodeEditor
-
-        let hasSelection = reader.hasNonEmptySelectedText(of: hitUp)
-            || reader.hasNonEmptySelectedText(of: focused)
-            || reader.hasNonEmptySelectedText(of: shellWebArea)
-            || hasNonEmptySelectedTextOrRange(codeEditor)
-        guard hasSelection else {
-            return .none
-        }
-
-        let rect = markerRect
-            ?? rangeSelectionBounds(on: hitUp, primaryScreenHeight: primaryScreenHeight)
-            ?? rangeSelectionBounds(on: focused, primaryScreenHeight: primaryScreenHeight)
-            ?? rangeSelectionBounds(on: codeEditor, primaryScreenHeight: primaryScreenHeight)
-        return .matched(Result(selectionRect: rect))
-    }
-
-    private static func hasNonEmptySelectedTextOrRange(_ element: AXUIElement?) -> Bool {
-        guard let element else { return false }
-        if LiveAXNodeReader.shared.hasNonEmptySelectedText(of: element) {
-            return true
-        }
-        if let cfRange = AXSupport.cfRange(AXSupport.value(element, kAXSelectedTextRangeAttribute)),
-           cfRange.location != kCFNotFound,
-           cfRange.length > 0 {
-            return true
-        }
-        return false
-    }
-
-    private static func editMenuCommandStates(in appElement: AXUIElement) -> (cutEnabled: Bool, copyEnabled: Bool) {
-        guard let menuBar = AXSupport.element(appElement, kAXMenuBarAttribute) else {
-            return (false, false)
-        }
-        let barItems = AXSupport.children(menuBar)
-        let editItems = barItems.filter { item in
-            let title = AXSupport.title(item) ?? ""
-            return title == "Edit" || title == "编辑"
-        }
-        let candidateBarItems = editItems.isEmpty ? barItems : editItems
-
-        var cutEnabled = false
-        var copyEnabled = false
-        for barItem in candidateBarItems {
-            for menu in AXSupport.children(barItem) {
-                for menuItem in AXSupport.children(menu) {
-                    guard let cmd = AXSupport.string(menuItem, kAXMenuItemCmdCharAttribute)?.uppercased() else { continue }
-                    let mods = AXSupport.int(menuItem, kAXMenuItemCmdModifiersAttribute) ?? 0
-                    guard mods == 0 else { continue }
-                    let enabled = AXSupport.bool(menuItem, kAXEnabledAttribute) ?? false
-                    if cmd == "X" && enabled { cutEnabled = true }
-                    if cmd == "C" && enabled { copyEnabled = true }
-                }
-            }
-        }
-        return (cutEnabled, copyEnabled)
-    }
-
-    private static func markerSelectionBounds(
-        on webArea: AXUIElement,
-        primaryScreenHeight: CGFloat
-    ) -> CGRect? {
-        guard let markerRange = AXSupport.value(webArea, "AXSelectedTextMarkerRange"),
-              let boundsRef = AXSupport.parameterizedValue(webArea, "AXBoundsForTextMarkerRange", markerRange) else {
-            return nil
-        }
-        return unpackAppKitRect(from: boundsRef, primaryScreenHeight: primaryScreenHeight)
-    }
-
-    private static func rangeSelectionBounds(
-        on element: AXUIElement?,
-        primaryScreenHeight: CGFloat
-    ) -> CGRect? {
-        guard let element,
-              let rangeValue = AXSupport.value(element, kAXSelectedTextRangeAttribute),
-              let cfRange = AXSupport.cfRange(rangeValue),
-              cfRange.location != kCFNotFound,
-              cfRange.length > 0,
-              let boundsRef = AXSupport.parameterizedValue(element, kAXBoundsForRangeParameterizedAttribute, rangeValue) else {
-            return nil
-        }
-        return unpackAppKitRect(from: boundsRef, primaryScreenHeight: primaryScreenHeight)
-    }
-
-    private static func unpackAppKitRect(from ref: CFTypeRef, primaryScreenHeight: CGFloat) -> CGRect? {
-        guard let quartzRect = AXSupport.cgRect(ref),
-              quartzRect.width > 0,
-              quartzRect.height > 0,
-              quartzRect.origin.x.isFinite,
-              quartzRect.origin.y.isFinite else {
-            return nil
-        }
-        return SelectionPopupLayout.appKitRect(fromQuartz: quartzRect, primaryScreenHeight: primaryScreenHeight)
     }
 }
+
+@MainActor
+private struct SelectionPlacePopoverView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var model: SelectionPlacePopoverModel
+    @FocusState private var isSearchFocused: Bool
+
+    private var surfaceFillColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.145, green: 0.145, blue: 0.16)
+            : Color.white
+    }
+
+    private var borderColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+
+    private var highlightFillColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+    }
+
+    var body: some View {
+        let lang = model.language
+        let currentRows = model.rows
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField(
+                    SelectionPopupStrings.placeSearchPlaceholder(in: lang),
+                    text: $model.query
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($isSearchFocused)
+                .disabled(model.isCreating)
+                .onSubmit {
+                    model.commitHighlighted()
+                }
+                .accessibilityIdentifier(AXID.SelectionPopup.placeSearch)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            )
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(currentRows.enumerated()), id: \.element.id) { index, row in
+                        rowButton(row, index: index, isHighlighted: index == model.highlightedIndex, language: lang)
+                    }
+                    if !model.trimmedQuery.isEmpty && model.filteredPlaces.isEmpty && !model.canCreatePlace {
+                        Text(SelectionPopupStrings.noMatchingPlaces(in: lang))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                }
+            }
+            .frame(maxHeight: 196)
+
+            if model.isCreating {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(SelectionPopupStrings.creatingProjectStatus(in: lang))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
+            } else if let error = model.errorMessage {
+                Text(error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+                    .padding(.horizontal, 6)
+            }
+        }
+        .padding(8)
+        .frame(width: SelectionPopupStyleMetrics.placePopoverWidth)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(surfaceFillColor)
+                .shadow(
+                    color: .black.opacity(colorScheme == .dark ? 0.42 : 0.14),
+                    radius: 10,
+                    x: 0,
+                    y: 4
+                )
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 1)
+        }
+        .padding(SelectionPopupStyleMetrics.shadowOutset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AXID.SelectionPopup.placePopover)
+        .onAppear {
+            isSearchFocused = true
+        }
+    }
+
+    @ViewBuilder
+    private func rowButton(
+        _ row: SelectionPlacePopoverModel.Row,
+        index: Int,
+        isHighlighted: Bool,
+        language: AppLanguage
+    ) -> some View {
+        switch row {
+        case .auto:
+            let selected = model.currentPlace == nil
+            Button {
+                model.selectAuto()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(SelectionPopupStrings.autoMenuOption(in: language))
+                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHighlighted ? highlightFillColor : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .onHover { hovering in
+                if hovering { model.highlightedIndex = index }
+            }
+            .accessibilityIdentifier(AXID.SelectionPopup.placeAuto)
+
+        case .place(let record):
+            let selected = model.currentPlace == record.ref
+            Button {
+                model.selectPlace(record)
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: 5, height: 5)
+                    Text(record.title)
+                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHighlighted ? highlightFillColor : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .onHover { hovering in
+                if hovering { model.highlightedIndex = index }
+            }
+            .accessibilityIdentifier(AXID.SelectionPopup.placeOption(record.ref.tag))
+
+        case .create(let title):
+            Button {
+                Task { @MainActor in
+                    await model.createAndSelectCurrentQuery()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
+                    Text(SelectionPopupStrings.createProjectRow(title: title, in: language))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHighlighted ? highlightFillColor : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .disabled(model.isCreating)
+            .onHover { hovering in
+                if hovering { model.highlightedIndex = index }
+            }
+            .accessibilityIdentifier(AXID.SelectionPopup.placeCreate)
+        }
+    }
+}
+
+@MainActor
+package final class SelectionPlacePopoverPanel: NSPanel {
+    package let model = SelectionPlacePopoverModel()
+    private let hostingView: NSHostingView<SelectionPlacePopoverView>
+
+    package var interactiveFrame: CGRect {
+        frame.insetBy(
+            dx: SelectionPopupStyleMetrics.shadowOutset,
+            dy: SelectionPopupStyleMetrics.shadowOutset
+        )
+    }
+
+    init() {
+        let view = SelectionPlacePopoverView(model: model)
+        let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = [.intrinsicContentSize]
+        self.hostingView = hosting
+
+        let outset = SelectionPopupStyleMetrics.shadowOutset
+        super.init(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: SelectionPopupStyleMetrics.placePopoverWidth + outset * 2,
+                height: 160 + outset * 2
+            ),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .popUpMenu
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
+        isReleasedWhenClosed = false
+        contentView = hosting
+    }
+
+    public override var canBecomeKey: Bool { true }
+    public override var canBecomeMain: Bool { false }
+
+    func present(
+        anchoredTo capsuleInteractiveFrame: CGRect,
+        places: [PlaceRecord],
+        currentPlace: PlaceRef?,
+        language: AppLanguage,
+        onSelect: @escaping @MainActor (PlaceRef?) -> Void,
+        onCreate: (@MainActor (String) async throws -> PlaceRecord)?,
+        onDismiss: @escaping @MainActor () -> Void
+    ) {
+        model.configure(
+            places: places,
+            currentPlace: currentPlace,
+            language: language,
+            onSelect: onSelect,
+            onCreate: onCreate,
+            onDismiss: onDismiss
+        )
+        hostingView.layoutSubtreeIfNeeded()
+        let outset = SelectionPopupStyleMetrics.shadowOutset
+        let fitting = hostingView.fittingSize
+        let width = SelectionPopupStyleMetrics.placePopoverWidth
+        let height = min(
+            SelectionPopupStyleMetrics.placePopoverMaxHeight,
+            max(84, ceil(fitting.height - outset * 2))
+        )
+        let popoverSize = CGSize(width: width, height: height)
+        let visible = SelectionPopupLayout.preferredVisibleFrame(
+            selectionRect: capsuleInteractiveFrame,
+            releasePoint: CGPoint(x: capsuleInteractiveFrame.midX, y: capsuleInteractiveFrame.midY),
+            screens: NSScreen.screens.map { (frame: $0.frame, visibleFrame: $0.visibleFrame) },
+            mainVisibleFrame: NSScreen.main?.visibleFrame
+        )
+        let origin = SelectionPopupLayout.popoverOrigin(
+            popoverSize: popoverSize,
+            capsuleInteractiveFrame: capsuleInteractiveFrame,
+            visibleFrame: visible
+        )
+        setFrame(
+            NSRect(
+                x: origin.x - outset,
+                y: origin.y - outset,
+                width: popoverSize.width + outset * 2,
+                height: popoverSize.height + outset * 2
+            ),
+            display: true
+        )
+        makeKeyAndOrderFront(nil)
+    }
+
+    func dismiss() {
+        orderOut(nil)
+    }
+}
+
+// MARK: - Segmented Floating Capsule Panel & View
 
 @MainActor
 private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
@@ -641,9 +951,17 @@ public final class SelectionPopupPanel: NSPanel {
 
     init(
         onStash: @escaping @MainActor () -> Void,
+        onTogglePlacePopover: @escaping @MainActor () -> Void = {},
         onOutsideShadowClick: (@MainActor () -> Void)? = nil
     ) {
-        let initialView = SelectionPopupView(phase: .hidden, language: .zhHans, onStash: onStash)
+        let initialView = SelectionPopupView(
+            phase: .hidden,
+            language: .zhHans,
+            placeBadgeTitle: nil,
+            isPlacePopoverOpen: false,
+            onStash: onStash,
+            onTogglePlacePopover: onTogglePlacePopover
+        )
         let hosting = FirstMouseHostingView(rootView: initialView)
         hosting.sizingOptions = [.intrinsicContentSize]
         self.hostingView = hosting
@@ -698,10 +1016,13 @@ public final class SelectionPopupPanel: NSPanel {
     func render(
         phase: SelectionPopupPhase,
         language: AppLanguage = .zhHans,
+        placeBadgeTitle: String? = nil,
+        isPlacePopoverOpen: Bool = false,
         selectionRect: CGRect?,
         releasePoint: CGPoint,
         verticalPlacement: SelectionPopupLayout.VerticalPlacement = .above,
-        onStash: @escaping @MainActor () -> Void
+        onStash: @escaping @MainActor () -> Void,
+        onTogglePlacePopover: @escaping @MainActor () -> Void = {}
     ) {
         guard phase != .hidden else {
             acceptsMouseMovedEvents = false
@@ -709,7 +1030,14 @@ public final class SelectionPopupPanel: NSPanel {
             orderOut(nil)
             return
         }
-        hostingView.rootView = SelectionPopupView(phase: phase, language: language, onStash: onStash)
+        hostingView.rootView = SelectionPopupView(
+            phase: phase,
+            language: language,
+            placeBadgeTitle: placeBadgeTitle,
+            isPlacePopoverOpen: isPlacePopoverOpen,
+            onStash: onStash,
+            onTogglePlacePopover: onTogglePlacePopover
+        )
         hostingView.layoutSubtreeIfNeeded()
         let outset = SelectionPopupStyleMetrics.shadowOutset
         let fitting = hostingView.fittingSize
@@ -745,11 +1073,15 @@ public final class SelectionPopupPanel: NSPanel {
 @MainActor
 struct SelectionPopupView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
+    @State private var isStashHovered = false
+    @State private var isBadgeHovered = false
 
     let phase: SelectionPopupPhase
     let language: AppLanguage
+    let placeBadgeTitle: String?
+    let isPlacePopoverOpen: Bool
     let onStash: @MainActor () -> Void
+    let onTogglePlacePopover: @MainActor () -> Void
 
     private var isInteractive: Bool {
         if case .ready = phase { return true }
@@ -757,13 +1089,17 @@ struct SelectionPopupView: View {
     }
 
     private var surfaceFillColor: Color {
-        let hoveredReady = isInteractive && isHovered
         if colorScheme == .dark {
-            return hoveredReady
-                ? Color(red: 0.185, green: 0.185, blue: 0.205)
-                : Color(red: 0.145, green: 0.145, blue: 0.16)
+            return Color(red: 0.145, green: 0.145, blue: 0.16)
         }
-        return hoveredReady ? Color(white: 0.965) : Color.white
+        return Color.white
+    }
+
+    private var segmentHoverFillColor: Color {
+        if colorScheme == .dark {
+            return Color.white.opacity(0.08)
+        }
+        return Color.black.opacity(0.045)
     }
 
     private var borderColor: Color {
@@ -774,56 +1110,103 @@ struct SelectionPopupView: View {
         colorScheme == .dark ? Color(white: 0.95) : Color(red: 0.145, green: 0.145, blue: 0.16)
     }
 
+    private var secondaryTextColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.62) : Color.black.opacity(0.56)
+    }
+
     private var shortcutTextColor: Color {
         colorScheme == .dark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
     }
 
     var body: some View {
         let label = phase.labelText(in: language)
-        Button(action: onStash) {
-            HStack(spacing: SelectionPopupStyleMetrics.itemSpacing) {
-                leadingAccessory
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(primaryTextColor)
-                if case .ready(let hint) = phase, let hint, !hint.isEmpty {
-                    Text(hint)
-                        .font(.system(size: 11.5, weight: .regular))
-                        .foregroundStyle(shortcutTextColor)
+        HStack(spacing: 0) {
+            Button(action: onStash) {
+                HStack(spacing: SelectionPopupStyleMetrics.itemSpacing) {
+                    leadingAccessory
+                    Text(label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(primaryTextColor)
+                    if case .ready(let hint) = phase, let hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(shortcutTextColor)
+                    }
                 }
+                .padding(.horizontal, SelectionPopupStyleMetrics.horizontalPadding)
+                .frame(minHeight: SelectionPopupStyleMetrics.pillHeight)
+                .background(isInteractive && isStashHovered ? segmentHoverFillColor : Color.clear)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, SelectionPopupStyleMetrics.horizontalPadding)
-            .frame(minWidth: SelectionPopupStyleMetrics.minPillWidth, minHeight: SelectionPopupStyleMetrics.pillHeight)
-            .fixedSize(horizontal: true, vertical: false)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(surfaceFillColor)
-                    .shadow(
-                        color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
-                        radius: 5,
-                        x: 0,
-                        y: 2
-                    )
-                    .shadow(
-                        color: .black.opacity(colorScheme == .dark ? 0.18 : 0.04),
-                        radius: 1,
-                        x: 0,
-                        y: 0.5
-                    )
-            )
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 1)
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .onHover { isStashHovered = $0 }
+            .disabled(!isInteractive)
+            .accessibilityIdentifier(AXID.SelectionPopup.stash)
+            .accessibilityLabel(label)
+
+            if isInteractive {
+                Rectangle()
+                    .fill(borderColor)
+                    .frame(width: 1, height: 14)
+
+                let badgeLabel = placeBadgeTitle ?? SelectionPopupStrings.autoBadge(in: language)
+                Button(action: onTogglePlacePopover) {
+                    HStack(spacing: 4) {
+                        if placeBadgeTitle != nil {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text(badgeLabel)
+                            .font(.system(size: 11.5, weight: placeBadgeTitle != nil ? .medium : .regular))
+                            .foregroundStyle(placeBadgeTitle != nil ? primaryTextColor : secondaryTextColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 104, alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(secondaryTextColor)
+                            .rotationEffect(.degrees(isPlacePopoverOpen ? 180 : 0))
+                    }
+                    .padding(.horizontal, SelectionPopupStyleMetrics.badgeHorizontalPadding)
+                    .frame(minHeight: SelectionPopupStyleMetrics.pillHeight)
+                    .background(isBadgeHovered || isPlacePopoverOpen ? segmentHoverFillColor : Color.clear)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .onHover { isBadgeHovered = $0 }
+                .accessibilityIdentifier(AXID.SelectionPopup.placeBadge)
+                .accessibilityLabel(
+                    SelectionPopupStrings.placeBadgeAccessibilityLabel(placeTitle: placeBadgeTitle, in: language)
+                )
             }
-            .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .onHover { isHovered = $0 }
-        .disabled(!isInteractive)
+        .frame(minWidth: SelectionPopupStyleMetrics.minPillWidth, minHeight: SelectionPopupStyleMetrics.pillHeight)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(
+            Capsule(style: .continuous)
+                .fill(surfaceFillColor)
+        )
+        .clipShape(Capsule(style: .continuous))
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
+            radius: 5,
+            x: 0,
+            y: 2
+        )
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.18 : 0.04),
+            radius: 1,
+            x: 0,
+            y: 0.5
+        )
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 1)
+        }
         .environment(\.controlActiveState, .key)
-        .accessibilityIdentifier(AXID.SelectionPopup.stash)
-        .accessibilityLabel(label)
         .padding(SelectionPopupStyleMetrics.shadowOutset)
     }
 
@@ -844,6 +1227,8 @@ struct SelectionPopupView: View {
         }
     }
 }
+
+// MARK: - Event Monitoring Protocol
 
 @MainActor
 package protocol SelectionEventMonitoring: AnyObject {
@@ -890,6 +1275,8 @@ private final class LiveSelectionEventMonitor: SelectionEventMonitoring {
     }
 }
 
+// MARK: - SelectionPopupController
+
 @MainActor
 public final class SelectionPopupController {
     private static let hostGestureEventMask: NSEvent.EventTypeMask = [
@@ -902,35 +1289,48 @@ public final class SelectionPopupController {
         .keyDown,
         .keyUp
     ]
+    private static let probeDebounceNanoseconds: UInt64 = 20_000_000 // 20ms
 
     private let appearance: AppAppearancePreferences
     private let shortcuts: AppShortcuts
     private let onTriggerCapture: @MainActor () async -> SelectionCaptureOutcome
     private let onPresentErrorHUD: @MainActor () -> Void
+    private let placesProvider: @MainActor () -> [PlaceRecord]
+    private let currentPlaceProvider: @MainActor () -> PlaceRef?
+    private let onSelectDefaultPlace: @MainActor (PlaceRef?) -> Void
+    private let onCreateAndSelectPlace: (@MainActor (String) async throws -> PlaceRecord)?
     private let eventMonitor: any SelectionEventMonitoring
     private let frontmostApplicationProvider: @MainActor () -> (pid: pid_t, bundleIdentifier: String?)?
     private let mouseLocationProvider: @MainActor () -> CGPoint
     private let pressedMouseButtonsProvider: @MainActor () -> Int
     private let modifierFlagsProvider: @MainActor () -> NSEvent.ModifierFlags
+    private let quickProbeRunner: @Sendable (pid_t, CGPoint, CGPoint, CGFloat) -> AXQuickSelectionProbe.Result?
     private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
+    private let onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)?
 
     private lazy var panel = SelectionPopupPanel(
         onStash: { [weak self] in
             self?.handleCapsuleClick()
+        },
+        onTogglePlacePopover: { [weak self] in
+            self?.togglePlacePopover()
         },
         onOutsideShadowClick: { [weak self] in
             guard let self, self.phase != .saving else { return }
             self.hideImmediately()
         }
     )
+    private lazy var placePopoverPanel = SelectionPlacePopoverPanel()
+
     private var gestureEvaluator = SelectionGestureEvaluator()
     private var hostGestureMonitor: Any?
     private var visibleGlobalMouseMoveMonitor: Any?
     private var visibleLocalMouseMoveMonitor: Any?
     private var visibleLocalKeyDownMonitor: Any?
     private var workspaceObserver: NSObjectProtocol?
-    private var activeWhitelistedHost: SelectionPopupHost?
+    private var activeEligibleBundleIdentifier: String?
     private var probeTask: Task<Void, Never>?
+    private var probeGeneration: UInt64 = 0
     private var holdTask: Task<Void, Never>?
     private var anchorSelectionRect: CGRect?
     private var anchorReleasePoint: CGPoint = .zero
@@ -938,25 +1338,25 @@ public final class SelectionPopupController {
     private var anchorPID: pid_t?
     private var isRunning = false
     private var observationGeneration: UInt64 = 0
+
     package private(set) var phase: SelectionPopupPhase = .hidden
+    package var isPlacePopoverOpen: Bool { placePopoverPanel.isVisible }
+    package var placePopoverModelForTesting: SelectionPlacePopoverModel { placePopoverPanel.model }
     package var hasHostGestureMonitor: Bool { hostGestureMonitor != nil }
     package var hasVisibleMouseMoveMonitors: Bool {
         visibleGlobalMouseMoveMonitor != nil || visibleLocalMouseMoveMonitor != nil
     }
     package var hasVisibleKeyMonitor: Bool { visibleLocalKeyDownMonitor != nil }
     package var currentMouseDownPointForTesting: CGPoint? { gestureEvaluator.mouseDownPoint }
+    package var resolvedPlaceBadgeTitleForTesting: String? { resolvedPlaceBadgeTitle() }
+
     public var language: AppLanguage {
         didSet {
             guard oldValue != language, phase != .hidden else { return }
-            panel.render(
-                phase: phase,
-                language: language,
-                selectionRect: anchorSelectionRect,
-                releasePoint: anchorReleasePoint,
-                verticalPlacement: anchorVerticalPlacement
-            ) { [weak self] in
-                self?.handleCapsuleClick()
+            if placePopoverPanel.isVisible {
+                placePopoverPanel.model.language = language
             }
+            rerenderPanel()
             syncVisiblePanelMonitors()
         }
     }
@@ -970,7 +1370,11 @@ public final class SelectionPopupController {
         shortcuts: AppShortcuts,
         language: AppLanguage = .zhHans,
         onTriggerCapture: @escaping @MainActor () async -> SelectionCaptureOutcome,
-        onPresentErrorHUD: @escaping @MainActor () -> Void
+        onPresentErrorHUD: @escaping @MainActor () -> Void,
+        placesProvider: @escaping @MainActor () -> [PlaceRecord] = { [] },
+        currentPlaceProvider: @escaping @MainActor () -> PlaceRef? = { nil },
+        onSelectDefaultPlace: @escaping @MainActor (PlaceRef?) -> Void = { _ in },
+        onCreateAndSelectPlace: (@MainActor (String) async throws -> PlaceRecord)? = nil
     ) {
         self.init(
             appearance: appearance,
@@ -978,6 +1382,10 @@ public final class SelectionPopupController {
             language: language,
             onTriggerCapture: onTriggerCapture,
             onPresentErrorHUD: onPresentErrorHUD,
+            placesProvider: placesProvider,
+            currentPlaceProvider: currentPlaceProvider,
+            onSelectDefaultPlace: onSelectDefaultPlace,
+            onCreateAndSelectPlace: onCreateAndSelectPlace,
             eventMonitor: LiveSelectionEventMonitor.shared,
             frontmostApplicationProvider: {
                 guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
@@ -988,7 +1396,16 @@ public final class SelectionPopupController {
             mouseLocationProvider: { NSEvent.mouseLocation },
             pressedMouseButtonsProvider: { NSEvent.pressedMouseButtons },
             modifierFlagsProvider: { NSEvent.modifierFlags },
-            onProbeTriggeredForTesting: nil
+            quickProbeRunner: { pid, mouseUp, mouseDown, screenHeight in
+                AXQuickSelectionProbe().probe(
+                    pid: pid,
+                    mouseUpPoint: mouseUp,
+                    mouseDownPoint: mouseDown,
+                    primaryScreenHeight: screenHeight
+                )
+            },
+            onProbeTriggeredForTesting: nil,
+            onAnyProbeTriggeredForTesting: nil
         )
     }
 
@@ -998,6 +1415,10 @@ public final class SelectionPopupController {
         language: AppLanguage = .zhHans,
         onTriggerCapture: @escaping @MainActor () async -> SelectionCaptureOutcome,
         onPresentErrorHUD: @escaping @MainActor () -> Void,
+        placesProvider: @escaping @MainActor () -> [PlaceRecord] = { [] },
+        currentPlaceProvider: @escaping @MainActor () -> PlaceRef? = { nil },
+        onSelectDefaultPlace: @escaping @MainActor (PlaceRef?) -> Void = { _ in },
+        onCreateAndSelectPlace: (@MainActor (String) async throws -> PlaceRecord)? = nil,
         eventMonitor: any SelectionEventMonitoring = LiveSelectionEventMonitor.shared,
         frontmostApplicationProvider: @escaping @MainActor () -> (pid: pid_t, bundleIdentifier: String?)? = {
             guard let app = NSWorkspace.shared.frontmostApplication, !app.isTerminated else {
@@ -1008,19 +1429,34 @@ public final class SelectionPopupController {
         mouseLocationProvider: @escaping @MainActor () -> CGPoint = { NSEvent.mouseLocation },
         pressedMouseButtonsProvider: @escaping @MainActor () -> Int = { NSEvent.pressedMouseButtons },
         modifierFlagsProvider: @escaping @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
-        onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)? = nil
+        quickProbeRunner: @escaping @Sendable (pid_t, CGPoint, CGPoint, CGFloat) -> AXQuickSelectionProbe.Result? = { pid, mouseUp, mouseDown, screenHeight in
+            AXQuickSelectionProbe().probe(
+                pid: pid,
+                mouseUpPoint: mouseUp,
+                mouseDownPoint: mouseDown,
+                primaryScreenHeight: screenHeight
+            )
+        },
+        onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)? = nil,
+        onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)? = nil
     ) {
         self.appearance = appearance
         self.shortcuts = shortcuts
         self.language = language
         self.onTriggerCapture = onTriggerCapture
         self.onPresentErrorHUD = onPresentErrorHUD
+        self.placesProvider = placesProvider
+        self.currentPlaceProvider = currentPlaceProvider
+        self.onSelectDefaultPlace = onSelectDefaultPlace
+        self.onCreateAndSelectPlace = onCreateAndSelectPlace
         self.eventMonitor = eventMonitor
         self.frontmostApplicationProvider = frontmostApplicationProvider
         self.mouseLocationProvider = mouseLocationProvider
         self.pressedMouseButtonsProvider = pressedMouseButtonsProvider
         self.modifierFlagsProvider = modifierFlagsProvider
+        self.quickProbeRunner = quickProbeRunner
         self.onProbeTriggeredForTesting = onProbeTriggeredForTesting
+        self.onAnyProbeTriggeredForTesting = onAnyProbeTriggeredForTesting
     }
 
     isolated deinit {
@@ -1061,13 +1497,14 @@ public final class SelectionPopupController {
         cancelPendingProbe()
         holdTask?.cancel()
         holdTask = nil
+        closePlacePopover()
         removeHostGestureMonitor()
         removeVisiblePanelMonitors()
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
             self.workspaceObserver = nil
         }
-        activeWhitelistedHost = nil
+        activeEligibleBundleIdentifier = nil
         gestureEvaluator.reset()
         phase = .hidden
         anchorSelectionRect = nil
@@ -1083,6 +1520,7 @@ public final class SelectionPopupController {
         cancelPendingProbe()
         holdTask?.cancel()
         holdTask = nil
+        closePlacePopover()
         phase = .hidden
         anchorSelectionRect = nil
         anchorReleasePoint = .zero
@@ -1099,6 +1537,7 @@ public final class SelectionPopupController {
         cancelPendingProbe()
         holdTask?.cancel()
         holdTask = nil
+        closePlacePopover()
         setPhase(.saving)
     }
 
@@ -1127,13 +1566,16 @@ public final class SelectionPopupController {
     }
 
     package func handleApplicationActivation(activatedPID: pid_t?, bundleIdentifier: String? = nil) {
-        let host = SelectionPopupHost(bundleIdentifier: bundleIdentifier)
-        activeWhitelistedHost = host
+        let isEligible = SelectionPopupHostPolicy.isEligible(
+            bundleIdentifier: bundleIdentifier,
+            scope: appearance.selectionPopupScope
+        )
+        activeEligibleBundleIdentifier = isEligible ? bundleIdentifier : nil
         syncHostGestureMonitors()
         if appearance.showsSelectionPopup,
-           let activatedPID,
-           let host {
-            SelectionPopupAXProbe.warmUpAccessibilityIfNeeded(pid: activatedPID, host: host)
+           isEligible,
+           let activatedPID {
+            AXSupport.enableManualAccessibility(pid: activatedPID, bundleIdentifier: bundleIdentifier)
         }
         guard phase != .saving else { return }
         if case .saved = phase, let anchorPID, activatedPID == anchorPID {
@@ -1141,7 +1583,7 @@ public final class SelectionPopupController {
         }
         gestureEvaluator.reset()
         hideImmediately()
-        if host != nil,
+        if isEligible,
            isRunning,
            appearance.showsSelectionPopup,
            (pressedMouseButtonsProvider() & 1) != 0 {
@@ -1167,22 +1609,85 @@ public final class SelectionPopupController {
         setPhase(.ready(shortcutHint: shortcutHint))
     }
 
+    package func togglePlacePopover() {
+        guard case .ready = phase, panel.isVisible else { return }
+        if placePopoverPanel.isVisible {
+            closePlacePopover()
+            rerenderPanel()
+            return
+        }
+        placePopoverPanel.present(
+            anchoredTo: panel.interactiveFrame,
+            places: placesProvider(),
+            currentPlace: currentPlaceProvider(),
+            language: language,
+            onSelect: { [weak self] selectedRef in
+                guard let self else { return }
+                self.onSelectDefaultPlace(selectedRef)
+                self.rerenderPanel()
+            },
+            onCreate: onCreateAndSelectPlace,
+            onDismiss: { [weak self] in
+                guard let self else { return }
+                self.closePlacePopover()
+                self.rerenderPanel()
+            }
+        )
+        rerenderPanel()
+        syncVisiblePanelMonitors()
+    }
+
+    package func closePlacePopover() {
+        guard placePopoverPanel.isVisible else { return }
+        placePopoverPanel.dismiss()
+    }
+
+    private func resolvedPlaceBadgeTitle() -> String? {
+        guard let current = currentPlaceProvider() else { return nil }
+        if let matched = placesProvider().first(where: { $0.ref == current }) {
+            return matched.title
+        }
+        return current.slug.rawValue
+    }
+
+    private func rerenderPanel() {
+        panel.render(
+            phase: phase,
+            language: language,
+            placeBadgeTitle: resolvedPlaceBadgeTitle(),
+            isPlacePopoverOpen: placePopoverPanel.isVisible,
+            selectionRect: anchorSelectionRect,
+            releasePoint: anchorReleasePoint,
+            verticalPlacement: anchorVerticalPlacement,
+            onStash: { [weak self] in
+                self?.handleCapsuleClick()
+            },
+            onTogglePlacePopover: { [weak self] in
+                self?.togglePlacePopover()
+            }
+        )
+    }
+
     private func syncFrontmostHostAndMonitors(warmUpAccessibility: Bool) {
         let frontmost = frontmostApplicationProvider()
-        let host = frontmost.flatMap { SelectionPopupHost(bundleIdentifier: $0.bundleIdentifier) }
-        activeWhitelistedHost = host
+        let bundleID = frontmost?.bundleIdentifier
+        let isEligible = SelectionPopupHostPolicy.isEligible(
+            bundleIdentifier: bundleID,
+            scope: appearance.selectionPopupScope
+        )
+        activeEligibleBundleIdentifier = isEligible ? bundleID : nil
         syncHostGestureMonitors()
         syncVisiblePanelMonitors()
         if warmUpAccessibility,
            appearance.showsSelectionPopup,
-           let frontmost,
-           let host {
-            SelectionPopupAXProbe.warmUpAccessibilityIfNeeded(pid: frontmost.pid, host: host)
+           isEligible,
+           let frontmost {
+            AXSupport.enableManualAccessibility(pid: frontmost.pid, bundleIdentifier: frontmost.bundleIdentifier)
         }
     }
 
     private func syncHostGestureMonitors() {
-        let shouldMonitorHost = isRunning && appearance.showsSelectionPopup && activeWhitelistedHost != nil
+        let shouldMonitorHost = isRunning && appearance.showsSelectionPopup && activeEligibleBundleIdentifier != nil
         if shouldMonitorHost {
             guard hostGestureMonitor == nil else { return }
             hostGestureMonitor = eventMonitor.addGlobalMonitor(matching: Self.hostGestureEventMask) { [weak self] event in
@@ -1225,7 +1730,7 @@ public final class SelectionPopupController {
             if visibleLocalKeyDownMonitor == nil {
                 visibleLocalKeyDownMonitor = eventMonitor.addLocalMonitor(matching: .keyDown) { [weak self] event in
                     if let self, self.isVisible {
-                        self.handleGlobalKeyDown(event)
+                        self.handleLocalKeyDown(event)
                     }
                 }
             }
@@ -1267,6 +1772,9 @@ public final class SelectionPopupController {
             handleGlobalLeftMouseUp(event)
         case .scrollWheel:
             guard phase != .saving else { return }
+            if placePopoverPanel.isVisible && placePopoverPanel.interactiveFrame.contains(mouseLocationProvider()) {
+                return
+            }
             if phase == .hidden && !panel.isVisible && probeTask == nil && holdTask == nil {
                 return
             }
@@ -1292,7 +1800,8 @@ public final class SelectionPopupController {
 
     private func handleGlobalMouseDown(_ event: NSEvent) {
         let location = mouseLocationProvider()
-        if panel.isVisible && panel.interactiveFrame.contains(location) {
+        if (panel.isVisible && panel.interactiveFrame.contains(location))
+            || (placePopoverPanel.isVisible && placePopoverPanel.interactiveFrame.contains(location)) {
             return
         }
         if phase != .saving {
@@ -1337,7 +1846,14 @@ public final class SelectionPopupController {
             return
         }
         if NSApplication.shared.windows.contains(where: { window in
-            window.isVisible && (window === panel ? panel.interactiveFrame.contains(location) : window.frame.contains(location))
+            guard window.isVisible else { return false }
+            if window === panel {
+                return panel.interactiveFrame.contains(location)
+            }
+            if window === placePopoverPanel {
+                return placePopoverPanel.interactiveFrame.contains(location)
+            }
+            return window.frame.contains(location)
         }) {
             return
         }
@@ -1348,57 +1864,75 @@ public final class SelectionPopupController {
             return
         }
         guard let frontmost = frontmostApplicationProvider(),
-              let host = SelectionPopupHost(bundleIdentifier: frontmost.bundleIdentifier) else {
+              let bundleID = frontmost.bundleIdentifier,
+              SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: appearance.selectionPopupScope) else {
             if phase != .saving {
                 hideImmediately()
             }
             return
         }
 
-        if onProbeTriggeredForTesting?(sample, frontmost.pid, host) == true {
+        if let onAny = onAnyProbeTriggeredForTesting, onAny(sample, frontmost.pid, bundleID) {
             return
         }
-        scheduleProbe(sample: sample, targetPID: frontmost.pid, host: host)
+        if let legacyHost = SelectionPopupHost(bundleIdentifier: bundleID),
+           onProbeTriggeredForTesting?(sample, frontmost.pid, legacyHost) == true {
+            return
+        }
+        scheduleProbe(sample: sample, targetPID: frontmost.pid, bundleIdentifier: bundleID)
     }
 
     private func scheduleProbe(
         sample: SelectionGestureEvaluator.Sample,
         targetPID: pid_t,
-        host: SelectionPopupHost
+        bundleIdentifier: String
     ) {
         cancelPendingProbe()
+        let generation = probeGeneration
+        let runner = quickProbeRunner
         probeTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(45))
+                try await Task.sleep(nanoseconds: Self.probeDebounceNanoseconds)
             } catch {
                 return
             }
-            var outcome: SelectionPopupAXProbe.Outcome = .none
-            for attempt in 0..<3 {
-                guard let self, !Task.isCancelled, self.appearance.showsSelectionPopup else { return }
-                guard let active = self.frontmostApplicationProvider(),
-                      active.pid == targetPID,
-                      SelectionPopupHost(bundleIdentifier: active.bundleIdentifier) == host else {
-                    return
-                }
-                let primaryHeight = SelectionPopupLayout.primaryScreenHeight()
-                outcome = SelectionPopupAXProbe.probe(
-                    pid: targetPID,
-                    host: host,
-                    sample: sample,
-                    primaryScreenHeight: primaryHeight
-                )
-                guard case .warmingUp = outcome, attempt < 2 else {
-                    break
-                }
-                do {
-                    try await Task.sleep(for: .milliseconds(120))
-                } catch {
-                    return
+            guard let self,
+                  !Task.isCancelled,
+                  self.probeGeneration == generation,
+                  self.appearance.showsSelectionPopup else {
+                return
+            }
+            guard let active = self.frontmostApplicationProvider(),
+                  active.pid == targetPID,
+                  active.bundleIdentifier == bundleIdentifier,
+                  SelectionPopupHostPolicy.isEligible(
+                      bundleIdentifier: bundleIdentifier,
+                      scope: self.appearance.selectionPopupScope
+                  ) else {
+                return
+            }
+            let primaryHeight = SelectionPopupLayout.primaryScreenHeight()
+            let mouseUp = sample.mouseUpPoint
+            let mouseDown = sample.mouseDownPoint
+
+            let probeResult: AXQuickSelectionProbe.Result? = await withCheckedContinuation { continuation in
+                AXQuickSelectionProbe.queue.async {
+                    let result = runner(targetPID, mouseUp, mouseDown, primaryHeight)
+                    continuation.resume(returning: result)
                 }
             }
-            guard let self, !Task.isCancelled, self.appearance.showsSelectionPopup else { return }
-            guard case .matched(let result) = outcome else {
+
+            guard !Task.isCancelled,
+                  self.probeGeneration == generation,
+                  self.appearance.showsSelectionPopup else {
+                return
+            }
+            guard let stillActive = self.frontmostApplicationProvider(),
+                  stillActive.pid == targetPID,
+                  stillActive.bundleIdentifier == bundleIdentifier else {
+                return
+            }
+            guard let result = probeResult else {
                 if self.phase != .saving {
                     self.hideImmediately()
                 }
@@ -1412,7 +1946,7 @@ public final class SelectionPopupController {
             }
             self.anchorPID = targetPID
             self.anchorSelectionRect = result.selectionRect
-            self.anchorVerticalPlacement = host.preferredVerticalPlacement
+            self.anchorVerticalPlacement = SelectionPopupHostPolicy.preferredVerticalPlacement(for: bundleIdentifier)
             if sample.mouseUpPoint == .zero, let rect = result.selectionRect {
                 self.anchorReleasePoint = CGPoint(x: rect.midX, y: rect.midY)
             } else {
@@ -1427,8 +1961,38 @@ public final class SelectionPopupController {
         }
     }
 
+    private func handleLocalKeyDown(_ event: NSEvent) {
+        guard phase != .saving else { return }
+        if placePopoverPanel.isVisible {
+            if let fieldEditor = placePopoverPanel.firstResponder as? NSTextView,
+               fieldEditor.hasMarkedText() {
+                return
+            }
+            switch event.keyCode {
+            case 53: // Escape
+                closePlacePopover()
+                rerenderPanel()
+            case 126: // Up arrow
+                placePopoverPanel.model.moveHighlight(delta: -1)
+            case 125: // Down arrow
+                placePopoverPanel.model.moveHighlight(delta: 1)
+            default:
+                break
+            }
+            return
+        }
+        handleGlobalKeyDown(event)
+    }
+
     private func handleGlobalKeyDown(_ event: NSEvent) {
         guard phase != .saving else { return }
+        if placePopoverPanel.isVisible {
+            if event.keyCode == 53 {
+                closePlacePopover()
+                rerenderPanel()
+            }
+            return
+        }
         if shortcuts.state(for: .captureSelection) == .active,
            let captureShortcut = shortcuts.shortcut(for: .captureSelection),
            KeyboardShortcuts.Shortcut(event: event) == captureShortcut {
@@ -1453,7 +2017,7 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalKeyUp(_ event: NSEvent) {
-        guard appearance.showsSelectionPopup else { return }
+        guard appearance.showsSelectionPopup, !placePopoverPanel.isVisible else { return }
         guard SelectionGestureEvaluator.isKeyboardSelectionNavigationKey(
             keyCode: event.keyCode,
             modifierFlags: event.modifierFlags
@@ -1461,7 +2025,11 @@ public final class SelectionPopupController {
             return
         }
         guard let frontmost = frontmostApplicationProvider(),
-              let host = SelectionPopupHost(bundleIdentifier: frontmost.bundleIdentifier) else {
+              let bundleID = frontmost.bundleIdentifier,
+              SelectionPopupHostPolicy.isEligible(
+                  bundleIdentifier: bundleID,
+                  scope: appearance.selectionPopupScope
+              ) else {
             return
         }
         let sample = SelectionGestureEvaluator.Sample(
@@ -1470,25 +2038,24 @@ public final class SelectionPopupController {
             clickCount: 1,
             modifierFlags: event.modifierFlags
         )
-        if onProbeTriggeredForTesting?(sample, frontmost.pid, host) == true {
+        if let onAny = onAnyProbeTriggeredForTesting, onAny(sample, frontmost.pid, bundleID) {
             return
         }
-        scheduleProbe(sample: sample, targetPID: frontmost.pid, host: host)
+        if let legacyHost = SelectionPopupHost(bundleIdentifier: bundleID),
+           onProbeTriggeredForTesting?(sample, frontmost.pid, legacyHost) == true {
+            return
+        }
+        scheduleProbe(sample: sample, targetPID: frontmost.pid, bundleIdentifier: bundleID)
     }
 
     private func setPhase(_ nextPhase: SelectionPopupPhase) {
         holdTask?.cancel()
         holdTask = nil
-        phase = nextPhase
-        panel.render(
-            phase: nextPhase,
-            language: language,
-            selectionRect: anchorSelectionRect,
-            releasePoint: anchorReleasePoint,
-            verticalPlacement: anchorVerticalPlacement
-        ) { [weak self] in
-            self?.handleCapsuleClick()
+        if !nextPhase.isInteractive {
+            closePlacePopover()
         }
+        phase = nextPhase
+        rerenderPanel()
         syncVisiblePanelMonitors()
     }
 
@@ -1506,6 +2073,7 @@ public final class SelectionPopupController {
     }
 
     private func cancelPendingProbe() {
+        probeGeneration &+= 1
         probeTask?.cancel()
         probeTask = nil
     }
@@ -1516,11 +2084,16 @@ public final class SelectionPopupController {
         guard trackedGeneration == observationGeneration else { return }
         withObservationTracking {
             _ = appearance.showsSelectionPopup
+            _ = appearance.selectionPopupScope
+            _ = appearance.captureDefaults.defaultPlace
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning, trackedGeneration == self.observationGeneration else { return }
                 if self.appearance.showsSelectionPopup {
                     self.syncFrontmostHostAndMonitors(warmUpAccessibility: true)
+                    if self.phase.isInteractive && self.panel.isVisible {
+                        self.rerenderPanel()
+                    }
                 } else {
                     self.removeHostGestureMonitor()
                     self.gestureEvaluator.reset()

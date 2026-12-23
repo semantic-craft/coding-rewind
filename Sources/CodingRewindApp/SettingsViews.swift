@@ -428,6 +428,46 @@ public struct SettingsRootView: View {
                     .toggleStyle(.switch)
                     .accessibilityIdentifier(AXID.Settings.selectionPopup)
                 }
+                Divider()
+                SettingsRow(
+                    SelectionPopupStrings.scopeTitle(in: lang),
+                    help: SelectionPopupStrings.scopeHelp(appearance.selectionPopupScope, in: lang)
+                ) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { appearance.selectionPopupScope },
+                            set: { appearance.setSelectionPopupScope($0) }
+                        )
+                    ) {
+                        ForEach(SelectionPopupScope.allCases) { scope in
+                            Text(SelectionPopupStrings.scopeOptionTitle(scope, in: lang))
+                                .tag(scope)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(minWidth: 180)
+                    .disabled(!appearance.showsSelectionPopup)
+                    .accessibilityLabel(SelectionPopupStrings.scopeTitle(in: lang))
+                    .accessibilityIdentifier(AXID.Settings.selectionPopupScope)
+                }
+                Divider()
+                SettingsRow(
+                    SelectionPopupStrings.chatGPTWebBacklinkTitle(in: lang),
+                    help: SelectionPopupStrings.chatGPTWebBacklinkHelp(in: lang)
+                ) {
+                    Toggle(
+                        SelectionPopupStrings.chatGPTWebBacklinkTitle(in: lang),
+                        isOn: Binding(
+                            get: { appearance.capturesChatGPTWebBacklink },
+                            set: { appearance.setCapturesChatGPTWebBacklink($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier(AXID.Settings.chatGPTWebBacklink)
+                }
             }
             CaptureSettingsView(coordinator: coordinator, appearance: appearance)
             SettingsSection(lang == .zhHans ? "浏览器采集" : "Browser Capture") {

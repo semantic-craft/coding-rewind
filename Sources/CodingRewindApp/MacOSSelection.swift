@@ -9,9 +9,23 @@ import Foundation
 
 public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
     private let fallbackApplicationProvider: (@MainActor @Sendable () -> NSRunningApplication?)?
+    private let allowInteractiveBacklinkProvider: @MainActor @Sendable () -> Bool
 
-    public init(fallbackApplicationProvider: (@MainActor @Sendable () -> NSRunningApplication?)? = nil) {
+    public init(
+        fallbackApplicationProvider: (@MainActor @Sendable () -> NSRunningApplication?)? = nil,
+        allowInteractiveBacklinkProvider: @escaping @MainActor @Sendable () -> Bool
+    ) {
         self.fallbackApplicationProvider = fallbackApplicationProvider
+        self.allowInteractiveBacklinkProvider = allowInteractiveBacklinkProvider
+    }
+
+    public init(
+        fallbackApplicationProvider: (@MainActor @Sendable () -> NSRunningApplication?)? = nil
+    ) {
+        self.init(
+            fallbackApplicationProvider: fallbackApplicationProvider,
+            allowInteractiveBacklinkProvider: { false }
+        )
     }
 
     @MainActor
@@ -30,17 +44,21 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
         let bundleID = app.bundleIdentifier ?? "unknown.bundle"
         let appName = app.localizedName ?? "macOS"
         let appElement = AXUIElementCreateApplication(targetPID)
-        if bundleID == AppBundleID.antigravity {
-            _ = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        } else if AppBundleID.isChatGPTDesktop(bundleID) {
-            _ = AXSupport.value(appElement, "AXEnhancedUserInterface")
-            for _ in 0..<3 {
-                if let window = AXSupport.focusedWindow(appElement),
-                   ChatGPTWebAreaClassification.findShellWebArea(in: window) != nil {
-                    break
+        AXSupport.setMessagingTimeout(appElement, seconds: AXSupport.captureMessagingTimeout)
+        if bundleID == AppBundleID.antigravity || AppBundleID.isChatGPTDesktop(bundleID) {
+            let freshlyWarmed = AXSupport.ensureManualAccessibilityForCapture(
+                pid: targetPID,
+                bundleIdentifier: bundleID
+            )
+            if freshlyWarmed && AppBundleID.isChatGPTDesktop(bundleID) {
+                for _ in 0..<2 {
+                    if let window = AXSupport.focusedWindow(appElement),
+                       ChatGPTWebAreaClassification.findShellWebArea(in: window) != nil {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(40))
+                    guard !Task.isCancelled else { break }
                 }
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled else { break }
             }
         }
         let initialWindow = AXSupport.focusedWindow(appElement)
@@ -119,12 +137,16 @@ public struct MacOSAccessibilitySelectionCapturer: SelectionCapturing {
         }
         var backlink: URL?
         if let nativeObservation {
+            let allowInteractiveMenu = nativeObservation.host == .chatGPT
+                ? allowInteractiveBacklinkProvider()
+                : true
             backlink = await NativeChatBacklink.resolve(
                 host: nativeObservation.host,
                 bundleIdentifier: bundleID,
                 documentURL: documentURL,
                 application: appElement,
-                observation: nativeObservation
+                observation: nativeObservation,
+                allowInteractiveMenuCapture: allowInteractiveMenu
             )
         }
         let nativeChat = nativeObservation?.result(app: appElement, selectedText: finalSelection, backlink: backlink)
