@@ -514,6 +514,7 @@ struct SelectionPopupTests {
                 .init(
                     id: "chatWebArea",
                     role: "AXWebArea",
+                    markerSelectedText: "draft prompt",
                     markerBounds: markerRect,
                     children: [
                         .init(
@@ -544,7 +545,7 @@ struct SelectionPopupTests {
                                 )
                             ]
                         ),
-                        // Composer (ProseMirror)
+                        // Composer (ProseMirror) with active selection
                         .init(
                             id: "composer",
                             role: kAXTextAreaRole,
@@ -559,6 +560,20 @@ struct SelectionPopupTests {
                                     hasEditableAncestor: true
                                 )
                             ]
+                        ),
+                        // Composer (ProseMirror) with empty caret (no selection)
+                        .init(
+                            id: "composerEmptyCaret",
+                            role: kAXTextAreaRole,
+                            domClasses: ["ProseMirror"],
+                            selectedTextRangeLength: 0,
+                            isValueSettable: true,
+                            hasEditableAncestor: true
+                        ),
+                        // Outer non-editable wrapper around composer (e.g. user drags out of composer slightly)
+                        .init(
+                            id: "composerOuterGroup",
+                            role: kAXGroupRole
                         ),
                         // Sidebar navigation
                         .init(
@@ -636,15 +651,26 @@ struct SelectionPopupTests {
             ) == nil
         )
 
-        // Redesigned ChatGPT prose matches even when focus remains in ProseMirror composer!
+        // Redesigned ChatGPT prose matches when focus sits in ProseMirror composer with empty caret
         let chatResult = AXQuickSelectionProbe.evaluate(
             hitUpOutcome: .element(tree.node("chatProse")),
-            focused: tree.node("composerText"),
+            focused: tree.node("composerEmptyCaret"),
             isPointerSample: true,
             primaryScreenHeight: 900,
             using: tree
         )
         #expect(chatResult == .init(selectionRect: markerRect))
+
+        // Dragging inside ProseMirror composer and releasing slightly outside onto a non-editable
+        // outer AXGroup must NOT leak the composer's webArea selection as a conversation popup!
+        let composerDragOut = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("composerOuterGroup")),
+            focused: tree.node("composerText"),
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(composerDragOut == nil)
 
         // Read-only cm-content code block is allowed despite hasEditableAncestor=true
         let codeResult = AXQuickSelectionProbe.evaluate(

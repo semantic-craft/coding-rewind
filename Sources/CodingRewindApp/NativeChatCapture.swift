@@ -338,66 +338,153 @@ enum NativeChatAXCapture {
         maxNodes: Int,
         budget: TraversalBudget
     ) -> RenderedBody? {
-        let reader = LiveAXNodeReader.shared
-        let nodeBudget = min(maxNodes, 256)
-        let descendants = AXTreeTraversal.nativeChatDescendants(
-            from: node,
-            excludingWebAreas: true,
-            using: reader,
-            maxDepth: min(budget.maxDepth, 24),
-            maxNodes: nodeBudget,
-            shouldStop: { budget.isTimeExceeded() }
-        )
-        let hasEditor = descendants.contains { ChatGPTAX.isCodeEditor($0, using: reader) }
-        guard hasEditor else {
-            return renderedText(bodies: [node], area: area).map {
-                RenderedBody(text: $0, contextText: $0, codeBlocks: [], visitedNodes: descendants.count)
+        renderBodyTree(
+            node: node,
+            using: LiveAXNodeReader.shared,
+            maxNodes: maxNodes,
+            budget: budget,
+            nowProvider: { .now },
+            renderPlainText: { element in
+                renderedText(bodies: [element], area: area)
             }
+        )
+    }
+
+    private enum SubtreeRenderResult {
+        case plainProse
+        case containsCode(text: String, contextText: String, codeBlocks: [String])
+    }
+
+    /// Single-pass recursive body renderer that avoids redundant subtree scans while preserving
+    /// `cm-line` code blocks even in large (>150 node) messages within the shared traversal budget.
+    package static func renderBodyTree<Reader: AXNodeReading>(
+        node: Reader.Node,
+        using reader: Reader,
+        maxNodes: Int,
+        budget: TraversalBudget,
+        nowProvider: () -> ContinuousClock.Instant = { .now },
+        renderPlainText: (Reader.Node) -> String?
+    ) -> RenderedBody? {
+        let nodeBudget = max(1, maxNodes)
+        let maxSubtreeDepth = min(budget.maxDepth, 32)
+        let skippedRoles: Set<String> = [kAXOutlineRole, kAXMenuBarRole, kAXTextFieldRole]
+        var visited = 0
+
+        func budgetExceeded() -> Bool {
+            if visited >= nodeBudget { return true }
+            if visited & 31 == 0, budget.isTimeExceeded(now: nowProvider()) { return true }
+            return false
         }
 
-        var localVisited = descendants.count
-        func renderSubtree(_ current: AXUIElement, depth: Int) -> RenderedBody? {
-            guard depth < min(budget.maxDepth, 24), !budget.isTimeExceeded() else { return nil }
-            let subtreeNodes = AXTreeTraversal.nativeChatDescendants(
-                from: current,
-                excludingWebAreas: true,
-                using: reader,
-                maxDepth: min(budget.maxDepth, 20),
-                maxNodes: max(1, nodeBudget - localVisited),
-                shouldStop: { budget.isTimeExceeded() }
-            )
-            localVisited += subtreeNodes.count
-            if ChatGPTSurfaceClassification.isCodeSurface(domClasses: reader.domClasses(of: current)),
-               let editor = subtreeNodes.first(where: { ChatGPTAX.isCodeEditor($0, using: reader) }),
-               let code = ChatGPTAX.codeBlock(fromEditor: editor, using: reader) {
-                return RenderedBody(
+        func findFirstCodeEditor(in root: Reader.Node, depth: Int) -> Reader.Node? {
+            guard depth < maxSubtreeDepth, !budgetExceeded() else { return nil }
+            visited += 1
+            let role = reader.role(of: root)
+            if role == "AXWebArea" { return nil }
+            if let role, skippedRoles.contains(role) { return nil }
+            if ChatGPTAX.isCodeEditor(root, using: reader) {
+                return root
+            }
+            if role == kAXButtonRole || role == kAXTextAreaRole {
+                return nil
+            }
+            for child in reader.children(of: root) {
+                if let found = findFirstCodeEditor(in: child, depth: depth + 1) {
+                    return found
+                }
+                if budgetExceeded() { break }
+            }
+            return nil
+        }
+
+        func visit(_ current: Reader.Node, depth: Int) -> SubtreeRenderResult {
+            guard depth < maxSubtreeDepth, !budgetExceeded() else {
+                return .plainProse
+            }
+            visited += 1
+            let role = reader.role(of: current)
+            if role == "AXWebArea" { return .plainProse }
+            if let role, skippedRoles.contains(role) { return .plainProse }
+
+            if ChatGPTAX.isCodeEditor(current, using: reader),
+               let code = ChatGPTAX.codeBlock(fromEditor: current, using: reader) {
+                return .containsCode(
                     text: code.text,
                     contextText: NativeSelectionMarkdown.codeBlock(code.text),
-                    codeBlocks: [code.text],
-                    visitedNodes: 0
+                    codeBlocks: [code.text]
                 )
             }
-            guard subtreeNodes.contains(where: { ChatGPTAX.isCodeEditor($0, using: reader) }) else {
-                return renderedText(bodies: [current], area: area).map {
-                    RenderedBody(text: $0, contextText: $0)
+
+            if ChatGPTSurfaceClassification.isCodeSurface(domClasses: reader.domClasses(of: current)),
+               let editor = findFirstCodeEditor(in: current, depth: depth + 1),
+               let code = ChatGPTAX.codeBlock(fromEditor: editor, using: reader) {
+                return .containsCode(
+                    text: code.text,
+                    contextText: NativeSelectionMarkdown.codeBlock(code.text),
+                    codeBlocks: [code.text]
+                )
+            }
+
+            if role == kAXButtonRole || role == kAXTextAreaRole {
+                return .plainProse
+            }
+
+            let children = reader.children(of: current)
+            guard !children.isEmpty else {
+                return .plainProse
+            }
+
+            var childResults: [(node: Reader.Node, result: SubtreeRenderResult)] = []
+            var anyCode = false
+            for child in children {
+                let res = visit(child, depth: depth + 1)
+                if case .containsCode = res {
+                    anyCode = true
+                }
+                childResults.append((child, res))
+                if budgetExceeded() { break }
+            }
+
+            guard anyCode else {
+                return .plainProse
+            }
+
+            var texts: [String] = []
+            var contexts: [String] = []
+            var codeBlocks: [String] = []
+            for item in childResults {
+                switch item.result {
+                case .containsCode(let text, let contextText, let blocks):
+                    if !text.isEmpty { texts.append(text) }
+                    if !contextText.isEmpty { contexts.append(contextText) }
+                    codeBlocks.append(contentsOf: blocks)
+                case .plainProse:
+                    if let plain = renderPlainText(item.node), !plain.isEmpty {
+                        texts.append(plain)
+                        contexts.append(plain)
+                    }
                 }
             }
-            let parts = reader.children(of: current).compactMap { renderSubtree($0, depth: depth + 1) }
-            return RenderedBody(
-                text: parts.map(\.text).joined(separator: "\n\n"),
-                contextText: parts.map(\.contextText).joined(separator: "\n\n"),
-                codeBlocks: parts.flatMap(\.codeBlocks),
-                visitedNodes: 0
+            return .containsCode(
+                text: texts.joined(separator: "\n\n"),
+                contextText: contexts.joined(separator: "\n\n"),
+                codeBlocks: codeBlocks
             )
         }
 
-        guard let rendered = renderSubtree(node, depth: 0) else { return nil }
-        return RenderedBody(
-            text: rendered.text,
-            contextText: rendered.contextText,
-            codeBlocks: rendered.codeBlocks,
-            visitedNodes: localVisited
-        )
+        switch visit(node, depth: 0) {
+        case .plainProse:
+            return renderPlainText(node).map {
+                RenderedBody(text: $0, contextText: $0, codeBlocks: [], visitedNodes: visited)
+            }
+        case .containsCode(let text, let contextText, let codeBlocks):
+            return RenderedBody(
+                text: text,
+                contextText: contextText,
+                codeBlocks: codeBlocks,
+                visitedNodes: visited
+            )
+        }
     }
 
     private static func renderedText(bodies: [AXUIElement], area: AXUIElement) -> String? {

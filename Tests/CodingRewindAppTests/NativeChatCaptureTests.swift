@@ -256,4 +256,72 @@ struct NativeChatCaptureTests {
         #expect(timeCapped.hitBudgetLimit)
         #expect(timeCapped.messages.isEmpty)
     }
+
+    @Test("ChatGPT single-pass renderBodyTree preserves cm-line code blocks in >150 node messages without double scanning")
+    @MainActor
+    func chatGPTLargeMessageCodeBlockPreservedInSinglePass() throws {
+        // Build >160 prose nodes before a CodeSurface + cm-content code block so any redundant
+        // second scan over a 256-node cap would truncate before reaching the code editor.
+        let proseChildren: [InMemoryAXTree.Spec] = (0..<160).map { idx in
+            .init(id: "p-\(idx)", role: kAXStaticTextRole, valueText: "Line \(idx)")
+        }
+        let tree = InMemoryAXTree(root: .init(
+            id: "msgBody",
+            role: kAXGroupRole,
+            children: [
+                .init(id: "proseWrapper", role: kAXGroupRole, valueText: "Intro summary", children: proseChildren),
+                .init(
+                    id: "codeSurface",
+                    role: kAXGroupRole,
+                    domClasses: ["CodeSurface-abc"],
+                    children: [
+                        .init(id: "copyBtn", role: kAXButtonRole, title: "Copy code"),
+                        .init(
+                            id: "codeEditor",
+                            role: kAXTextAreaRole,
+                            title: "Edit code",
+                            domClasses: ["cm-content"],
+                            children: [
+                                .init(
+                                    id: "cmLine1",
+                                    role: kAXGroupRole,
+                                    domClasses: ["cm-line"],
+                                    children: [
+                                        .init(id: "tok1", role: kAXStaticTextRole, valueText: "let "),
+                                        .init(id: "tok2", role: kAXStaticTextRole, valueText: "x = 1")
+                                    ]
+                                ),
+                                .init(id: "cmLine2", role: kAXGroupRole, domClasses: ["cm-line"]),
+                                .init(
+                                    id: "cmLine3",
+                                    role: kAXGroupRole,
+                                    domClasses: ["cm-line"],
+                                    children: [
+                                        .init(id: "tok3", role: kAXStaticTextRole, valueText: "    print(x)")
+                                    ]
+                                )
+                            ]
+                        )
+                    ]
+                )
+            ]
+        ))
+
+        let budget = NativeChatAXCapture.TraversalBudget(maxDepth: 48, maxNodes: 1_200, timeBudget: .seconds(5))
+        let rendered = try #require(NativeChatAXCapture.renderBodyTree(
+            node: tree.root,
+            using: tree,
+            maxNodes: 256,
+            budget: budget,
+            renderPlainText: { tree.valueText(of: $0) }
+        ))
+
+        let expectedCode = "let x = 1\n\n    print(x)"
+        #expect(rendered.codeBlocks == [expectedCode])
+        #expect(rendered.text == "Intro summary\n\n\(expectedCode)")
+        #expect(rendered.contextText == "Intro summary\n\n```\n\(expectedCode)\n```")
+        // Single pass visits ~165 nodes (well under 200, never double-counted past 256).
+        #expect(rendered.visitedNodes > 160)
+        #expect(rendered.visitedNodes < 200)
+    }
 }

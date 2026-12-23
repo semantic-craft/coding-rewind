@@ -438,21 +438,29 @@ package struct AXQuickSelectionProbe: Sendable {
             hitUp = nil
         }
 
+        let focusedIsDisallowed = focused.map { isDisallowedElement($0, using: reader) } ?? false
+
         if let hitUp {
             guard !isDisallowedElement(hitUp, using: reader) else {
                 return nil
             }
-        } else if !isPointerSample {
-            guard let focused, !isDisallowedElement(focused, using: reader) else {
+            // If focus is in an editable/secure control that itself holds a non-empty selection
+            // (e.g. user dragged inside a ProseMirror composer and released slightly outside onto
+            // a surrounding non-editable AXGroup), do not treat the composer's webArea selection
+            // as selectable conversation prose. An empty caret in the composer still allows
+            // selecting non-editable prose elsewhere in the window.
+            if focusedIsDisallowed, hasNonEmptySelection(on: focused, using: reader) {
                 return nil
             }
-        } else if let focused, isDisallowedElement(focused, using: reader) {
+        } else if !isPointerSample {
+            guard focused != nil, !focusedIsDisallowed else {
+                return nil
+            }
+        } else if focusedIsDisallowed {
             return nil
         }
 
-        let usableFocused: Reader.Node? = focused.flatMap {
-            isDisallowedElement($0, using: reader) ? nil : $0
-        }
+        let usableFocused: Reader.Node? = focusedIsDisallowed ? nil : focused
 
         let webArea = nearestWebArea(of: hitUp, using: reader)
             ?? nearestWebArea(of: usableFocused, using: reader)
