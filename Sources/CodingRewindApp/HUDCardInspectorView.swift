@@ -185,9 +185,12 @@ struct HUDCardInspectorView: View {
                                         .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                                 }
                                 ForEach(card.keywords.prefix(5), id: \.self) { keyword in
-                                    Text("#\(keyword)")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                    let normalized = keyword.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" })
+                                    if !normalized.isEmpty {
+                                        Text("#\(normalized)")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }

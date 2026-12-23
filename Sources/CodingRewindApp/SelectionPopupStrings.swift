@@ -59,8 +59,8 @@ enum SelectionPopupStrings {
 
     static func createProjectRow(title: String, in language: AppLanguage) -> String {
         switch language {
-        case .zhHans: return "+ 新建项目“\(title)”"
-        case .en: return "+ New Project \"\(title)\""
+        case .zhHans: return "新建项目“\(title)”"
+        case .en: return "New Project \"\(title)\""
         }
     }
 
