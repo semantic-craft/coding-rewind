@@ -175,24 +175,34 @@ struct HUDCardInspectorView: View {
                                 .textSelection(.enabled)
                         }
 
-                        if !card.places.isEmpty || !card.keywords.isEmpty {
-                            HStack(spacing: 5) {
-                                ForEach(card.places, id: \.self) { ref in
-                                    Text(placeTitle(ref))
-                                        .font(.system(size: 10, weight: .medium))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                }
-                                ForEach(card.keywords.prefix(5), id: \.self) { keyword in
-                                    let normalized = keyword.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" })
-                                    if !normalized.isEmpty {
-                                        Text("#\(normalized)")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
+                        if !card.places.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(card.places, id: \.self) { ref in
+                                        Text(placeTitle(ref))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: 200, alignment: .leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                                     }
                                 }
                             }
+                        }
+
+                        let formattedKeywords = card.keywords.prefix(5).compactMap { keyword -> String? in
+                            let normalized = keyword.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" })
+                            return normalized.isEmpty ? nil : "#\(normalized)"
+                        }.joined(separator: "  ")
+                        if !formattedKeywords.isEmpty {
+                            Text(formattedKeywords)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         if !hasContextSummaryHeader {

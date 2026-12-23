@@ -12,71 +12,80 @@ struct HUDSectionBar: View {
 
     var body: some View {
         let projectPlaces = coordinator.activePlaces.filter { $0.ref.kind == .project }
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach([HUDSection.allHistory, .hot, .unplaced, .map], id: \.self) { section in
-                    let selected = !coordinator.isHUDSearching && isSelected(section)
-                    Button(AppStrings.hudSectionTitle(section, unplacedCount: coordinator.unplacedCount, in: language)) {
-                        coordinator.hudSection = section
-                        if section == .allHistory || section == .unplaced {
-                            coordinator.hydrateLibraryCacheIfNeeded()
-                        }
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
-                    )
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier(AXID.HUD.section(section))
-                }
-
-                if !projectPlaces.isEmpty {
-                    Divider()
-                        .frame(height: 14)
-                        .padding(.horizontal, 2)
-
-                    ForEach(projectPlaces.prefix(8), id: \.ref) { place in
-                        let selected = !coordinator.isHUDSearching && coordinator.hudSection == .place(place.ref)
-                        Button(place.title) {
-                            Task { @MainActor in
-                                if coordinator.hudSection == .place(place.ref) {
-                                    coordinator.hudSection = .allHistory
-                                } else {
-                                    await coordinator.showPlace(place.ref)
-                                }
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach([HUDSection.allHistory, .hot, .unplaced, .map], id: \.self) { section in
+                        let selected = !coordinator.isHUDSearching && isSelected(section)
+                        Button(AppStrings.hudSectionTitle(section, unplacedCount: coordinator.unplacedCount, in: language)) {
+                            coordinator.hudSection = section
+                            if section == .allHistory || section == .unplaced {
+                                coordinator.hydrateLibraryCacheIfNeeded()
                             }
                         }
                         .rewindButtonRole(.toolbar)
-                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.8))
+                        .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            Capsule().fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                            Capsule().fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
                         )
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier(AXID.HUD.scopePlace(place.ref.tag))
+                        .accessibilityIdentifier(AXID.HUD.section(section))
+                    }
+
+                    if !projectPlaces.isEmpty {
+                        Divider()
+                            .frame(height: 14)
+                            .padding(.horizontal, 2)
+
+                        ForEach(projectPlaces.prefix(8), id: \.ref) { place in
+                            let selected = !coordinator.isHUDSearching && coordinator.hudSection == .place(place.ref)
+                            Button {
+                                Task { @MainActor in
+                                    if coordinator.hudSection == .place(place.ref) {
+                                        coordinator.hudSection = .allHistory
+                                    } else {
+                                        await coordinator.showPlace(place.ref)
+                                    }
+                                }
+                            } label: {
+                                Text(place.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: 140, alignment: .leading)
+                            }
+                            .rewindButtonRole(.toolbar)
+                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.8))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                            )
+                            .help(place.title)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier(AXID.HUD.scopePlace(place.ref.tag))
+                        }
                     }
                 }
-
-                Button(AppStrings.createProjectChipTitle(in: language), action: onToggleCreatePlace)
-                    .rewindButtonRole(.toolbar)
-                    .font(.system(size: 11, weight: isCreatingPlace ? .semibold : .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(isCreatingPlace ? 0.65 : 0.32), lineWidth: 1)
-                            .background(Capsule().fill(Color.accentColor.opacity(isCreatingPlace ? 0.14 : 0.05)))
-                    )
-                    .accessibilityIdentifier(AXID.HUD.createPlace)
+                .padding(.vertical, 1)
             }
-            .padding(.vertical, 1)
+
+            Button(AppStrings.createProjectChipTitle(in: language), action: onToggleCreatePlace)
+                .rewindButtonRole(.toolbar)
+                .font(.system(size: 11, weight: isCreatingPlace ? .semibold : .medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .strokeBorder(Color.accentColor.opacity(isCreatingPlace ? 0.65 : 0.32), lineWidth: 1)
+                        .background(Capsule().fill(Color.accentColor.opacity(isCreatingPlace ? 0.14 : 0.05)))
+                )
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier(AXID.HUD.createPlace)
         }
     }
 
