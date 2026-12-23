@@ -730,6 +730,47 @@ struct AppShortcutsTests {
         #expect(executed[0].executable == "/usr/bin/tccutil")
         #expect(executed[0].arguments == ["reset", "Accessibility", "dev.codingrewind.app.qa"])
     }
+
+    @Test("SystemURLOpener.openAccessibilitySettings prefers ExtensionKit PrivacySecurity URL and falls back to legacy")
+    @MainActor
+    func accessibilitySettingsDeepLinkFallbackAndMacOS273Copy() {
+        var attempted: [String] = []
+        var activatedCount = 0
+        let firstOK = SystemURLOpener.openAccessibilitySettings(
+            opener: { url in
+                attempted.append(url.absoluteString)
+                return true
+            },
+            activateSystemSettings: { activatedCount += 1 }
+        )
+        #expect(firstOK)
+        #expect(attempted == ["x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"])
+        #expect(activatedCount == 1)
+
+        attempted.removeAll()
+        activatedCount = 0
+        let fallbackOK = SystemURLOpener.openAccessibilitySettings(
+            opener: { url in
+                attempted.append(url.absoluteString)
+                return url.absoluteString.contains("com.apple.preference.security")
+            },
+            activateSystemSettings: { activatedCount += 1 }
+        )
+        #expect(fallbackOK)
+        #expect(attempted == [
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ])
+        #expect(activatedCount == 1)
+
+        let v273 = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        let v272 = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 0)
+        #expect(AppStrings.usesSystemProtectionOverridePane(osVersion: v273))
+        #expect(!AppStrings.usesSystemProtectionOverridePane(osVersion: v272))
+        #expect(AppStrings.accessibilityDescription(isTrusted: false, in: .zhHans, osVersion: v273).contains("系统与App保护覆盖"))
+        #expect(AppStrings.accessibilityDescription(isTrusted: false, in: .en, osVersion: v273).contains("System & App Protection Override"))
+        #expect(!AppStrings.accessibilityDescription(isTrusted: false, in: .en, osVersion: v272).contains("System & App Protection Override"))
+    }
 }
 
 private actor ImmediateAppSelectionCapturer: SelectionCapturing {

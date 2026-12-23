@@ -166,6 +166,10 @@ public enum L10n {
             case .originalBusy:
                 return "原件正在同步或删除，请稍后再试。"
             case .accessibilityPermissionDenied:
+                let os = ProcessInfo.processInfo.operatingSystemVersion
+                if os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3) {
+                    return "请在“系统设置 → 隐私与安全性 → 系统与App保护覆盖”（System & App Protection Override）中添加并允许 Coding Rewind 读取所选文本。"
+                }
                 return "请在系统设置的“辅助功能”中允许 Coding Rewind 读取所选文本。"
             case .noFrontmostApplication:
                 return "未找到当前应用的窗口。"
@@ -201,6 +205,10 @@ public enum L10n {
             case .originalBusy:
                 return "An original is syncing or being deleted. Try again shortly."
             case .accessibilityPermissionDenied:
+                let os = ProcessInfo.processInfo.operatingSystemVersion
+                if os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3) {
+                    return "Allow Coding Rewind in System Settings > Privacy & Security > System & App Protection Override (not Accessibility) to read selected text."
+                }
                 return "Allow Coding Rewind in System Settings > Privacy & Security > Accessibility to read selected text."
             case .noFrontmostApplication:
                 return "Could not find an active window in the frontmost app."

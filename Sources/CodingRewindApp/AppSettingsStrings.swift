@@ -482,10 +482,22 @@ extension AppStrings {
         }
     }
 
-    static func accessibilitySectionTitle(in language: AppLanguage) -> String {
-        switch language {
-        case .zhHans: return "辅助功能"
-        case .en: return "Accessibility"
+    static func usesSystemProtectionOverridePane(
+        osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> Bool {
+        osVersion.majorVersion > 27 || (osVersion.majorVersion == 27 && osVersion.minorVersion >= 3)
+    }
+
+    static func accessibilitySectionTitle(
+        in language: AppLanguage,
+        osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> String {
+        let isOverridePane = usesSystemProtectionOverridePane(osVersion: osVersion)
+        switch (language, isOverridePane) {
+        case (.zhHans, true): return "辅助功能（系统与 App 保护覆盖）"
+        case (.zhHans, false): return "辅助功能"
+        case (.en, true): return "Accessibility (System & App Protection Override)"
+        case (.en, false): return "Accessibility"
         }
     }
 
@@ -531,16 +543,29 @@ extension AppStrings {
         }
     }
 
-    static func accessibilityDescription(isTrusted: Bool, in language: AppLanguage) -> String {
+    static func accessibilityDescription(
+        isTrusted: Bool,
+        in language: AppLanguage,
+        osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> String {
+        let isOverridePane = usesSystemProtectionOverridePane(osVersion: osVersion)
         switch language {
         case .zhHans:
-            return isTrusted
-                ? "已授权，可读取其他应用中所选的文本。"
-                : "未授权，需要在系统设置中允许读取其他应用的所选文本。若升级后系统设置中已开启但仍未生效，点击“重置失效授权…”可清除旧版本的失效签名记录。"
+            if isTrusted {
+                return "已授权，可读取其他应用中所选的文本。"
+            }
+            if isOverridePane {
+                return "未授权。macOS 27.3+ 已将此项更名为“隐私与安全性 → 系统与App保护覆盖”（英文：System & App Protection Override，并非“无障碍 / Accessibility”）。点击“前往系统设置…”可直达该页；若列表中没有 Coding Rewind，请点左下角“+”添加 /Applications/CodingRewind.app 并开启控制权限。"
+            }
+            return "未授权，需要在系统设置中允许读取其他应用的所选文本。若升级后系统设置中已开启但仍未生效，点击“重置失效授权…”可清除旧版本的失效签名记录。"
         case .en:
-            return isTrusted
-                ? "Granted. Coding Rewind can read selected text in supported apps."
-                : "Not granted. Allow Coding Rewind in System Settings > Accessibility. If already toggled on after an update, click \"Reset Stale Approval…\" to clear outdated code-signature entries."
+            if isTrusted {
+                return "Granted. Coding Rewind can read selected text in supported apps."
+            }
+            if isOverridePane {
+                return "Not granted. On macOS 27.3+, allow Coding Rewind under System Settings > Privacy & Security > System & App Protection Override (not Accessibility). Click \"Open System Settings…\" to jump directly; if Coding Rewind is missing, click \"+\" to add /Applications/CodingRewind.app."
+            }
+            return "Not granted. Allow Coding Rewind in System Settings > Accessibility. If already toggled on after an update, click \"Reset Stale Approval…\" to clear outdated code-signature entries."
         }
     }
 

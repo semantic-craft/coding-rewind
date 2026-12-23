@@ -547,17 +547,13 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             installDSHPlugin()
         case .requestAccessibility:
             let trusted = AXSupport.isTrusted(prompt: true)
-            if !trusted,
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
-               !SystemURLOpener.open(url) {
+            if !trusted, !SystemURLOpener.openAccessibilitySettings() {
                 NSSound.beep()
             }
         case .resetAccessibility:
             _ = Self.resetAccessibilityApproval(bundleIdentifier: Bundle.main.bundleIdentifier)
             let trusted = AXSupport.isTrusted(prompt: true)
-            if !trusted,
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
-               !SystemURLOpener.open(url) {
+            if !trusted, !SystemURLOpener.openAccessibilitySettings() {
                 NSSound.beep()
             }
             settingsWindowController?.refreshPermissions()
