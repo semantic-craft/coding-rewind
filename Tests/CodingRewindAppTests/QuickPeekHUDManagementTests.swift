@@ -66,6 +66,23 @@ private final class HUDManagementMockURLProtocol: URLProtocol {
             var suite = state[suiteID] ?? SuiteState()
             suite.requests.append(RecordedRequest(method: method, path: path, query: query))
 
+            if method == "POST", path == "/api/memos" {
+                let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let memoID = comps?.queryItems?.first(where: { $0.name == "memoId" })?.value ?? "rw-created-\(suite.memos.count + 1)"
+                let decodedBody = bodyData.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+                let content = decodedBody?["content"] ?? ""
+                let created = MemoWireDTO(
+                    name: "memos/\(memoID)",
+                    content: content,
+                    createTime: ISO8601DateFormatter().string(from: Date())
+                )
+                suite.memos.removeAll { $0.name == created.name }
+                suite.memos.append(created)
+                let encoded = (try? JSONEncoder().encode(created)) ?? Data("{}".utf8)
+                state[suiteID] = suite
+                return (200, encoded)
+            }
+
             if method == "GET", path == "/api/memos" {
                 let encoded = (try? JSONEncoder().encode(["memos": suite.memos])) ?? Data("{\"memos\":[]}".utf8)
                 state[suiteID] = suite
@@ -700,6 +717,33 @@ extension AppShortcutsTests {
 
         autoreleasepool { harness.panel.presentAndFocus() }
         try await settleMgmtLoop()
+        // Rewind Palette auto-focuses the search field on open.
+        #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
+
+        // While search is focused, destructive card shortcuts are guarded.
+        HUDManagementMockURLProtocol.clearRecordedRequests(for: harness.suiteID)
+        harness.coordinator.focusedCardID = "rw-key-4"
+        let initialGuardedDelete = try makeKeyEvent(
+            windowNumber: harness.panel.windowNumber,
+            keyCode: 51,
+            characters: "\u{7f}",
+            modifiers: [.command]
+        )
+        #expect(autoreleasepool { !harness.panel.performKeyEquivalent(with: initialGuardedDelete) })
+        let initialGuardedArchive = try makeKeyEvent(
+            windowNumber: harness.panel.windowNumber,
+            keyCode: 14,
+            characters: "e",
+            modifiers: [.command]
+        )
+        #expect(autoreleasepool { !harness.panel.performKeyEquivalent(with: initialGuardedArchive) })
+        try await settleMgmtLoop()
+        #expect(harness.coordinator.pendingDeleteConfirmation == nil)
+        #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
+
+        // Resign search focus to test unfocused card management shortcuts.
+        _ = harness.panel.makeFirstResponder(nil)
+        drainMgmtRunLoop(0.02)
 
         harness.coordinator.focusedCardID = "rw-key-1"
         let cmdE = try makeKeyEvent(
@@ -768,7 +812,7 @@ extension AppShortcutsTests {
         #expect(autoreleasepool { !harness.panel.performKeyEquivalent(with: guardedArchive) })
         try await settleMgmtLoop()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
-        #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).isEmpty)
+        #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
         #expect(harness.coordinator.cards.map(\.id) == ["rw-key-4"])
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-key-4", in: harness.panel))
@@ -813,7 +857,7 @@ extension AppShortcutsTests {
         _ = pressMgmtAXElement(identifier: "hud.card.delete.rw-locked-1", in: harness.panel)
         try await settleMgmtLoop()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
-        #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).isEmpty)
+        #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
 
         #expect(harness.coordinator.checkedCardIDs.contains("rw-locked-1"))
         let batchArchiveBtn = try #require(findMgmtAXElement(identifier: "hud.archiveSelected", in: harness.panel))
@@ -829,6 +873,10 @@ extension AppShortcutsTests {
         #expect(!isMgmtAXEnabled(mixedDeleteBtn))
         harness.coordinator.toggleCheck(for: "rw-unlocked-2")
         try await settleMgmtLoop()
+
+        // Resign search focus so keyboard shortcuts reach locked-card guard rather than text-input guard.
+        _ = harness.panel.makeFirstResponder(nil)
+        drainMgmtRunLoop(0.02)
 
         harness.coordinator.focusedCardID = "rw-locked-1"
         let cmdE = try makeKeyEvent(
@@ -857,7 +905,7 @@ extension AppShortcutsTests {
         try await settleMgmtLoop()
 
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
-        #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).isEmpty)
+        #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
         #expect(harness.coordinator.cards.map(\.id) == ["rw-locked-1", "rw-unlocked-2"])
     }
 
@@ -973,5 +1021,124 @@ extension AppShortcutsTests {
         #expect(harness.coordinator.places.map(\.ref.tag) == ["project/coding-rewind"])
         #expect(harness.coordinator.libraryRecords?.map(\.id) == ["rw-unified-1"])
         #expect(FileManager.default.fileExists(atPath: harness.coordinator.paths.libraryCacheFileURL.path))
+    }
+
+    @Test func quickPeekHUDDualPaneArrowNavigationCopyWithContextCmdOEscSearchAndInlinePlaceCreation() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+
+        let now = Date()
+        let nowISO = MemosWireFormat.formatISO8601UTC(now)
+        let dtos = [
+            MemoWireDTO(
+                name: "memos/rw-pal-1",
+                content: """
+                #rewind/ready #source/chatgpt
+
+                > **Title:** First Palette Clip
+                > **Session:** Swift Concurrency Review
+                > **Context:** Discussed actor isolation boundaries
+                > **Source:** [ChatGPT](https://chatgpt.com/c/pal-1) · \(nowISO)
+
+                First verbatim body
+                """,
+                createTime: nowISO
+            ),
+            MemoWireDTO(
+                name: "memos/rw-pal-2",
+                content: """
+                #rewind/ready #source/web
+
+                > **Title:** Second Palette Clip
+                > **Session:** Copyright Theory
+                > **Context:** Discussed embodiment assumptions
+                > **Source:** [Paper](https://example.com/paper-2) · \(nowISO)
+
+                Second verbatim body
+                """,
+                createTime: MemosWireFormat.formatISO8601UTC(now.addingTimeInterval(-20))
+            )
+        ]
+        HUDManagementMockURLProtocol.setMemos(dtos, for: harness.suiteID)
+        await harness.coordinator.refresh()
+
+        var copiedTexts: [String] = []
+        var openedURLs: [URL] = []
+        harness.coordinator.onCopyText = { copiedTexts.append($0) }
+        harness.coordinator.onOpenURL = { url in
+            openedURLs.append(url)
+            return true
+        }
+
+        autoreleasepool { harness.panel.presentAndFocus() }
+        try await settleMgmtLoop()
+
+        // 1) Centered wide dual-pane dimensions + auto-focused search + always-visible right provenance card.
+        #expect(harness.panel.frame.size == QuickPeekHUDPanel.defaultSize)
+        #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
+        #expect(hasMgmtAXIdentifier("hud.inspector", in: harness.panel))
+        #expect(containsMgmtAXText("当时在讨论什么", in: harness.panel))
+        #expect(containsMgmtAXText("Discussed actor isolation boundaries", in: harness.panel))
+        #expect(harness.coordinator.hudFocusedCard?.id == "rw-pal-1")
+
+        // 2) Down arrow navigates to second clip EVEN while search field is focused.
+        let downArrow = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 125, characters: "")
+        autoreleasepool { harness.panel.sendEvent(downArrow) }
+        try await settleMgmtLoop()
+        #expect(harness.coordinator.hudFocusedCard?.id == "rw-pal-2")
+        #expect(containsMgmtAXText("Discussed embodiment assumptions", in: harness.panel))
+
+        // 3) Return copies focused clip WITH context while search is focused.
+        let returnKey = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 36, characters: "\r")
+        autoreleasepool { harness.panel.sendEvent(returnKey) }
+        try await settleMgmtLoop()
+        let copied = try #require(copiedTexts.last)
+        #expect(copied.contains("Copyright Theory"))
+        #expect(copied.contains("Discussed embodiment assumptions"))
+        #expect(copied.contains("Second verbatim body"))
+
+        // 4) Cmd+O opens focused clip's source URL while search is focused.
+        let cmdO = try makeKeyEvent(
+            windowNumber: harness.panel.windowNumber,
+            keyCode: 31,
+            characters: "o",
+            modifiers: [.command]
+        )
+        #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdO) })
+        try await settleMgmtLoop()
+        #expect(openedURLs.map(\.absoluteString) == ["https://example.com/paper-2"])
+
+        // 5) Typing search text + Esc clears search text without closing the panel.
+        harness.coordinator.searchText = "Concurrency"
+        try await settleMgmtLoop()
+        #expect(harness.coordinator.filteredCards.map(\.id) == ["rw-pal-1"])
+        let escClear = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
+        #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: escClear) })
+        try await settleMgmtLoop()
+        #expect(harness.panel.isVisible)
+        #expect(harness.coordinator.searchText.isEmpty)
+
+        // 6) Cmd+P opens place picker; typing non-matching project name shows inline "+ 新建项目「<query>」" row
+        //    which creates the project online and immediately assigns it to the target clip.
+        harness.coordinator.focusedCardID = "rw-pal-1"
+        let cmdP = try makeKeyEvent(
+            windowNumber: harness.panel.windowNumber,
+            keyCode: 35,
+            characters: "p",
+            modifiers: [.command]
+        )
+        #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdP) })
+        try await settleMgmtLoop()
+        harness.coordinator.updatePlacePickerQuery("论文测试")
+        try await settleMgmtLoop()
+        #expect(hasMgmtAXIdentifier(AXID.PlacePicker.create, in: harness.panel))
+        #expect(containsMgmtAXText("+ 新建项目「论文测试」", in: harness.panel))
+
+        #expect(pressMgmtAXElement(identifier: AXID.PlacePicker.create, in: harness.panel))
+        #expect(try await waitUntil {
+            harness.coordinator.placePicker == nil
+                && harness.coordinator.places.contains(where: { $0.title == "论文测试" })
+                && harness.coordinator.cards.first(where: { $0.id == "rw-pal-1" })?.places.contains(where: { $0.slug.rawValue == "lun-wen-ce-shi" }) == true
+        })
     }
 }

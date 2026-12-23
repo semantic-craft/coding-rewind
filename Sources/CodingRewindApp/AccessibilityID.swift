@@ -90,6 +90,9 @@ package enum AXID {
         package static let restartToUpdate = "hud.restartToUpdate"
         package static let bannerDismiss = "hud.banner.dismiss"
         package static let search = "hud.search"
+        package static let searchClear = "hud.search.clear"
+        package static let createPlace = "hud.place.create"
+        package static let shortcutBar = "hud.shortcutBar"
         package static let handoffSkipArchive = "hud.handoff.skipArchive"
         package static let handoffClearUnconfirmed = "hud.handoff.clearUnconfirmed"
         package static let confirmDeleteBar = "hud.confirmDelete.bar"
@@ -106,10 +109,15 @@ package enum AXID {
 
         package static func section(_ section: HUDSection) -> String {
             switch section {
+            case .allHistory: return "hud.section.allHistory"
             case .hot: return "hud.section.hot"
             case .unplaced: return "hud.section.unplaced"
             case .map, .place: return "hud.section.map"
             }
+        }
+
+        package static func scopePlace(_ tag: String) -> String {
+            "hud.scope.place.\(tag)"
         }
 
         package static func filter(_ filter: StatusFilter) -> String {
@@ -163,11 +171,26 @@ package enum AXID {
             package static let toggleTurns = "hud.inspector.toggleTurns"
             package static let toggleNotes = "hud.inspector.toggleNotes"
         }
+
+        package enum CreatePlace {
+            package static let container = "hud.createPlace"
+            package static let title = "hud.createPlace.title"
+            package static let aliases = "hud.createPlace.aliases"
+            package static let externalRef = "hud.createPlace.externalRef"
+            package static let submit = "hud.createPlace.submit"
+            package static let cancel = "hud.createPlace.cancel"
+            package static let error = "hud.createPlace.error"
+        }
     }
 
     package enum PlacePicker {
         package static let container = "hud.placePicker"
         package static let field = "hud.placePicker.field"
+        package static let create = "hud.placePicker.create"
+        package static let toggleOptions = "hud.placePicker.toggleOptions"
+        package static let aliases = "hud.placePicker.aliases"
+        package static let externalRef = "hud.placePicker.externalRef"
+        package static let error = "hud.placePicker.error"
 
         package static func option(_ tag: String) -> String {
             "hud.placePicker.option.\(tag)"
@@ -563,6 +586,7 @@ package enum AXID {
     package enum SemanticValue {
         package static func hudSectionToken(_ section: HUDSection) -> String {
             switch section {
+            case .allHistory: return "allHistory"
             case .hot: return "hot"
             case .unplaced: return "unplaced"
             case .map: return "map"
@@ -661,6 +685,9 @@ package enum AXID {
         HUD.restartToUpdate,
         HUD.bannerDismiss,
         HUD.search,
+        HUD.searchClear,
+        HUD.createPlace,
+        HUD.shortcutBar,
         HUD.handoffSkipArchive,
         HUD.handoffClearUnconfirmed,
         HUD.confirmDeleteBar,
@@ -687,8 +714,20 @@ package enum AXID {
         HUD.Inspector.copySessionID,
         HUD.Inspector.toggleTurns,
         HUD.Inspector.toggleNotes,
+        HUD.CreatePlace.container,
+        HUD.CreatePlace.title,
+        HUD.CreatePlace.aliases,
+        HUD.CreatePlace.externalRef,
+        HUD.CreatePlace.submit,
+        HUD.CreatePlace.cancel,
+        HUD.CreatePlace.error,
         PlacePicker.container,
         PlacePicker.field,
+        PlacePicker.create,
+        PlacePicker.toggleOptions,
+        PlacePicker.aliases,
+        PlacePicker.externalRef,
+        PlacePicker.error,
         Draft.container,
         Draft.editor,
         Draft.reset,

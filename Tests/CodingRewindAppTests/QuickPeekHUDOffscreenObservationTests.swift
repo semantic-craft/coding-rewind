@@ -475,28 +475,28 @@ extension AppShortcutsTests {
         try await settleAutoreleaseAndRunLoop()
 
         #expect(harness.panel.isVisible)
-        #expect(harness.panel.frame.size == NSSize(width: 480, height: 560))
+        #expect(harness.panel.frame.size == QuickPeekHUDPanel.defaultSize)
         #expect(hasAccessibilityText(updatedCardText, in: harness.panel))
         #expect(hasAccessibilityText(AppStrings.closeHUDLabel(in: .en), in: harness.panel))
         #expect(hasAccessibilityText(AppStrings.searchAccessibilityLabel(in: .en), in: harness.panel))
 
         let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first)
         harness.panel.setFrame(
-            NSRect(origin: harness.panel.frame.origin, size: NSSize(width: 540, height: 640)),
+            NSRect(origin: harness.panel.frame.origin, size: NSSize(width: 840, height: 600)),
             display: true
         )
         drainHUDRunLoop(0.02)
-        #expect(harness.panel.frame.size == NSSize(width: 540, height: 640))
+        #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
         harness.panel.presentNonActivating()
         drainHUDRunLoop(0.02)
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)
-        #expect(harness.panel.frame.size == NSSize(width: 540, height: 640))
+        #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
         harness.panel.presentAndFocus()
         drainHUDRunLoop(0.02)
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)
-        #expect(harness.panel.frame.size == NSSize(width: 540, height: 640))
+        #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
     }
 
     @Test func quickPeekHUDPreservesSpaceShortcutAndCoordinatorStateAcrossReopen() async throws {
@@ -509,6 +509,9 @@ extension AppShortcutsTests {
 
         autoreleasepool { harness.panel.presentAndFocus() }
         try await settleAutoreleaseAndRunLoop()
+        #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
+        _ = harness.panel.makeFirstResponder(nil)
+        drainHUDRunLoop(0.02)
         try sendSpaceKeyPress(to: harness.panel)
         #expect(harness.coordinator.checkedCardIDs.contains("rw-space-card"))
 
@@ -522,6 +525,8 @@ extension AppShortcutsTests {
         #expect(harness.coordinator.bannerMessage == "Saved banner")
         #expect(hasAccessibilityText("Saved banner", in: harness.panel))
         #expect(!harness.coordinator.markSynthesizedOnLaunch)
+        _ = harness.panel.makeFirstResponder(nil)
+        drainHUDRunLoop(0.02)
         try sendSpaceKeyPress(to: harness.panel)
         #expect(!harness.coordinator.checkedCardIDs.contains("rw-space-card"))
     }
@@ -549,7 +554,8 @@ extension AppShortcutsTests {
         #expect(hasAccessibilityIdentifier("hud.card.place.rw-placed.project/paper-02", in: harness.panel))
         #expect(hasAccessibilityText("身体预设", in: harness.panel))
         #expect(hasAccessibilityText("未落位 · 1", in: harness.panel))
-        #expect(hasAccessibilityText("热流 72h", in: harness.panel))
+        #expect(hasAccessibilityText("近 72h", in: harness.panel))
+        #expect(hasAccessibilityText("全部历史", in: harness.panel))
 
         harness.coordinator.focusedCardID = "rw-unplaced"
         let panelCount = NSApplication.shared.windows.filter { $0 is NSPanel }.count
@@ -606,7 +612,8 @@ extension AppShortcutsTests {
 
         harness.coordinator.setLanguage(.en)
         try await settleAutoreleaseAndRunLoop()
-        #expect(hasAccessibilityText("Hot 72h", in: harness.panel))
+        #expect(hasAccessibilityText("Last 72h", in: harness.panel))
+        #expect(hasAccessibilityText("All History", in: harness.panel))
         #expect(hasAccessibilityText("Unplaced · 1", in: harness.panel))
         #expect(hasAccessibilityText(AppStrings.backToMapButton(in: .en), in: harness.panel))
     }

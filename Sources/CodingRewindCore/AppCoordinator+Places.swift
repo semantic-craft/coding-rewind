@@ -3,6 +3,7 @@
 import Foundation
 
 public enum HUDSection: Equatable, Hashable, Sendable {
+    case allHistory
     case hot
     case unplaced
     case map
@@ -74,7 +75,7 @@ extension AppCoordinator {
     public var browseRecords: [SnippetRecord] {
         let source: [SnippetRecord]
         switch hudSection {
-        case .hot, .map:
+        case .allHistory, .hot, .map:
             return []
         case .unplaced:
             source = (libraryRecords ?? []).filter(\.isUnplaced)
@@ -94,6 +95,158 @@ extension AppCoordinator {
             ].joined(separator: "\n").lowercased()
             return haystack.contains(query) || placesMatch(record.places, query: query)
         }
+    }
+
+    public var isHUDSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Unified visible clips in the HUD Rewind Palette left list across all sections and search.
+    public var hudVisibleCards: [RewindCard] {
+        if isHUDSearching {
+            return filteredCards
+        }
+        switch hudSection {
+        case .allHistory, .hot:
+            return filteredCards
+        case .unplaced, .place:
+            let hotByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+            return browseRecords.map { record in
+                hotByID[record.id] ?? LibraryProjector.synthesizeRewindCard(from: record)
+            }
+        case .map:
+            return []
+        }
+    }
+
+    /// Currently focused clip in the HUD Rewind Palette, falling back to the first visible clip.
+    public var hudFocusedCard: RewindCard? {
+        let visible = hudVisibleCards
+        guard !visible.isEmpty else { return nil }
+        if isHUDSearching || hudSection == .hot || hudSection == .allHistory {
+            if let focused = focusedCardID, let match = visible.first(where: { $0.id == focused }) {
+                return match
+            }
+            return visible.first
+        }
+        if let focused = focusedRecordID, let match = visible.first(where: { $0.id == focused }) {
+            return match
+        }
+        return visible.first
+    }
+
+    /// Steps focus up (`delta < 0`) or down (`delta > 0`) in the HUD Rewind Palette list.
+    public func stepHUDFocus(delta: Int) {
+        let visible = hudVisibleCards
+        guard !visible.isEmpty else { return }
+        let currentID = hudFocusedCard?.id
+        let nextIndex: Int
+        if let currentID, let idx = visible.firstIndex(where: { $0.id == currentID }) {
+            nextIndex = min(max(idx + delta, 0), visible.count - 1)
+        } else {
+            nextIndex = delta < 0 ? visible.count - 1 : 0
+        }
+        let targetID = visible[nextIndex].id
+        if isHUDSearching || hudSection == .hot || hudSection == .allHistory {
+            focusedCardID = targetID
+            if inspectedCardID != nil {
+                inspectedCardID = targetID
+            }
+        } else {
+            focusedRecordID = targetID
+        }
+        ensureHUDCardDetailLoaded(id: targetID)
+    }
+
+    public func focusHUDCard(id: String) {
+        if isHUDSearching || hudSection == .hot || hudSection == .allHistory {
+            focusedCardID = id
+            if inspectedCardID != nil {
+                inspectedCardID = id
+            }
+        } else {
+            focusedRecordID = id
+        }
+        ensureHUDCardDetailLoaded(id: id)
+    }
+
+    /// Synchronously hydrates `libraryRecords` and `places` from local `library_cache.json` /
+    /// `places_cache.json` (<15ms) so opening the Rewind Palette immediately has full-library data
+    /// while background remote refresh runs.
+    public func hydrateLibraryCacheIfNeeded() {
+        let cachedPlaces = PlacesCache(fileURL: paths.placesCacheFileURL).load()
+        if !cachedPlaces.isEmpty, places.isEmpty {
+            places = cachedPlaces
+        }
+        guard libraryRecords == nil else { return }
+        let cache = LibraryCache(fileURL: paths.libraryCacheFileURL)
+        let entry: LibraryCache.Entry?
+        if let baseURL = paths.resolveMemosBaseURL(environment: environment),
+           let token = KeychainTokenStore.resolveToken(environment: environment) {
+            entry = cache.loadOfflineFallback(baseURL: baseURL, token: token)
+        } else {
+            entry = nil
+        }
+        guard let entry else { return }
+        if places.isEmpty, !entry.places.isEmpty {
+            places = entry.places
+        }
+        syncPendingRemoteDeletesFromDisk()
+        libraryRecords = entry.snippets.filter { !deletedClipIDs.contains($0.id) }
+    }
+
+    /// Creates or updates a Place online via Memos `#rewind/place`, updating in-memory `places`
+    /// and local `places_cache.json`.
+    @discardableResult
+    public func createPlace(
+        kind: PlaceKind = .project,
+        title: String,
+        customSlug: String? = nil,
+        aliases: [String] = [],
+        externalRef: String? = nil
+    ) async throws -> PlaceRecord {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw RewindError.invalidMetadataUpdate("Place title cannot be empty.")
+        }
+        let slug: PlaceSlug
+        if let rawCustom = customSlug?.trimmingCharacters(in: .whitespacesAndNewlines), !rawCustom.isEmpty {
+            guard let parsed = PlaceSlug(rawCustom.lowercased()) else {
+                throw RewindError.invalidMetadataUpdate("Invalid place slug '\(rawCustom)'.")
+            }
+            slug = parsed
+        } else {
+            guard let derived = PlaceSlug.derive(from: trimmedTitle) else {
+                throw RewindError.invalidMetadataUpdate("Could not derive a valid slug from '\(trimmedTitle)'.")
+            }
+            slug = derived
+        }
+        var seenAliases: Set<String> = []
+        let cleanedAliases = aliases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seenAliases.insert($0.lowercased()).inserted }
+        let cleanedRef: String? = {
+            let trimmed = externalRef?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        let record = PlaceRecord(
+            ref: PlaceRef(kind: kind, slug: slug),
+            title: trimmedTitle,
+            aliases: cleanedAliases,
+            externalRef: cleanedRef,
+            archived: false
+        )
+        let saved = try await placeRepository().upsertPlace(record)
+        var updated = places.filter { $0.ref != saved.ref }
+        updated.append(saved)
+        updated.sort { $0.ref < $1.ref }
+        places = updated
+        try? PlacesCache(fileURL: paths.placesCacheFileURL).upsert(saved)
+        if isErrorBanner {
+            bannerMessage = nil
+            isErrorBanner = false
+        }
+        return saved
     }
 
     func placesMatch(_ refs: [PlaceRef], query: String) -> Bool {
@@ -151,8 +304,15 @@ extension AppCoordinator {
     }
 
     public var placeTargetID: String? {
+        if isHUDSearching {
+            let visible = filteredCards
+            if let focused = focusedCardID, visible.contains(where: { $0.id == focused }) {
+                return focused
+            }
+            return visible.first?.id
+        }
         switch hudSection {
-        case .hot:
+        case .allHistory, .hot:
             let visible = filteredCards
             if let focused = focusedCardID, visible.contains(where: { $0.id == focused }) {
                 return focused

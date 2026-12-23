@@ -4360,6 +4360,238 @@ struct CodingRewindCoreTests {
         #expect(coordinator.outbox.loadEntries().isEmpty)
     }
 
+    @Test("AppCoordinator.createPlace persists online #rewind/place, updates places and places_cache.json, and fails offline")
+    @MainActor
+    func coordinatorCreatePlaceOnlineAndOffline() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = MemosClient(session: session)
+
+        let stored = LockedBox<[String: MemoWireDTO]>([:])
+        let nowISO = MemosWireFormat.formatISO8601UTC(Date())
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, bodyData in
+            let path = req.url?.path ?? ""
+            let comps = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+            if req.httpMethod == "POST", path == "/api/memos" {
+                let memoID = comps?.queryItems?.first(where: { $0.name == "memoId" })?.value ?? "pl-p-x"
+                let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let content = obj["content"] as? String ?? ""
+                let dto = MemoWireDTO(name: "memos/\(memoID)", content: content, createTime: nowISO)
+                stored.withValue { $0[memoID] = dto }
+                return (200, try! JSONEncoder().encode(dto))
+            }
+            return (404, Data())
+        }
+
+        let onlineEnv = [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local",
+            StoragePaths.memosTokenEnvironmentKey: "tok-place-create",
+            StoragePaths.qaEnvironmentKey: "1"
+        ]
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: onlineEnv,
+            memosClient: client,
+            capturer: StubCapturer(selection: CapturedSelection(text: "x", bundleIdentifier: "t", appName: "T"))
+        )
+
+        let created = try await coord.createPlace(
+            kind: .project,
+            title: "著作权论文",
+            aliases: ["论文01", "copyright"],
+            externalRef: "~/Writing/copyright-paper"
+        )
+        #expect(created.ref.kind == .project)
+        #expect(created.ref.slug.rawValue == "zhu-zuo-quan-lun-wen")
+        #expect(created.title == "著作权论文")
+        #expect(created.aliases == ["论文01", "copyright"])
+        #expect(created.externalRef == "~/Writing/copyright-paper")
+        #expect(coord.places.contains(created))
+        #expect(PlacesCache(fileURL: paths.placesCacheFileURL).load().contains(created))
+        #expect(stored.withValue { $0[created.ref.memoID] != nil })
+
+        // Offline/unconfigured coordinator fails cleanly without mutating places.
+        let offlineCoord = try AppCoordinator(
+            paths: paths,
+            environment: [
+                StoragePaths.qaEnvironmentKey: "1",
+                KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+            ],
+            memosClient: client,
+            capturer: StubCapturer(selection: CapturedSelection(text: "x", bundleIdentifier: "t", appName: "T"))
+        )
+        await #expect(throws: RewindError.missingCredentials) {
+            _ = try await offlineCoord.createPlace(title: "Offline Project")
+        }
+    }
+
+    @Test("hydrateLibraryCacheIfNeeded loads local library_cache.json instantly and non-empty searchText queries >72h and archived clips")
+    @MainActor
+    func hydrateLibraryCacheAndFullHistorySearch() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let baseURL = try #require(URL(string: "https://cache-search.mock.local"))
+        let token = "tok-cache-search"
+        let now = Date()
+        let oldDate = now.addingTimeInterval(-10 * 24 * 3600)
+
+        let projectRef = try #require(PlaceRef(tag: "project/paper-02"))
+        let place = PlaceRecord(ref: projectRef, title: "身体预设", aliases: ["embodiment", "论文02"])
+        let hotCard = try #require(MemosWireFormat.parseMemo(
+            id: "rw-hot-recent",
+            rawContent: "#rewind/ready #source/chatgpt\n\n> **Title:** Recent Swift Actor\n\nRecent body",
+            createdAt: now
+        ))
+        let oldRecord = try #require(MemosWireFormat.parseSnippetRecord(
+            id: "rw-old-10d",
+            rawContent: "#rewind/ready #source/chatgpt #project/paper-02\n\n> **Title:** Ancient Phenomenology\n> **Session:** Old Paper Session\n\nMerleau-Ponty perception note",
+            createdAt: oldDate,
+            dataOrigin: .remote
+        ))
+        let archivedRecord = try #require(MemosWireFormat.parseSnippetRecord(
+            id: "rw-archived-old",
+            rawContent: "#rewind/synthesized #source/antigravity #project/paper-02\n\n> **Title:** Archived Synthesis\n\nUniqueArchivedKeyword verbatim",
+            createdAt: oldDate.addingTimeInterval(-3600),
+            dataOrigin: .remote
+        ))
+
+        try HotCache(fileURL: paths.hotCacheFileURL).saveCards([hotCard])
+        try LibraryCache(fileURL: paths.libraryCacheFileURL).save(
+            snippets: [oldRecord, archivedRecord],
+            places: [place],
+            baseURL: baseURL,
+            token: token,
+            syncedAt: now
+        )
+
+        let env = [
+            StoragePaths.memosURLEnvironmentKey: baseURL.absoluteString,
+            StoragePaths.memosTokenEnvironmentKey: token,
+            StoragePaths.qaEnvironmentKey: "1",
+            KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+        ]
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: env,
+            capturer: StubCapturer(selection: CapturedSelection(text: "x", bundleIdentifier: "t", appName: "T"))
+        )
+        #expect(coord.libraryRecords == nil)
+        coord.hydrateLibraryCacheIfNeeded()
+        #expect(coord.libraryRecords?.count == 2)
+        #expect(coord.places == [place])
+
+        // Default .hot without search only shows 72h hot cards.
+        #expect(coord.hudSection == .hot)
+        #expect(coord.filteredCards.map(\.id) == ["rw-hot-recent"])
+
+        // .allHistory shows hot + >72h + archived.
+        coord.hudSection = .allHistory
+        #expect(Set(coord.filteredCards.map(\.id)) == Set(["rw-hot-recent", "rw-old-10d", "rw-archived-old"]))
+
+        // Back in .hot, non-empty searchText searches across ALL library records including >72h, archived, and place aliases.
+        coord.hudSection = .hot
+        coord.searchText = "Merleau-Ponty"
+        #expect(coord.filteredCards.map(\.id) == ["rw-old-10d"])
+
+        coord.searchText = "UniqueArchivedKeyword"
+        #expect(coord.filteredCards.map(\.id) == ["rw-archived-old"])
+
+        coord.searchText = "embodiment"
+        #expect(Set(coord.filteredCards.map(\.id)) == Set(["rw-old-10d", "rw-archived-old"]))
+    }
+
+    @Test("captureSelection(optimisticRemoteSync: true) returns immediately after durable outbox write and flushes idempotently in background")
+    @MainActor
+    func optimisticFastCapturePersistsOutboxAndSyncsInBackground() async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = MemosClient(session: session)
+
+        let gate = MemosResponseGate()
+        let receivedMemoIDs = LockedBox<[String]>([])
+        let nowISO = MemosWireFormat.formatISO8601UTC(Date())
+        MockMemosURLProtocol.register(suiteID: suiteID) { req, bodyData in
+            if req.httpMethod == "POST", req.url?.path == "/api/memos" {
+                let comps = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+                let memoID = comps?.queryItems?.first(where: { $0.name == "memoId" })?.value ?? "srv-opt"
+                receivedMemoIDs.withValue { $0.append(memoID) }
+                let obj = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let content = obj["content"] as? String ?? ""
+                let (status, _) = await gate.response()
+                let dto: [String: Any] = [
+                    "name": "memos/\(memoID)",
+                    "content": content,
+                    "createTime": nowISO
+                ]
+                return (status, try! JSONSerialization.data(withJSONObject: dto))
+            }
+            return (404, Data())
+        }
+
+        let env = [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local",
+            StoragePaths.memosTokenEnvironmentKey: "tok-opt-fast",
+            StoragePaths.qaEnvironmentKey: "1"
+        ]
+        let coord = try AppCoordinator(
+            paths: paths,
+            environment: env,
+            memosClient: client,
+            capturer: StubCapturer(selection: CapturedSelection(
+                text: "Optimistic fast popup selection",
+                bundleIdentifier: "com.openai.codex",
+                appName: "ChatGPT"
+            ))
+        )
+
+        // Returns immediately while remote POST is still blocked by `gate`!
+        let outcome = await coord.captureSelection(optimisticRemoteSync: true)
+        guard case .queuedOffline(let localID) = outcome else {
+            Issue.record("Expected immediate .queuedOffline outcome, got \(outcome)")
+            return
+        }
+        #expect(coord.cards.first?.id == localID)
+        #expect(coord.cards.first?.isOfflinePending == true)
+        #expect(coord.outbox.loadEntries().map(\.clientClipId) == [localID])
+        #expect(coord.hotCache.loadCards().contains(where: { $0.id == localID }))
+
+        // Background task reaches the server with the exact idempotent clientClipId.
+        await gate.waitForRequests(1)
+        #expect(receivedMemoIDs.withValue { $0 } == [localID])
+
+        // Release server response -> background flush completes, drains outbox, and clears isOfflinePending.
+        await gate.release(0, status: 200)
+        for _ in 0..<100 where coord.outbox.loadEntries().isEmpty == false || coord.cards.first?.isOfflinePending == true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(coord.outbox.loadEntries().isEmpty)
+        #expect(coord.cards.first?.id == localID)
+        #expect(coord.cards.first?.isOfflinePending == false)
+        #expect(coord.checkedCardIDs.contains(localID))
+    }
+
 }
 
 private struct ClosureSelectionCapturer: SelectionCapturing {

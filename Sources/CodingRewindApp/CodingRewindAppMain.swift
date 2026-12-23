@@ -326,7 +326,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 shortcuts: shortcuts,
                 language: initialLanguage,
                 onTriggerCapture: { [weak self] in
-                    await self?.captureSelectionAndRefreshStatus() ?? .ignoredBusy
+                    await self?.captureSelectionAndRefreshStatus(optimisticRemoteSync: true) ?? .ignoredBusy
                 },
                 onPresentErrorHUD: { [weak self] in
                     self?.presentHUDNonActivating()
@@ -420,6 +420,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             }
         case .presentHUDAndFocus:
             hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
+            hudPanel?.focusSearchField(selectAll: true)
             refreshHotStreamInBackground()
         case .openLibraryWindow:
             libraryWindowController?.presentAndFocus()
@@ -580,7 +581,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let outcome = await self.captureSelectionAndRefreshStatus()
+            let outcome = await self.captureSelectionAndRefreshStatus(optimisticRemoteSync: useInPlacePopup)
             if useInPlacePopup {
                 self.selectionPopupController?.applyInPlaceCaptureOutcome(outcome)
             } else {
@@ -589,9 +590,9 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func captureSelectionAndRefreshStatus() async -> SelectionCaptureOutcome {
+    private func captureSelectionAndRefreshStatus(optimisticRemoteSync: Bool = false) async -> SelectionCaptureOutcome {
         guard let coord = coordinator else { return .ignoredBusy }
-        let outcome = await coord.captureSelection()
+        let outcome = await coord.captureSelection(optimisticRemoteSync: optimisticRemoteSync)
         statusItemController?.refreshIcon()
         return outcome
     }

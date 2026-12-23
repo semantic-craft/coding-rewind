@@ -76,6 +76,39 @@ package enum WorkspaceKeyInput {
         editor.unmarkText()
         coordinator.updateConversationDraftText(editor.string)
     }
+
+    @MainActor
+    static func findEditableTextField(in view: NSView, matchingIdentifier identifier: String? = nil) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable {
+            if let identifier {
+                if field.accessibilityIdentifier() == identifier {
+                    return field
+                }
+            } else {
+                return field
+            }
+        }
+        for child in view.subviews {
+            if let found = findEditableTextField(in: child, matchingIdentifier: identifier) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    static func focusSearchTextField(in window: NSWindow, container: NSView?, selectAll: Bool = false) -> Bool {
+        guard let container else { return false }
+        let field = findEditableTextField(in: container, matchingIdentifier: AXID.HUD.search)
+            ?? findEditableTextField(in: container)
+        guard let field else { return false }
+        let focused = window.makeFirstResponder(field)
+        if focused, selectAll, let editor = field.currentEditor() {
+            editor.selectAll(nil)
+        }
+        return focused
+    }
 }
 
 package enum WorkspaceKeySurface: Equatable, Sendable {
@@ -94,6 +127,9 @@ package struct WorkspaceKeyState: Equatable, Sendable {
     package var hasInspectedCard = false
     package var canLaunchFromHUD = false
     package var hasCompareBench = false
+    package var hasSearchText = false
+    package var isEditingInspectorMetadata = false
+    package var hasFocusedCard = false
 }
 
 package struct WorkspaceKeyEvent: Equatable, Sendable {
@@ -127,6 +163,8 @@ package struct WorkspaceKeyEvent: Equatable, Sendable {
     package var isReturn: Bool { keyCode == 36 || keyCode == 76 }
     package var isDelete: Bool { keyCode == 51 || keyCode == 117 }
     package var isSpace: Bool { keyCode == 49 }
+    package var isDownArrow: Bool { keyCode == 125 }
+    package var isUpArrow: Bool { keyCode == 126 }
 }
 
 package enum WorkspaceEscapeAction: Equatable, Sendable {
@@ -135,6 +173,7 @@ package enum WorkspaceEscapeAction: Equatable, Sendable {
     case cancelDeleteConfirmation
     case dismissConversationDraft
     case blockWhileLaunchingDraft
+    case clearSearchText
     case closeCardPreview
     case closeHUDPanel
     case closeCompareBench
@@ -144,7 +183,8 @@ package enum WorkspaceEscapeAction: Equatable, Sendable {
     package var consumesTransientOverlay: Bool {
         switch self {
         case .closePlacePicker, .cancelDeleteConfirmation, .dismissConversationDraft,
-             .blockWhileLaunchingDraft, .closeCardPreview, .closeCompareBench, .resignTextInput:
+             .blockWhileLaunchingDraft, .clearSearchText, .closeCardPreview,
+             .closeCompareBench, .resignTextInput:
             return true
         case .passThroughForMarkedText, .closeHUDPanel, .unhandled:
             return false
@@ -159,12 +199,19 @@ package enum WorkspaceMarkedTextDisposition: Equatable, Sendable {
 
 package enum WorkspaceSharedShortcut: Equatable, Sendable {
     case consumeNoOp
+    case openRewindPalette
+    case openSource
     case openPlacePicker
     case submitConversationDraft(AppCommand)
     case launchConversation
     case requestDelete(immediate: Bool)
     case archive
     case confirmPendingDelete
+}
+
+package enum WorkspaceHUDReturnAction: Equatable, Sendable {
+    case confirmPendingDelete
+    case copyFocusedClipWithContext
 }
 
 package enum WorkspaceKeyDecision {
@@ -180,6 +227,7 @@ package enum WorkspaceKeyDecision {
         }
         switch surface {
         case .hud:
+            if state.hasSearchText { return .clearSearchText }
             return state.hasInspectedCard ? .closeCardPreview : .closeHUDPanel
         case .library:
             if state.hasCompareBench { return .closeCompareBench }
@@ -203,6 +251,9 @@ package enum WorkspaceKeyDecision {
         state: WorkspaceKeyState
     ) -> WorkspaceSharedShortcut? {
         guard !state.hasMarkedText else { return nil }
+        if event.normalizedCharacter == "k", event.modifiers == [.command], !state.hasConversationDraft {
+            return .openRewindPalette
+        }
         if event.isReturn, event.modifiers == [.command] {
             if state.hasConversationDraft {
                 guard !state.isLaunchingConversation else { return .consumeNoOp }
@@ -220,6 +271,14 @@ package enum WorkspaceKeyDecision {
             case .library:
                 return state.isEditingTextInput ? nil : .openPlacePicker
             }
+        }
+        if surface == .hud,
+           event.normalizedCharacter == "o",
+           event.modifiers == [.command],
+           !state.hasConversationDraft,
+           !state.hasPlacePicker,
+           !state.isEditingInspectorMetadata {
+            return .openSource
         }
         guard !state.isEditingTextInput, !state.hasConversationDraft else { return nil }
         if event.isDelete {
@@ -244,5 +303,40 @@ package enum WorkspaceKeyDecision {
             return nil
         }
         return .confirmPendingDelete
+    }
+
+    package static func decideHUDNavigation(
+        event: WorkspaceKeyEvent,
+        state: WorkspaceKeyState
+    ) -> Int? {
+        guard !state.hasMarkedText,
+              event.modifiers.isEmpty,
+              !state.hasConversationDraft,
+              !state.hasPlacePicker,
+              !state.hasPendingDeleteConfirmation,
+              !state.isEditingInspectorMetadata else {
+            return nil
+        }
+        if event.isDownArrow { return 1 }
+        if event.isUpArrow { return -1 }
+        return nil
+    }
+
+    package static func decideHUDReturn(
+        event: WorkspaceKeyEvent,
+        state: WorkspaceKeyState
+    ) -> WorkspaceHUDReturnAction? {
+        guard !state.hasMarkedText,
+              event.isReturn,
+              event.modifiers.isEmpty,
+              !state.hasConversationDraft,
+              !state.hasPlacePicker,
+              !state.isEditingInspectorMetadata else {
+            return nil
+        }
+        if state.hasPendingDeleteConfirmation {
+            return state.isEditingTextInput ? nil : .confirmPendingDelete
+        }
+        return state.hasFocusedCard ? .copyFocusedClipWithContext : nil
     }
 }

@@ -664,7 +664,13 @@ extension AppShortcutsTests {
         }
         try await settleInspectorLoop()
         #expect(weakHostedView != nil)
-        #expect(!hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
+        // Dual-pane palette always shows the right provenance inspector immediately without pressing Cmd+I.
+        #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
+        #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
+
+        // Resign search focus to test unfocused Cmd+I and Space shortcuts.
+        _ = harness.panel.makeFirstResponder(nil)
+        drainInspectorRunLoop(0.02)
 
         harness.coordinator.focusedCardID = "rw-esc-a"
         let cmdI = try makeInspectorKeyEvent(
@@ -716,7 +722,8 @@ extension AppShortcutsTests {
         try await settleInspectorLoop()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.inspectedCardID == nil)
-        #expect(!hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
+        // Right pane still renders focused clip provenance in dual-pane palette.
+        #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
 
         let esc3 = try makeInspectorKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: esc3) })
@@ -855,8 +862,12 @@ extension AppShortcutsTests {
         harness.coordinator.statusFilter = .pending
         try await settleInspectorLoop()
         #expect(harness.coordinator.inspectedCardID == nil)
-        #expect(!hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
+        // Right pane seamlessly follows the remaining visible card (`rw-long-single`).
+        #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
+        #expect(containsInspectorAXText("Single turn detailed answer", in: harness.panel))
 
+        _ = harness.panel.makeFirstResponder(nil)
+        drainInspectorRunLoop(0.02)
         let cmdDelete = try makeInspectorKeyEvent(
             windowNumber: harness.panel.windowNumber,
             keyCode: 51,
