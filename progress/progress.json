@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "ff76a9008de452f481e74904fb2e7c34e1c27620",
+    "main": "fffa74b439c7427f6ae5ba7c4110537dcbeb8452",
     "open_pulls": [],
     "pulls": [
       {
@@ -728,6 +728,13 @@
     "releases": [
       {
         "draft": false,
+        "id": 494379587,
+        "prerelease": false,
+        "published_at": "2026-12-23T10:14:31Z",
+        "tag": "v0.13.0"
+      },
+      {
+        "draft": false,
         "id": 492936346,
         "prerelease": false,
         "published_at": "2026-12-22T13:59:01Z",
@@ -837,7 +844,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-22T14:00:52.249438Z",
+  "observed_at": "2026-12-23T10:16:22.336099Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -855,6 +862,60 @@
   "repository": "semantic-craft/coding-rewind",
   "schema_version": 1,
   "sections": [
+    {
+      "id": "selection-popup-rewind-palette-v0-13-0",
+      "title": "划词体验对齐、统一 ⌘K 双栏回溯、跨机检索与 v0.13.0 公证发版",
+      "items": [
+        {
+          "id": "v0-13-0-selection-popup-and-palette-implementation",
+          "title": "无阻塞划词探测、胶囊行内切项目、统一 ⌘K 双栏回溯与 macOS 27.3 权限适配",
+          "status": "done",
+          "summary": "重构 SelectionPopupController 为后台线程无阻塞 AX 探测（AXUIElementSetMessagingTimeout + 世代取消 + 去除脆弱 DOM 类名依赖），修复后台被遮挡自身窗口误拦截前台宿主划词的竞态；新增胶囊行内项目切换与新建（[ 暂存 | 自动 ▾ ]）、ChatGPT 桌面端默认零闪屏极速捕获、macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗（AccessibilityGuidePanel）；统一 ⌘K 为居中双栏回溯面板并补齐面板内新建项目；CLI/MCP 带过滤条件查询默认检索全历史（all）。",
+          "evidence": [
+            {
+              "kind": "commit",
+              "ref": "4fab570",
+              "note": "修复后台被遮挡的自身窗口拦截前台宿主划词（改用 NSWindow.windowNumber 核验顶层窗口），并在本地 ChatGPT.app（Coding Rewind 资料库开在背后）实机通过 cua-driver 验证 3 段拖选弹窗、项目下拉菜单与 Memos 零闪屏保存回读。"
+            },
+            {
+              "kind": "commit",
+              "ref": "556fe4d",
+              "note": "适配 macOS 27.3 Privacy_Accessibility 拆分布局并新增并排拖拽式权限引导浮窗 AccessibilityGuidePanel。"
+            },
+            {
+              "kind": "commit",
+              "ref": "9da0af1",
+              "note": "完成 5 阶段划词/胶囊/⌘K 双栏回溯/全历史检索升级，并经 Karios 实机截图修复长中文项目标签换行与 + 新建项目固定显示。"
+            }
+          ],
+          "next": "按需在 Chrome 扩展页用新版 CodingRewind-WebClipper-v0.13.0.zip 覆盖重载。"
+        },
+        {
+          "id": "v0-13-0-notarized-release-and-fleet-sync",
+          "title": "v0.13.0 公证打包、GitHub Release 与 Karios / Helios 双机安装同步",
+          "status": "done",
+          "summary": "完成 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）版本号升级、Developer ID 签名与 Apple 公证（Accepted + Staple + Gatekeeper Notarized Developer ID）、GitHub Release 三件资产发布，以及 Karios 与 Helios 双机代码同步、/Applications/CodingRewind.app 干净替换与固定目录 CLI/Sidecar 哈希核验。",
+          "evidence": [
+            {
+              "kind": "commit",
+              "ref": "fffa74b",
+              "note": "全仓 24 处版本号升级至 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）；[1/7] 与 [3/7]-[7/7] 门禁全部通过，Swift 核心/CLI/应用套件通过（Karios 本机 3 项既有 Carbon 热键测试因宿主其他应用占用报 -9878）。"
+            },
+            {
+              "kind": "release",
+              "ref": "v0.13.0",
+              "note": "Apple 公证通过（submission_id cfb42fff-577c-4026-a81a-e8607d0af16f，Accepted / stapler validate / spctl Notarized Developer ID），发布 CodingRewind-v0.13.0-macos-arm64.zip（SHA-256 49900863...ca05）、CodingRewind-WebClipper-v0.13.0.zip（68f83a1d...0bd）与 SHA256SUMS.txt。"
+            },
+            {
+              "kind": "note",
+              "ref": "2026-12-23 Karios & Helios 双机公证包替换与存活校验",
+              "note": "Karios（PID 21285）与 Helios（PID 91206）均从已公证压缩包干净替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；双机 coding-rewind --version --json 均为 0.13.0，固定目录 coding-rewind（b65ab953...b5a1）与 coding-rewind-sidecar（70d081a9...31f2）SHA-256 与应用包完全一致。"
+            }
+          ],
+          "next": "双机已就绪，可直接进入日常 ChatGPT / Antigravity 划词与 ⌘K 回溯使用。"
+        }
+      ]
+    },
     {
       "id": "performance-and-resilience-v0-12-0",
       "items": [

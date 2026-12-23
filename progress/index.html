@@ -3,8 +3,20 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-22T14:00:52.249438Z</p>
-<p>Main: <code>main: ff76a9008de452f481e74904fb2e7c34e1c27620</code></p>
+<p>Observed: 2026-12-23T10:16:22.336099Z</p>
+<p>Main: <code>main: fffa74b439c7427f6ae5ba7c4110537dcbeb8452</code></p>
+<section id="selection-popup-rewind-palette-v0-13-0"><h2>划词体验对齐、统一 ⌘K 双栏回溯、跨机检索与 v0.13.0 公证发版</h2>
+<article id="v0-13-0-selection-popup-and-palette-implementation"><h3>无阻塞划词探测、胶囊行内切项目、统一 ⌘K 双栏回溯与 macOS 27.3 权限适配</h3><span class="badge">done</span><p>重构 SelectionPopupController 为后台线程无阻塞 AX 探测（AXUIElementSetMessagingTimeout + 世代取消 + 去除脆弱 DOM 类名依赖），修复后台被遮挡自身窗口误拦截前台宿主划词的竞态；新增胶囊行内项目切换与新建（[ 暂存 | 自动 ▾ ]）、ChatGPT 桌面端默认零闪屏极速捕获、macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗（AccessibilityGuidePanel）；统一 ⌘K 为居中双栏回溯面板并补齐面板内新建项目；CLI/MCP 带过滤条件查询默认检索全历史（all）。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/4fab570">commit 4fab570: 修复后台被遮挡的自身窗口拦截前台宿主划词（改用 NSWindow.windowNumber 核验顶层窗口），并在本地 ChatGPT.app（Coding Rewind 资料库开在背后）实机通过 cua-driver 验证 3 段拖选弹窗、项目下拉菜单与 Memos 零闪屏保存回读。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/556fe4d">commit 556fe4d: 适配 macOS 27.3 Privacy_Accessibility 拆分布局并新增并排拖拽式权限引导浮窗 AccessibilityGuidePanel。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/9da0af1">commit 9da0af1: 完成 5 阶段划词/胶囊/⌘K 双栏回溯/全历史检索升级，并经 Karios 实机截图修复长中文项目标签换行与 + 新建项目固定显示。</a></li>
+</ul><p>Next: 按需在 Chrome 扩展页用新版 CodingRewind-WebClipper-v0.13.0.zip 覆盖重载。</p></article>
+<article id="v0-13-0-notarized-release-and-fleet-sync"><h3>v0.13.0 公证打包、GitHub Release 与 Karios / Helios 双机安装同步</h3><span class="badge">done</span><p>完成 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）版本号升级、Developer ID 签名与 Apple 公证（Accepted + Staple + Gatekeeper Notarized Developer ID）、GitHub Release 三件资产发布，以及 Karios 与 Helios 双机代码同步、/Applications/CodingRewind.app 干净替换与固定目录 CLI/Sidecar 哈希核验。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/fffa74b">commit fffa74b: 全仓 24 处版本号升级至 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）；[1/7] 与 [3/7]-[7/7] 门禁全部通过，Swift 核心/CLI/应用套件通过（Karios 本机 3 项既有 Carbon 热键测试因宿主其他应用占用报 -9878）。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.13.0">release v0.13.0: Apple 公证通过（submission_id cfb42fff-577c-4026-a81a-e8607d0af16f，Accepted / stapler validate / spctl Notarized Developer ID），发布 CodingRewind-v0.13.0-macos-arm64.zip（SHA-256 49900863...ca05）、CodingRewind-WebClipper-v0.13.0.zip（68f83a1d...0bd）与 SHA256SUMS.txt。</a></li>
+<li>note 2026-12-23 Karios &amp; Helios 双机公证包替换与存活校验: Karios（PID 21285）与 Helios（PID 91206）均从已公证压缩包干净替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；双机 coding-rewind --version --json 均为 0.13.0，固定目录 coding-rewind（b65ab953...b5a1）与 coding-rewind-sidecar（70d081a9...31f2）SHA-256 与应用包完全一致。</li>
+</ul><p>Next: 双机已就绪，可直接进入日常 ChatGPT / Antigravity 划词与 ⌘K 回溯使用。</p></article>
+</section>
 <section id="performance-and-resilience-v0-12-0"><h2>全栈 100× 性能优化、跨端韧性加固与 v0.12.0 公证发版</h2>
 <article id="perf-resilience-core-app-web-pane"><h3>Core/CLI/MCP、macOS 桌面端、Web Clipper 与 Antigravity 侧栏性能与可靠性升级</h3><span class="badge">done</span><p>合入全栈性能优化与缺陷修复提交链（16f4022 至 4195cb8），完成全库原子只读快照缓存 library_cache.json（CLI 读取压至 ~21–25 ms）、4xx/429 死信隔离与 7,680 UTF-8 字节上下文预算、MCP 30s 非滑动 Keychain 缓存与 credential.gen、libraryProjection 记忆化、uploadOriginal Range 快速校验、事件驱动 Sidecar 与 DSH watcher、零空闲唤醒 SelectionPopupController（空闲 CPU 0.0% / 0 CSW/s）、原生聊天回链会话缓存、Web Clipper #color/*/#role/* 静态契约门禁及侧栏默认零空闲 CDP 轮询与并行 loadAll()，并记录 ADR-005（&gt;1,000 片段 SQLite WAL 演进阈值）。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/16f4022">commit 16f4022: Core/CLI/Sidecar：新增 0600 原子只读 library_cache.json 与 --fresh/fresh: true、outbox_dead_letter.jsonl 死信隔离、7,680 UTF-8 字节上下文预算、MCP 30s Keychain TTL + credential.gen、AppCoordinator.libraryProjection 记忆化、uploadOriginal Range 64B 快速校验（409/5xx 保留全量回读）与 DispatchSource 事件驱动 ConversationSidecar。</a></li>
@@ -825,6 +837,7 @@
 </section>
 <section><h2>Open pull requests</h2><ul>
 </ul><h2>Recent releases</h2><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.13.0">v0.13.0</a> 2026-12-23T10:14:31Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.12.0">v0.12.0</a> 2026-12-22T13:59:01Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.1">v0.11.1</a> 2026-12-21T11:38:54Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.0">v0.11.0</a> 2026-12-15T07:47:57Z (draft: False, prerelease: False)</li>
