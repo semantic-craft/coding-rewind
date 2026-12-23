@@ -178,9 +178,14 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             )
             self.updater = updater
 
-            let capturer = MacOSAccessibilitySelectionCapturer { [weak self] in
-                self?.lastExternalApplication
-            }
+            let capturer = MacOSAccessibilitySelectionCapturer(
+                fallbackApplicationProvider: { [weak self] in
+                    self?.lastExternalApplication
+                },
+                allowInteractiveBacklinkProvider: {
+                    appearance.capturesChatGPTWebBacklink
+                }
+            )
             let dshAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppBundleID.dsh)
             let coord = try AppCoordinator(
                 paths: paths,
@@ -330,6 +335,35 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onPresentErrorHUD: { [weak self] in
                     self?.presentHUDNonActivating()
+                },
+                placesProvider: { [weak coord] in
+                    coord?.activePlaces.filter { $0.ref.kind != .person } ?? []
+                },
+                currentPlaceProvider: {
+                    appearance.captureDefaults.defaultPlace
+                },
+                onSelectDefaultPlace: { place in
+                    let current = appearance.captureDefaults
+                    appearance.setCaptureDefaults(CapturePreferences(
+                        defaultPlace: place,
+                        defaultTags: current.defaultTags,
+                        includeContext: current.includeContext,
+                        enrichWithAI: current.enrichWithAI
+                    ))
+                },
+                onCreateAndSelectPlace: { [weak coord] title in
+                    guard let coord else {
+                        throw RewindError.ioError("Coordinator unavailable")
+                    }
+                    let created = try await coord.createPlace(kind: .project, title: title)
+                    let current = appearance.captureDefaults
+                    appearance.setCaptureDefaults(CapturePreferences(
+                        defaultPlace: created.ref,
+                        defaultTags: current.defaultTags,
+                        includeContext: current.includeContext,
+                        enrichWithAI: current.enrichWithAI
+                    ))
+                    return created
                 }
             )
             selectionPopup.start()

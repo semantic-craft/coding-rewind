@@ -822,6 +822,8 @@ package enum AXID {
         Settings.menuBarRecentClips,
         Settings.openMenuBarSettings,
         Settings.selectionPopup,
+        Settings.selectionPopupScope,
+        Settings.chatGPTWebBacklink,
         Settings.deploymentGuide,
         Settings.memosURL,
         Settings.openMemosConsole,
@@ -872,6 +874,11 @@ package enum AXID {
         StatusTray.retrySave,
         StatusTray.discardDrop,
         StatusTray.retryStatus,
-        SelectionPopup.stash
+        SelectionPopup.stash,
+        SelectionPopup.placeBadge,
+        SelectionPopup.placePopover,
+        SelectionPopup.placeSearch,
+        SelectionPopup.placeAuto,
+        SelectionPopup.placeCreate
     ] + MetadataEditor.allCases.map(\.container)
 }
