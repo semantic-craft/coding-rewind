@@ -29,11 +29,20 @@ public enum AppPreferences {
     }
 }
 
+public enum SelectionPopupScope: String, CaseIterable, Identifiable, Sendable {
+    case recommendedApps
+    case allApps
+
+    public var id: Self { self }
+}
+
 @MainActor
 @Observable
 public final class AppAppearancePreferences {
     public private(set) var showsDockIcon: Bool
     public private(set) var showsSelectionPopup: Bool
+    public private(set) var selectionPopupScope: SelectionPopupScope
+    public private(set) var capturesChatGPTWebBacklink: Bool
     public private(set) var showsRecentTrayClips: Bool
     public private(set) var captureDefaults: CapturePreferences
     public private(set) var languagePreference: AppLanguagePreference
@@ -50,6 +59,8 @@ public final class AppAppearancePreferences {
     private static let dockKey = "showsDockIcon"
     private static let recentTrayClipsKey = "showsRecentTrayClips"
     private static let selectionPopupKey = "showsSelectionPopup"
+    private static let selectionPopupScopeKey = "selectionPopupScope"
+    private static let capturesChatGPTWebBacklinkKey = "capturesChatGPTWebBacklink"
     private static let captureDefaultsKey = "captureDefaults"
     private static let languagePreferenceKey = "languagePreference"
 
@@ -65,6 +76,9 @@ public final class AppAppearancePreferences {
         self.applyPolicy = applyPolicy
         self.showsDockIcon = defaults.object(forKey: Self.dockKey) as? Bool ?? true
         self.showsSelectionPopup = defaults.object(forKey: Self.selectionPopupKey) as? Bool ?? true
+        let rawScope = defaults.string(forKey: Self.selectionPopupScopeKey)
+        self.selectionPopupScope = rawScope.flatMap(SelectionPopupScope.init(rawValue:)) ?? .recommendedApps
+        self.capturesChatGPTWebBacklink = defaults.object(forKey: Self.capturesChatGPTWebBacklinkKey) as? Bool ?? false
         self.showsRecentTrayClips = defaults.object(forKey: Self.recentTrayClipsKey) as? Bool ?? true
         let capture = defaults.dictionary(forKey: Self.captureDefaultsKey)
         self.captureDefaults = CapturePreferences(
@@ -114,6 +128,16 @@ public final class AppAppearancePreferences {
     public func setShowsSelectionPopup(_ enabled: Bool) {
         showsSelectionPopup = enabled
         defaults.set(enabled, forKey: Self.selectionPopupKey)
+    }
+
+    public func setSelectionPopupScope(_ scope: SelectionPopupScope) {
+        selectionPopupScope = scope
+        defaults.set(scope.rawValue, forKey: Self.selectionPopupScopeKey)
+    }
+
+    public func setCapturesChatGPTWebBacklink(_ enabled: Bool) {
+        capturesChatGPTWebBacklink = enabled
+        defaults.set(enabled, forKey: Self.capturesChatGPTWebBacklinkKey)
     }
 
     public func setShowsRecentTrayClips(_ enabled: Bool) {

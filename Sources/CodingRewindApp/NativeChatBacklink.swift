@@ -157,7 +157,8 @@ enum NativeChatBacklink {
         application: AXUIElement,
         observation: NativeChatAXCapture.Observation,
         cache: SessionURLCache = .shared,
-        now: Date = Date()
+        now: Date = Date(),
+        allowInteractiveMenuCapture: Bool = false
     ) async -> URL? {
         let passiveDocumentURL = documentURL ?? AXSupport.string(observation.window, kAXDocumentAttribute)
         let sessionKey = makeSessionKey(bundleIdentifier: bundleIdentifier, observation: observation)
@@ -167,6 +168,7 @@ enum NativeChatBacklink {
             sessionKey: sessionKey,
             cache: cache,
             now: now,
+            allowInteractiveMenuCapture: allowInteractiveMenuCapture,
             activeCapture: {
                 await capture(host: host, application: application, window: observation.window)
             }
@@ -179,6 +181,7 @@ enum NativeChatBacklink {
         sessionKey: SessionKey?,
         cache: SessionURLCache,
         now: Date = Date(),
+        allowInteractiveMenuCapture: Bool = false,
         activeCapture: @MainActor () async -> URL?
     ) async -> URL? {
         if let direct = documentURL.flatMap({ conversationURL($0, host: host) }) {
@@ -190,6 +193,10 @@ enum NativeChatBacklink {
 
         if let sessionKey, let cached = cache.lookup(for: sessionKey, host: host, now: now) {
             return cached
+        }
+
+        guard allowInteractiveMenuCapture else {
+            return nil
         }
 
         guard let captured = await activeCapture(),

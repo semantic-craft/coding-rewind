@@ -59,13 +59,14 @@ struct NativeChatBacklinkTests {
         let urlC = try #require(URL(string: "https://chatgpt.com/c/11111111-2222-3333-4444-555555555555"))
 
         var activeCaptureCount = 0
-        // 1. First clip misses cache and calls active capture once.
+        // 1. First clip misses cache and calls active capture once when interactive capture is explicitly enabled.
         let resolved1 = await NativeChatBacklink.resolve(
             host: .chatGPT,
             documentURL: nil,
             sessionKey: keyA,
             cache: cache,
             now: t0,
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlA
@@ -88,6 +89,7 @@ struct NativeChatBacklinkTests {
             sessionKey: keyALater,
             cache: cache,
             now: t0.addingTimeInterval(29 * 60 + 59),
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlB
@@ -110,6 +112,7 @@ struct NativeChatBacklinkTests {
             sessionKey: keyDiffMsg,
             cache: cache,
             now: t0.addingTimeInterval(60),
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlB
@@ -132,6 +135,7 @@ struct NativeChatBacklinkTests {
             sessionKey: keyDiffTitle,
             cache: cache,
             now: t0.addingTimeInterval(120),
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlC
@@ -147,6 +151,7 @@ struct NativeChatBacklinkTests {
             sessionKey: keyA,
             cache: cache,
             now: t0.addingTimeInterval(180),
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlA
@@ -163,6 +168,7 @@ struct NativeChatBacklinkTests {
             sessionKey: keyA,
             cache: cache,
             now: t0.addingTimeInterval(180 + 30 * 60),
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 activeCaptureCount += 1
                 return urlA
@@ -222,6 +228,7 @@ struct NativeChatBacklinkTests {
             documentURL: nil,
             sessionKey: geminiKey1,
             cache: cache,
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 calls += 1
                 return geminiURL
@@ -232,6 +239,7 @@ struct NativeChatBacklinkTests {
             documentURL: nil,
             sessionKey: geminiKey2,
             cache: cache,
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 calls += 1
                 return geminiURL
@@ -247,6 +255,7 @@ struct NativeChatBacklinkTests {
             documentURL: nil,
             sessionKey: nil,
             cache: cache,
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 calls += 1
                 return geminiURL
@@ -257,6 +266,7 @@ struct NativeChatBacklinkTests {
             documentURL: nil,
             sessionKey: nil,
             cache: cache,
+            allowInteractiveMenuCapture: true,
             activeCapture: {
                 calls += 1
                 return geminiURL
@@ -265,5 +275,74 @@ struct NativeChatBacklinkTests {
         #expect(uncached1 == geminiURL)
         #expect(uncached2 == geminiURL)
         #expect(calls == 3)
+    }
+
+    @Test("Interactive menu capture is OFF by default while passive AX URL and SessionURLCache still resolve")
+    func interactiveMenuCaptureDisabledByDefaultPreservesPassiveAndCache() async throws {
+        let cache = NativeChatBacklink.SessionURLCache(ttl: 600, maxEntries: 4)
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        let key = try #require(NativeChatBacklink.SessionKey(
+            bundleIdentifier: AppBundleID.chatGPTDesktop,
+            host: .chatGPT,
+            windowIdentity: "win:77",
+            title: "Zero-Flash Paper Review",
+            firstMessageFingerprint: "fp-zero-flash"
+        ))
+        let chatURL = try #require(URL(string: "https://chatgpt.com/c/6af73726-57f0-83ea-867d-2d978b46c049"))
+
+        var activeCaptureCalls = 0
+        // Default allowInteractiveMenuCapture == false -> never triggers interactive menu clicking on miss.
+        let missed = await NativeChatBacklink.resolve(
+            host: .chatGPT,
+            documentURL: nil,
+            sessionKey: key,
+            cache: cache,
+            now: t0,
+            activeCapture: {
+                activeCaptureCalls += 1
+                return chatURL
+            }
+        )
+        #expect(missed == nil)
+        #expect(activeCaptureCalls == 0)
+
+        // Passive AX documentURL still resolves and populates SessionURLCache.
+        let passive = await NativeChatBacklink.resolve(
+            host: .chatGPT,
+            documentURL: chatURL.absoluteString,
+            sessionKey: key,
+            cache: cache,
+            now: t0.addingTimeInterval(5),
+            activeCapture: {
+                activeCaptureCalls += 1
+                return nil
+            }
+        )
+        #expect(passive == chatURL)
+        #expect(activeCaptureCalls == 0)
+
+        // Subsequent capture without documentURL hits SessionURLCache without interactive capture.
+        let cached = await NativeChatBacklink.resolve(
+            host: .chatGPT,
+            documentURL: nil,
+            sessionKey: key,
+            cache: cache,
+            now: t0.addingTimeInterval(15),
+            activeCapture: {
+                activeCaptureCalls += 1
+                return nil
+            }
+        )
+        #expect(cached == chatURL)
+        #expect(activeCaptureCalls == 0)
+
+        // Capturer initializer variants remain backward-compatible and accept allowInteractiveBacklinkProvider.
+        let _ = MacOSAccessibilitySelectionCapturer()
+        let _ = MacOSAccessibilitySelectionCapturer { nil }
+        let _ = MacOSAccessibilitySelectionCapturer(allowInteractiveBacklinkProvider: { true })
+        let _ = MacOSAccessibilitySelectionCapturer(
+            fallbackApplicationProvider: { nil },
+            allowInteractiveBacklinkProvider: { false }
+        )
     }
 }

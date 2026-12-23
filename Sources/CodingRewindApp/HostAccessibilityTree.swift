@@ -7,20 +7,62 @@ import Foundation
 // MARK: - Native Chat Bounded Traversal & Pure Code Predicates
 
 extension AXTreeTraversal {
+    package static func walkNativeChat<Reader: AXNodeReading>(
+        from root: Reader.Node,
+        excludingWebAreas: Bool = false,
+        using reader: Reader,
+        maxDepth: Int = 96,
+        maxNodes: Int = Int.max,
+        shouldStop: () -> Bool = { false },
+        visit: (Reader.Node, String?) -> VisitAction
+    ) {
+        let skippedRoles: Set<String> = [kAXOutlineRole, kAXMenuBarRole, kAXTextFieldRole]
+        var visitedCount = 0
+        walk(
+            from: root,
+            using: reader,
+            maxDepth: maxDepth,
+            shouldPrune: { node, role in
+                if visitedCount >= maxNodes || (visitedCount & 31 == 0 && shouldStop()) {
+                    return true
+                }
+                if excludingWebAreas, role == "AXWebArea" { return true }
+                if let role, skippedRoles.contains(role) { return true }
+                if role == kAXButtonRole, !GeminiAX.isCodeAttachment(node, using: reader) { return true }
+                if role == kAXTextAreaRole, !ChatGPTAX.isCodeEditor(node, using: reader) { return true }
+                return false
+            },
+            visit: { node, role in
+                visitedCount += 1
+                if visitedCount > maxNodes || (visitedCount & 31 == 0 && shouldStop()) {
+                    return .stop
+                }
+                return visit(node, role)
+            }
+        )
+    }
+
     package static func nativeChatDescendants<Reader: AXNodeReading>(
         from root: Reader.Node,
         excludingWebAreas: Bool = false,
         using reader: Reader,
-        maxDepth: Int = 96
+        maxDepth: Int = 96,
+        maxNodes: Int = Int.max,
+        shouldStop: () -> Bool = { false }
     ) -> [Reader.Node] {
-        let skippedRoles: Set<String> = [kAXOutlineRole, kAXMenuBarRole, kAXTextFieldRole]
-        return descendants(from: root, using: reader, maxDepth: maxDepth) { node, role in
-            if excludingWebAreas, role == "AXWebArea" { return true }
-            if let role, skippedRoles.contains(role) { return true }
-            if role == kAXButtonRole, !GeminiAX.isCodeAttachment(node, using: reader) { return true }
-            if role == kAXTextAreaRole, !ChatGPTAX.isCodeEditor(node, using: reader) { return true }
-            return false
+        var result: [Reader.Node] = []
+        walkNativeChat(
+            from: root,
+            excludingWebAreas: excludingWebAreas,
+            using: reader,
+            maxDepth: maxDepth,
+            maxNodes: maxNodes,
+            shouldStop: shouldStop
+        ) { node, _ in
+            result.append(node)
+            return .continue
         }
+        return result
     }
 }
 
@@ -592,22 +634,31 @@ package enum ChatGPTAX {
     package static func findConversationLandmark<Reader: AXNodeReading>(
         in shellWebArea: Reader.Node,
         using reader: Reader,
-        maxDepth: Int = 96
+        maxDepth: Int = 48,
+        maxNodes: Int = 600,
+        shouldStop: () -> Bool = { false }
     ) -> Reader.Node? {
+        var match: Reader.Node?
         for child in reader.children(of: shellWebArea) {
-            if let match = AXTreeTraversal.nativeChatDescendants(
+            if shouldStop() { break }
+            AXTreeTraversal.walkNativeChat(
                 from: child,
                 excludingWebAreas: true,
                 using: reader,
-                maxDepth: maxDepth
-            ).first(where: {
-                ChatGPTSurfaceClassification.isConversationLandmark(
-                    subrole: reader.subrole(of: $0),
-                    title: reader.title(of: $0)
-                )
-            }) {
-                return match
+                maxDepth: maxDepth,
+                maxNodes: maxNodes,
+                shouldStop: shouldStop
+            ) { node, _ in
+                if ChatGPTSurfaceClassification.isConversationLandmark(
+                    subrole: reader.subrole(of: node),
+                    title: reader.title(of: node)
+                ) {
+                    match = node
+                    return .stop
+                }
+                return .continue
             }
+            if let match { return match }
         }
         return nil
     }

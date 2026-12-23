@@ -154,4 +154,174 @@ struct NativeChatCaptureTests {
         )
         #expect(normalAttempt?.contains(sentinel) != true)
     }
+
+    @Test("ChatGPT single bounded pass extracts messages once and enforces node and time budgets")
+    @MainActor
+    func chatGPTBoundedSinglePassExtraction() throws {
+        let tree = InMemoryAXTree(root: .init(
+            id: "conversation",
+            role: kAXGroupRole,
+            subrole: "AXLandmarkRegion",
+            title: "Conversation",
+            children: [
+                .init(
+                    id: "turnGroup",
+                    role: kAXGroupRole,
+                    children: [
+                        .init(id: "uHeading", role: "AXHeading", title: "You said:"),
+                        .init(id: "uBody", role: kAXGroupRole, valueText: "How does actor isolation work?"),
+                        .init(id: "aHeading", role: "AXHeading", title: "ChatGPT said:"),
+                        .init(
+                            id: "aBody",
+                            role: kAXGroupRole,
+                            valueText: "Actors serialize mutable state access.",
+                            selectedText: "serialize mutable state"
+                        )
+                    ]
+                )
+            ]
+        ))
+
+        var renderedBodyCalls = 0
+        let report = NativeChatAXCapture.extractChatGPTMessages(
+            from: tree.root,
+            using: tree,
+            budget: NativeChatAXCapture.TraversalBudget(maxDepth: 16, maxNodes: 100, timeBudget: .seconds(5)),
+            renderBody: { node, _ in
+                renderedBodyCalls += 1
+                guard let text = tree.valueText(of: node) else { return nil }
+                return NativeChatAXCapture.RenderedBody(text: text, contextText: text, visitedNodes: 1)
+            }
+        )
+
+        #expect(!report.hitBudgetLimit)
+        #expect(renderedBodyCalls == 2)
+        #expect(report.messages.count == 2)
+        if case .message(let userMsg) = report.messages[0].entry {
+            #expect(userMsg.role == .user)
+            #expect(userMsg.renderedText == "How does actor isolation work?")
+        } else {
+            Issue.record("Expected user message")
+        }
+        if case .message(let assistantMsg) = report.messages[1].entry {
+            #expect(assistantMsg.role == .assistant)
+            #expect(assistantMsg.renderedText == "Actors serialize mutable state access.")
+            #expect(report.messages[1].selectedText == "serialize mutable state")
+        } else {
+            Issue.record("Expected assistant message")
+        }
+
+        // Enforce tight node budget on a large conversation tree.
+        let manyTurns = (0..<60).flatMap { idx -> [InMemoryAXTree.Spec] in
+            [
+                .init(id: "h-\(idx)", role: "AXHeading", title: idx.isMultiple(of: 2) ? "You said:" : "ChatGPT said:"),
+                .init(id: "b-\(idx)", role: kAXGroupRole, valueText: "Message \(idx)")
+            ]
+        }
+        let largeTree = InMemoryAXTree(root: .init(
+            id: "convLarge",
+            role: kAXGroupRole,
+            children: [.init(id: "groupLarge", role: kAXGroupRole, children: manyTurns)]
+        ))
+        let nodeCapped = NativeChatAXCapture.extractChatGPTMessages(
+            from: largeTree.root,
+            using: largeTree,
+            budget: NativeChatAXCapture.TraversalBudget(maxDepth: 16, maxNodes: 15, timeBudget: .seconds(5)),
+            renderBody: { node, _ in
+                guard let text = largeTree.valueText(of: node) else { return nil }
+                return NativeChatAXCapture.RenderedBody(text: text, contextText: text, visitedNodes: 1)
+            }
+        )
+        #expect(nodeCapped.hitBudgetLimit)
+        #expect(nodeCapped.messages.count < 20)
+
+        // Enforce time budget immediately when clock has passed deadline.
+        let startInstant = ContinuousClock.now
+        let expiredBudget = NativeChatAXCapture.TraversalBudget(
+            maxDepth: 16,
+            maxNodes: 1_000,
+            timeBudget: .milliseconds(5),
+            now: startInstant
+        )
+        let timeCapped = NativeChatAXCapture.extractChatGPTMessages(
+            from: largeTree.root,
+            using: largeTree,
+            budget: expiredBudget,
+            nowProvider: { startInstant + .milliseconds(50) },
+            renderBody: { node, _ in
+                guard let text = largeTree.valueText(of: node) else { return nil }
+                return NativeChatAXCapture.RenderedBody(text: text, contextText: text, visitedNodes: 1)
+            }
+        )
+        #expect(timeCapped.hitBudgetLimit)
+        #expect(timeCapped.messages.isEmpty)
+    }
+
+    @Test("ChatGPT single-pass renderBodyTree preserves cm-line code blocks in >150 node messages without double scanning")
+    @MainActor
+    func chatGPTLargeMessageCodeBlockPreservedInSinglePass() throws {
+        // Build >160 prose nodes before a CodeSurface + cm-content code block so any redundant
+        // second scan over a 256-node cap would truncate before reaching the code editor.
+        let proseChildren: [InMemoryAXTree.Spec] = (0..<160).map { idx in
+            .init(id: "p-\(idx)", role: kAXStaticTextRole, valueText: "Line \(idx)")
+        }
+        let tree = InMemoryAXTree(root: .init(
+            id: "msgBody",
+            role: kAXGroupRole,
+            children: [
+                .init(id: "proseWrapper", role: kAXGroupRole, valueText: "Intro summary", children: proseChildren),
+                .init(
+                    id: "codeSurface",
+                    role: kAXGroupRole,
+                    domClasses: ["CodeSurface-abc"],
+                    children: [
+                        .init(id: "copyBtn", role: kAXButtonRole, title: "Copy code"),
+                        .init(
+                            id: "codeEditor",
+                            role: kAXTextAreaRole,
+                            title: "Edit code",
+                            domClasses: ["cm-content"],
+                            children: [
+                                .init(
+                                    id: "cmLine1",
+                                    role: kAXGroupRole,
+                                    domClasses: ["cm-line"],
+                                    children: [
+                                        .init(id: "tok1", role: kAXStaticTextRole, valueText: "let "),
+                                        .init(id: "tok2", role: kAXStaticTextRole, valueText: "x = 1")
+                                    ]
+                                ),
+                                .init(id: "cmLine2", role: kAXGroupRole, domClasses: ["cm-line"]),
+                                .init(
+                                    id: "cmLine3",
+                                    role: kAXGroupRole,
+                                    domClasses: ["cm-line"],
+                                    children: [
+                                        .init(id: "tok3", role: kAXStaticTextRole, valueText: "    print(x)")
+                                    ]
+                                )
+                            ]
+                        )
+                    ]
+                )
+            ]
+        ))
+
+        let budget = NativeChatAXCapture.TraversalBudget(maxDepth: 48, maxNodes: 1_200, timeBudget: .seconds(5))
+        let rendered = try #require(NativeChatAXCapture.renderBodyTree(
+            node: tree.root,
+            using: tree,
+            maxNodes: 256,
+            budget: budget,
+            renderPlainText: { tree.valueText(of: $0) }
+        ))
+
+        let expectedCode = "let x = 1\n\n    print(x)"
+        #expect(rendered.codeBlocks == [expectedCode])
+        #expect(rendered.text == "Intro summary\n\n\(expectedCode)")
+        #expect(rendered.contextText == "Intro summary\n\n```\n\(expectedCode)\n```")
+        // Single pass visits ~165 nodes (well under 200, never double-counted past 256).
+        #expect(rendered.visitedNodes > 160)
+        #expect(rendered.visitedNodes < 200)
+    }
 }

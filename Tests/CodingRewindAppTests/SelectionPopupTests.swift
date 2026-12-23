@@ -3,6 +3,7 @@
 import AppKit
 import ApplicationServices
 import CodingRewindCore
+import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -436,6 +437,551 @@ struct SelectionPopupTests {
             }
         }
     }
+
+    @Test func hostPolicyCoversRecommendedAppsAllAppsAndVerticalPlacement() {
+        // .recommendedApps covers ChatGPT, Antigravity, Gemini, and common reading/chat apps
+        for bundleID in [
+            "com.openai.codex",
+            "com.openai.chat",
+            "com.google.antigravity",
+            "com.google.GeminiMacOS",
+            "com.anthropic.claudefordesktop",
+            "notion.id",
+            "com.apple.Preview",
+            "com.tinyspeck.slackmacgap",
+            "org.zotero.zotero"
+        ] {
+            #expect(SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: .recommendedApps))
+            #expect(SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: .allApps))
+        }
+
+        // Always excluded across BOTH scopes: DSH, web-clipper browsers, self
+        for alwaysExcluded in [
+            nil,
+            "",
+            "com.deepseek.dsh",
+            "dev.codingrewind.app",
+            "dev.codingrewind.app.qa",
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "company.thebrowser.Browser",
+            "com.brave.Browser",
+            "org.mozilla.firefox"
+        ] {
+            #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: alwaysExcluded, scope: .recommendedApps))
+            #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: alwaysExcluded, scope: .allApps))
+        }
+
+        // Unlisted generic reading app: excluded in .recommendedApps, eligible in .allApps
+        #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: "com.example.PaperReader", scope: .recommendedApps))
+        #expect(SelectionPopupHostPolicy.isEligible(bundleIdentifier: "com.example.PaperReader", scope: .allApps))
+
+        // IDEs, terminals, and password managers excluded even in .allApps
+        for excludedInAllApps in [
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+            "com.todesktop.230313mzl4w4u92",
+            "com.jetbrains.intellij",
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.mitchellh.ghostty",
+            "com.1password.1password",
+            "com.agilebits.onepassword7",
+            "com.apple.Passwords",
+            "com.bitwarden.desktop",
+            "org.keepassxc.keepassxc"
+        ] {
+            #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: excludedInAllApps, scope: .recommendedApps))
+            #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: excludedInAllApps, scope: .allApps))
+        }
+
+        // Vertical placement preserves .below for ChatGPT and .above for all others
+        #expect(SelectionPopupHostPolicy.preferredVerticalPlacement(for: "com.openai.codex") == .below)
+        #expect(SelectionPopupHostPolicy.preferredVerticalPlacement(for: "com.openai.chat") == .below)
+        #expect(SelectionPopupHostPolicy.preferredVerticalPlacement(for: "com.google.antigravity") == .above)
+        #expect(SelectionPopupHostPolicy.preferredVerticalPlacement(for: "com.apple.Preview") == .above)
+    }
+
+    @Test func quickSelectionProbeDecouplesFromDOMClassesEnforcesExclusionsAndFallsBackBounds() {
+        let markerRect = CGRect(x: 320, y: 420, width: 140, height: 20)
+        let rangeRect = CGRect(x: 330, y: 400, width: 120, height: 18)
+
+        let tree = InMemoryQuickProbeTree(root: .init(
+            id: "window",
+            role: kAXWindowRole,
+            children: [
+                // 1. Redesigned ChatGPT DOM (Paragraph-* instead of MarkdownRoot-*)
+                .init(
+                    id: "chatWebArea",
+                    role: "AXWebArea",
+                    markerSelectedText: "draft prompt",
+                    markerBounds: markerRect,
+                    children: [
+                        .init(
+                            id: "paragraph",
+                            role: kAXGroupRole,
+                            domClasses: ["Paragraph-new2026"],
+                            children: [
+                                .init(
+                                    id: "chatProse",
+                                    role: kAXStaticTextRole,
+                                    selectedText: "Redesigned ChatGPT reply"
+                                )
+                            ]
+                        ),
+                        // Read-only cm-content code block (hasEditableAncestor=true in Chromium)
+                        .init(
+                            id: "codeBlock",
+                            role: kAXTextAreaRole,
+                            domClasses: ["cm-content"],
+                            hasEditableAncestor: true,
+                            children: [
+                                .init(
+                                    id: "codeLine",
+                                    role: kAXStaticTextRole,
+                                    selectedTextRangeLength: 16,
+                                    hasEditableAncestor: true,
+                                    rangeBounds: rangeRect
+                                )
+                            ]
+                        ),
+                        // Composer (ProseMirror) with active selection
+                        .init(
+                            id: "composer",
+                            role: kAXTextAreaRole,
+                            domClasses: ["ProseMirror"],
+                            isValueSettable: true,
+                            hasEditableAncestor: true,
+                            children: [
+                                .init(
+                                    id: "composerText",
+                                    role: kAXStaticTextRole,
+                                    selectedText: "draft prompt",
+                                    hasEditableAncestor: true
+                                )
+                            ]
+                        ),
+                        // Composer (ProseMirror) with empty caret (no selection)
+                        .init(
+                            id: "composerEmptyCaret",
+                            role: kAXTextAreaRole,
+                            domClasses: ["ProseMirror"],
+                            selectedTextRangeLength: 0,
+                            isValueSettable: true,
+                            hasEditableAncestor: true
+                        ),
+                        // Outer non-editable wrapper around composer (e.g. user drags out of composer slightly)
+                        .init(
+                            id: "composerOuterGroup",
+                            role: kAXGroupRole
+                        ),
+                        // Sidebar navigation
+                        .init(
+                            id: "nav",
+                            role: kAXGroupRole,
+                            subrole: "AXLandmarkNavigation",
+                            children: [
+                                .init(id: "navText", role: kAXStaticTextRole, selectedText: "Thread")
+                            ]
+                        )
+                    ]
+                ),
+                // 2. Antigravity Artifact web area (no /c/<uuid> needed, marker-only selection)
+                .init(
+                    id: "artifactWebArea",
+                    role: "AXWebArea",
+                    markerSelectedText: "Artifact architecture note",
+                    children: [
+                        .init(id: "artifactText", role: kAXStaticTextRole)
+                    ]
+                ),
+                // 3. Generic native reading app with range bounds only (no web area)
+                .init(
+                    id: "readOnlyTextArea",
+                    role: kAXTextAreaRole,
+                    selectedTextRangeLength: 24,
+                    isValueSettable: false,
+                    rangeBounds: rangeRect
+                ),
+                // 4. Generic native app with NO bounds -> immediate nil (mouseUp cursor fallback)
+                .init(
+                    id: "plainStaticText",
+                    role: kAXStaticTextRole,
+                    selectedText: "Plain text without AX bounds"
+                ),
+                // 5. Writable native text area, secure field, text field, combo box
+                .init(
+                    id: "writableTextArea",
+                    role: kAXTextAreaRole,
+                    selectedText: "editing note",
+                    isValueSettable: true
+                ),
+                .init(
+                    id: "passwordField",
+                    role: "AXSecureTextField",
+                    selectedText: "s3cr3t"
+                ),
+                .init(
+                    id: "subrolePassword",
+                    role: kAXGroupRole,
+                    subrole: "AXSecureTextFieldSubrole",
+                    selectedText: "s3cr3t"
+                ),
+                .init(
+                    id: "searchField",
+                    role: kAXTextFieldRole,
+                    selectedText: "query"
+                ),
+                .init(
+                    id: "comboBox",
+                    role: kAXComboBoxRole,
+                    selectedText: "option"
+                )
+            ]
+        ))
+
+        // Foreign PID hitTest is always rejected
+        #expect(
+            AXQuickSelectionProbe.evaluate(
+                hitUpOutcome: .foreignApplication,
+                focused: tree.node("chatProse"),
+                isPointerSample: true,
+                primaryScreenHeight: 900,
+                using: tree
+            ) == nil
+        )
+
+        // Redesigned ChatGPT prose matches when focus sits in ProseMirror composer with empty caret
+        let chatResult = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("chatProse")),
+            focused: tree.node("composerEmptyCaret"),
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(chatResult == .init(selectionRect: markerRect))
+
+        // Dragging inside ProseMirror composer and releasing slightly outside onto a non-editable
+        // outer AXGroup must NOT leak the composer's webArea selection as a conversation popup!
+        let composerDragOut = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("composerOuterGroup")),
+            focused: tree.node("composerText"),
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(composerDragOut == nil)
+
+        // Read-only cm-content code block is allowed despite hasEditableAncestor=true
+        let codeResult = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("codeLine")),
+            focused: tree.node("codeBlock"),
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(codeResult == .init(selectionRect: markerRect))
+
+        // Antigravity Artifact web area matches via AXSelectedTextMarkerRange without /c/<uuid>
+        let artifactResult = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("artifactText")),
+            focused: nil,
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(artifactResult == .init(selectionRect: nil))
+
+        // Read-only AXTextArea falls back to AXBoundsForRange when no marker bounds exist
+        let readOnlyResult = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("readOnlyTextArea")),
+            focused: tree.node("readOnlyTextArea"),
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(readOnlyResult == .init(selectionRect: rangeRect))
+
+        // Plain text without AX bounds succeeds with nil selectionRect (mouseUp fallback)
+        let plainResult = AXQuickSelectionProbe.evaluate(
+            hitUpOutcome: .element(tree.node("plainStaticText")),
+            focused: nil,
+            isPointerSample: true,
+            primaryScreenHeight: 900,
+            using: tree
+        )
+        #expect(plainResult == .init(selectionRect: nil))
+
+        // Editable / secure / chrome nodes are strictly rejected
+        for disallowedID in [
+            "composerText",
+            "navText",
+            "writableTextArea",
+            "passwordField",
+            "subrolePassword",
+            "searchField",
+            "comboBox"
+        ] {
+            #expect(
+                AXQuickSelectionProbe.evaluate(
+                    hitUpOutcome: .element(tree.node(disallowedID)),
+                    focused: tree.node(disallowedID),
+                    isPointerSample: true,
+                    primaryScreenHeight: 900,
+                    using: tree
+                ) == nil,
+                "Expected \(disallowedID) to be rejected"
+            )
+        }
+    }
+
+    @Test func manualAccessibilityWarmupRunsOncePerPIDOffMainThread() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var warmedPIDs: [pid_t] = []
+            var ranOffMainThread = false
+            func record(pid: pid_t, isMainThread: Bool) {
+                lock.lock()
+                warmedPIDs.append(pid)
+                if !isMainThread { ranOffMainThread = true }
+                lock.unlock()
+            }
+            func snapshot() -> ([pid_t], Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (warmedPIDs, ranOffMainThread)
+            }
+        }
+
+        let counter = Counter()
+        let queue = DispatchQueue(label: "dev.codingrewind.tests.warmup")
+        let warmup = AXManualAccessibilityWarmup(
+            queue: queue,
+            isTrustedProvider: { true },
+            isElectronProcessProvider: { _, bundle in
+                bundle == "com.openai.codex" || bundle == "com.google.antigravity"
+            },
+            performWarmup: { pid in
+                counter.record(pid: pid, isMainThread: Thread.isMainThread)
+            }
+        )
+
+        #expect(warmup.warmUpIfNeeded(pid: 4242, bundleIdentifier: "com.openai.codex"))
+        // Repeated activation / calls for same PID are deduplicated.
+        #expect(!warmup.warmUpIfNeeded(pid: 4242, bundleIdentifier: "com.openai.codex"))
+        #expect(warmup.hasWarmedUp(pid: 4242))
+        // Non-Electron app does not run Electron warmup action.
+        #expect(warmup.warmUpIfNeeded(pid: 5151, bundleIdentifier: "com.apple.Preview"))
+        // Distinct Electron PID warms up once.
+        #expect(warmup.warmUpIfNeeded(pid: 6262, bundleIdentifier: "com.google.antigravity"))
+
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
+        let (warmed, ranOffMain) = counter.snapshot()
+        #expect(warmed == [4242, 6262])
+        #expect(ranOffMain)
+
+        warmup.reset()
+        #expect(!warmup.hasWarmedUp(pid: 4242))
+    }
+
+    @Test func popoverOriginAlignsBelowCapsuleAndFlipsAboveNearBottomEdge() {
+        let visibleFrame = CGRect(x: 0, y: 40, width: 1440, height: 835)
+        let popoverSize = CGSize(width: 232, height: 180)
+
+        let normalCapsule = CGRect(x: 500, y: 500, width: 140, height: 26)
+        let belowOrigin = SelectionPopupLayout.popoverOrigin(
+            popoverSize: popoverSize,
+            capsuleInteractiveFrame: normalCapsule,
+            visibleFrame: visibleFrame
+        )
+        #expect(belowOrigin.y == normalCapsule.minY - popoverSize.height - SelectionPopupStyleMetrics.placePopoverGap)
+        #expect(belowOrigin.x == normalCapsule.maxX - popoverSize.width)
+
+        let bottomCapsule = CGRect(x: 500, y: 60, width: 140, height: 26)
+        let flippedOrigin = SelectionPopupLayout.popoverOrigin(
+            popoverSize: popoverSize,
+            capsuleInteractiveFrame: bottomCapsule,
+            visibleFrame: visibleFrame
+        )
+        #expect(flippedOrigin.y == bottomCapsule.maxY + SelectionPopupStyleMetrics.placePopoverGap)
+    }
+
+    @Test @MainActor func placePopoverModelFiltersFuzzilySwitchesAutoAndCreatesProject() async throws {
+        let paperRef = try #require(PlaceRef(tag: "project/paper-a"))
+        let thesisRef = try #require(PlaceRef(tag: "project/thesis-notes"))
+        let archivedRef = try #require(PlaceRef(tag: "project/old-archive"))
+        let personRef = try #require(PlaceRef(tag: "person/alice"))
+        let places = [
+            PlaceRecord(ref: paperRef, title: "论文A", aliases: ["Paper A"]),
+            PlaceRecord(ref: thesisRef, title: "Thesis Notes"),
+            PlaceRecord(ref: archivedRef, title: "Archived Project", archived: true),
+            PlaceRecord(ref: personRef, title: "Alice")
+        ]
+
+        var selectedHistory: [PlaceRef?] = []
+        var dismissCount = 0
+        var createdTitles: [String] = []
+        let createdRef = try #require(PlaceRef(tag: "project/new-study"))
+
+        let model = SelectionPlacePopoverModel()
+        model.configure(
+            places: places,
+            currentPlace: paperRef,
+            language: .zhHans,
+            onSelect: { selectedHistory.append($0) },
+            onCreate: { title in
+                createdTitles.append(title)
+                return PlaceRecord(ref: createdRef, title: title)
+            },
+            onDismiss: { dismissCount += 1 }
+        )
+
+        // Excludes archived and person places; starts with .auto + active places
+        #expect(model.activePlaces.map(\.ref) == [paperRef, thesisRef])
+        #expect(model.rows.first == .auto)
+        #expect(model.highlightedIndex == 1) // paperRef highlighted initially
+        #expect(!model.canCreatePlace)
+
+        // Fuzzy query with exact match hides "+ 新建项目"
+        model.query = "论文A"
+        #expect(model.filteredPlaces.map(\.ref) == [paperRef])
+        #expect(model.hasExactMatch)
+        #expect(!model.canCreatePlace)
+
+        // Query without exact match shows "+ 新建项目" and highlights it when no fuzzy hits
+        model.query = "New Study"
+        #expect(model.filteredPlaces.isEmpty)
+        #expect(!model.hasExactMatch)
+        #expect(model.canCreatePlace)
+        #expect(model.rows == [.auto, .create("New Study")])
+        #expect(model.highlightedIndex == 1)
+
+        let created = await model.createAndSelectCurrentQuery()
+        #expect(created?.ref == createdRef)
+        #expect(createdTitles == ["New Study"])
+        #expect(selectedHistory == [createdRef])
+        #expect(dismissCount == 1)
+
+        // Selecting Auto clears defaultPlace
+        model.selectAuto()
+        #expect(selectedHistory == [createdRef, nil])
+        #expect(dismissCount == 2)
+
+        // Error path keeps errorMessage visible and does not dismiss
+        enum SampleError: LocalizedError {
+            case offline
+            var errorDescription: String? { "Offline: cannot create place" }
+        }
+        let failingModel = SelectionPlacePopoverModel()
+        var failDismissed = false
+        failingModel.configure(
+            places: places,
+            currentPlace: nil,
+            language: .en,
+            onSelect: { _ in },
+            onCreate: { _ in throw SampleError.offline },
+            onDismiss: { failDismissed = true }
+        )
+        failingModel.query = "Offline Project"
+        let failed = await failingModel.createAndSelectCurrentQuery()
+        #expect(failed == nil)
+        #expect(failingModel.errorMessage == "Offline: cannot create place")
+        #expect(!failDismissed)
+    }
+}
+
+private struct InMemoryQuickProbeNode: Hashable, Sendable {
+    let id: String
+}
+
+private struct InMemoryQuickProbeTree: AXQuickProbeReading {
+    struct Spec {
+        let id: String
+        let role: String?
+        let subrole: String?
+        let domClasses: [String]
+        let selectedText: String?
+        let selectedTextRangeLength: Int?
+        let markerSelectedText: String?
+        let isValueSettable: Bool
+        let hasEditableAncestor: Bool
+        let markerBounds: CGRect?
+        let rangeBounds: CGRect?
+        let children: [Spec]
+
+        init(
+            id: String,
+            role: String? = nil,
+            subrole: String? = nil,
+            domClasses: [String] = [],
+            selectedText: String? = nil,
+            selectedTextRangeLength: Int? = nil,
+            markerSelectedText: String? = nil,
+            isValueSettable: Bool = false,
+            hasEditableAncestor: Bool = false,
+            markerBounds: CGRect? = nil,
+            rangeBounds: CGRect? = nil,
+            children: [Spec] = []
+        ) {
+            self.id = id
+            self.role = role
+            self.subrole = subrole
+            self.domClasses = domClasses
+            self.selectedText = selectedText
+            self.selectedTextRangeLength = selectedTextRangeLength
+            self.markerSelectedText = markerSelectedText
+            self.isValueSettable = isValueSettable
+            self.hasEditableAncestor = hasEditableAncestor
+            self.markerBounds = markerBounds
+            self.rangeBounds = rangeBounds
+            self.children = children
+        }
+    }
+
+    private struct Record {
+        let spec: Spec
+        let parent: InMemoryQuickProbeNode?
+    }
+
+    private let records: [InMemoryQuickProbeNode: Record]
+
+    init(root: Spec) {
+        var map: [InMemoryQuickProbeNode: Record] = [:]
+        func insert(_ spec: Spec, parent: InMemoryQuickProbeNode?) {
+            let node = InMemoryQuickProbeNode(id: spec.id)
+            map[node] = Record(spec: spec, parent: parent)
+            for child in spec.children {
+                insert(child, parent: node)
+            }
+        }
+        insert(root, parent: nil)
+        self.records = map
+    }
+
+    func node(_ id: String) -> InMemoryQuickProbeNode {
+        let n = InMemoryQuickProbeNode(id: id)
+        precondition(records[n] != nil, "Unknown quick-probe node id: \(id)")
+        return n
+    }
+
+    func nodesEqual(_ lhs: InMemoryQuickProbeNode, _ rhs: InMemoryQuickProbeNode) -> Bool { lhs == rhs }
+    func parent(of node: InMemoryQuickProbeNode) -> InMemoryQuickProbeNode? { records[node]?.parent }
+    func role(of node: InMemoryQuickProbeNode) -> String? { records[node]?.spec.role }
+    func subrole(of node: InMemoryQuickProbeNode) -> String? { records[node]?.spec.subrole }
+    func domClasses(of node: InMemoryQuickProbeNode) -> [String] { records[node]?.spec.domClasses ?? [] }
+    func selectedText(of node: InMemoryQuickProbeNode) -> String? { records[node]?.spec.selectedText }
+    func selectedTextRangeLength(of node: InMemoryQuickProbeNode) -> Int? { records[node]?.spec.selectedTextRangeLength }
+    func markerSelectedText(of node: InMemoryQuickProbeNode) -> String? { records[node]?.spec.markerSelectedText }
+    func isValueSettable(of node: InMemoryQuickProbeNode) -> Bool { records[node]?.spec.isValueSettable ?? false }
+    func hasEditableAncestor(of node: InMemoryQuickProbeNode) -> Bool { records[node]?.spec.hasEditableAncestor ?? false }
+    func markerSelectionBounds(of node: InMemoryQuickProbeNode, primaryScreenHeight: CGFloat) -> CGRect? {
+        records[node]?.spec.markerBounds
+    }
+    func rangeSelectionBounds(of node: InMemoryQuickProbeNode, primaryScreenHeight: CGFloat) -> CGRect? {
+        records[node]?.spec.rangeBounds
+    }
 }
 
 extension AppShortcutsTests {
@@ -725,6 +1271,320 @@ extension AppShortcutsTests {
         #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
         #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .mouseMoved))
         #expect(!spyMonitor.hasActiveMonitor(kind: .local, matching: .keyDown))
+    }
+
+    @Test func selectionPopupRunsProbeOffMainThreadWithGenerationCancellationScopeSwitchAndInlinePlaceSwitch() async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        appearance.setSelectionPopupScope(.recommendedApps)
+        defer { appearance.setSelectionPopupScope(.recommendedApps) }
+
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        final class ProbeTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            var callCount = 0
+            var ranOffMainThread = false
+            func record(isMainThread: Bool) {
+                lock.lock()
+                callCount += 1
+                if !isMainThread { ranOffMainThread = true }
+                lock.unlock()
+            }
+            func snapshot() -> (Int, Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (callCount, ranOffMainThread)
+            }
+        }
+
+        let tracker = ProbeTracker()
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (808, "com.example.PaperReader"))
+        let placeA = PlaceRecord(ref: try #require(PlaceRef(tag: "project/paper-a")), title: "论文A")
+        let placeB = PlaceRecord(ref: try #require(PlaceRef(tag: "project/paper-b")), title: "论文B")
+        var currentPlace: PlaceRef? = nil
+        var allPlaces = [placeA, placeB]
+
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .saved(cardID: "rw-1", sourceTitle: "PaperReader") },
+            onPresentErrorHUD: {},
+            placesProvider: { allPlaces },
+            currentPlaceProvider: { currentPlace },
+            onSelectDefaultPlace: { currentPlace = $0 },
+            onCreateAndSelectPlace: { title in
+                let ref = try #require(PlaceRef(tag: "project/created-inline"))
+                let record = PlaceRecord(ref: ref, title: title)
+                allPlaces.append(record)
+                return record
+            },
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { state.frontmost },
+            mouseLocationProvider: { state.mouseLocation },
+            pressedMouseButtonsProvider: { state.pressedButtons },
+            modifierFlagsProvider: { [] },
+            quickProbeRunner: { _, _, _, _ in
+                tracker.record(isMainThread: Thread.isMainThread)
+                return AXQuickSelectionProbe.Result(selectionRect: nil)
+            }
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        // Unlisted app is NOT monitored in .recommendedApps
+        #expect(!controller.hasHostGestureMonitor)
+
+        // Switching scope to .allApps dynamically installs host gesture monitor
+        appearance.setSelectionPopupScope(.allApps)
+        for _ in 0..<25 where !controller.hasHostGestureMonitor {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.hasHostGestureMonitor)
+
+        // Trigger mouseDown -> mouseUp drag to fire 20ms debounced background probe
+        state.mouseLocation = CGPoint(x: 300, y: 400)
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 10,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 10,
+            clickCount: 1,
+            pressure: 1
+        ))
+        spyMonitor.dispatchGlobal(down)
+
+        state.mouseLocation = CGPoint(x: 420, y: 400)
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 11,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 11,
+            clickCount: 1,
+            pressure: 0
+        ))
+        spyMonitor.dispatchGlobal(up)
+
+        for _ in 0..<40 where !controller.isVisible {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.isVisible)
+        let (count, offMain) = tracker.snapshot()
+        #expect(count == 1)
+        #expect(offMain)
+        #expect(controller.resolvedPlaceBadgeTitleForTesting == nil)
+
+        // Toggle inline project popover, switch to placeA, then create a new project inline
+        controller.togglePlacePopover()
+        #expect(controller.isPlacePopoverOpen)
+        controller.placePopoverModelForTesting.selectPlace(placeA)
+        #expect(!controller.isPlacePopoverOpen)
+        #expect(currentPlace == placeA.ref)
+        #expect(controller.resolvedPlaceBadgeTitleForTesting == "论文A")
+
+        controller.togglePlacePopover()
+        #expect(controller.isPlacePopoverOpen)
+        controller.placePopoverModelForTesting.query = "新课题"
+        let created = await controller.placePopoverModelForTesting.createAndSelectCurrentQuery()
+        #expect(created?.title == "新课题")
+        #expect(!controller.isPlacePopoverOpen)
+        #expect(controller.resolvedPlaceBadgeTitleForTesting == "新课题")
+
+        // Switching scope back to .recommendedApps detaches monitor for unlisted app
+        appearance.setSelectionPopupScope(.recommendedApps)
+        for _ in 0..<25 where controller.hasHostGestureMonitor {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.hasHostGestureMonitor)
+    }
+
+    @Test func selectionPopupGenerationCancellationDropsStaleBackgroundProbeResult() async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        appearance.setSelectionPopupScope(.recommendedApps)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var startedFlag = false
+            let release = DispatchSemaphore(value: 0)
+
+            func markStarted() {
+                lock.lock()
+                startedFlag = true
+                lock.unlock()
+            }
+
+            var hasStarted: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return startedFlag
+            }
+        }
+        let gate = Gate()
+
+        let spyMonitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (909, "com.openai.codex"))
+
+        let controller = SelectionPopupController(
+            appearance: appearance,
+            shortcuts: shortcuts,
+            onTriggerCapture: { .ignoredBusy },
+            onPresentErrorHUD: {},
+            eventMonitor: spyMonitor,
+            frontmostApplicationProvider: { state.frontmost },
+            mouseLocationProvider: { state.mouseLocation },
+            pressedMouseButtonsProvider: { state.pressedButtons },
+            modifierFlagsProvider: { [] },
+            quickProbeRunner: { _, _, _, _ in
+                gate.markStarted()
+                _ = gate.release.wait(timeout: .now() + .seconds(2))
+                return AXQuickSelectionProbe.Result(selectionRect: CGRect(x: 300, y: 400, width: 120, height: 22))
+            }
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        state.mouseLocation = CGPoint(x: 300, y: 400)
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 20,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 20,
+            clickCount: 1,
+            pressure: 1
+        ))
+        spyMonitor.dispatchGlobal(down)
+
+        state.mouseLocation = CGPoint(x: 410, y: 400)
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: state.mouseLocation,
+            modifierFlags: [],
+            timestamp: 21,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 21,
+            clickCount: 1,
+            pressure: 0
+        ))
+        spyMonitor.dispatchGlobal(up)
+
+        // Wait until the background probe has started running on the serial AX queue
+        for _ in 0..<60 where !gate.hasStarted {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(gate.hasStarted)
+
+        // User starts a new click/scroll -> hides & bumps generation BEFORE the in-flight probe returns
+        controller.hideImmediately()
+        gate.release.signal()
+
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!controller.isVisible)
+        #expect(controller.phase == .hidden)
+    }
+
+    @Test func settingsCapturePageExposesScopePickerAndChatGPTBacklinkToggle() throws {
+        let getEnhanced = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
+        let setEnhanced = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
+        let wasEnhanced = (NSApplication.shared.responds(to: getEnhanced)
+            ? (NSApplication.shared.perform(getEnhanced)?.takeUnretainedValue() as? NSNumber)?.boolValue
+            : nil) ?? false
+        if NSApplication.shared.responds(to: setEnhanced) {
+            _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: true))
+        }
+        defer {
+            if NSApplication.shared.responds(to: setEnhanced) {
+                _ = NSApplication.shared.perform(setEnhanced, with: NSNumber(value: wasEnhanced))
+            }
+        }
+
+        let dir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".test-data/settings-capture-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data", isDirectory: true),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config", isDirectory: true)
+        )
+        let env = [
+            StoragePaths.qaEnvironmentKey: "1",
+            KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"
+        ]
+        struct DummyCapturer: SelectionCapturing {
+            func captureFrontmostSelection() async throws -> CapturedSelection {
+                throw RewindError.emptySelection
+            }
+        }
+        let coord = try AppCoordinator(paths: paths, environment: env, capturer: DummyCapturer(), language: .zhHans)
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        let shortcuts = AppShortcuts(language: .zhHans) { _ in }
+        defer { shortcuts.stop() }
+
+        let nav = SettingsNavigationModel(selectedPage: .capture)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SettingsRootView(
+            coordinator: coord,
+            appearance: appearance,
+            shortcuts: shortcuts,
+            permissionState: AccessibilityPermissionState { true },
+            navigationModel: nav,
+            onCommand: { _ in },
+            onClose: { window.orderOut(nil) }
+        ))
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        func collectIDs(in node: Any) -> Set<String> {
+            var visited: Set<ObjectIdentifier> = []
+            var ids: Set<String> = []
+            func walk(_ current: Any) {
+                let obj = current as AnyObject
+                guard visited.insert(ObjectIdentifier(obj)).inserted else { return }
+                if let el = current as? any NSAccessibilityProtocol {
+                    if let id = el.accessibilityIdentifier(), !id.isEmpty { ids.insert(id) }
+                    for child in el.accessibilityChildren() ?? [] { walk(child) }
+                } else if let children = obj.accessibilityChildren?() {
+                    if let id = obj.accessibilityIdentifier?(), !id.isEmpty { ids.insert(id) }
+                    for child in children { walk(child) }
+                }
+                if let win = current as? NSWindow, let cv = win.contentView {
+                    walk(cv)
+                }
+            }
+            walk(node)
+            return ids
+        }
+
+        let ids = collectIDs(in: window)
+        #expect(ids.contains(AXID.Settings.selectionPopup))
+        #expect(ids.contains(AXID.Settings.selectionPopupScope))
+        #expect(ids.contains(AXID.Settings.chatGPTWebBacklink))
     }
 }
 

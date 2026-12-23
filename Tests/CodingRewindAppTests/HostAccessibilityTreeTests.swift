@@ -549,4 +549,43 @@ struct HostAccessibilityTreeTests {
         #expect(ChatGPTWebAreaClassification.findShellWebArea(in: tree.root, using: tree, maxDepth: 24) == nil)
         #expect(ChatGPTWebAreaClassification.findShellWebArea(in: tree.root, using: tree, maxDepth: 32) == tree.node("leaf"))
     }
+
+    @Test("Bounded nativeChat traversal enforces maxNodes and shouldStop budgets")
+    func boundedNativeChatTraversalEnforcesNodeAndStopBudgets() {
+        let children = (0..<50).map { idx in
+            InMemoryAXTree.Spec(id: "item-\(idx)", role: kAXStaticTextRole, valueText: "Text \(idx)")
+        }
+        let tree = InMemoryAXTree(root: .init(id: "root", role: kAXGroupRole, children: children))
+
+        let capped = AXTreeTraversal.nativeChatDescendants(from: tree.root, using: tree, maxDepth: 8, maxNodes: 10)
+        #expect(capped.count == 10)
+
+        let stoppedImmediately = AXTreeTraversal.nativeChatDescendants(
+            from: tree.root,
+            using: tree,
+            maxDepth: 8,
+            maxNodes: 100,
+            shouldStop: { true }
+        )
+        #expect(stoppedImmediately.isEmpty)
+
+        // findConversationLandmark respects maxNodes/shouldStop too
+        let shellTree = InMemoryAXTree(root: .init(
+            id: "shell",
+            role: "AXWebArea",
+            urlString: "app://-/index.html",
+            children: [
+                .init(
+                    id: "container",
+                    role: kAXGroupRole,
+                    children: (0..<20).map { InMemoryAXTree.Spec(id: "pad-\($0)", role: kAXGroupRole) } + [
+                        .init(id: "conv", role: kAXGroupRole, subrole: "AXLandmarkRegion", title: "Conversation")
+                    ]
+                )
+            ]
+        ))
+        #expect(ChatGPTAX.findConversationLandmark(in: shellTree.root, using: shellTree, maxNodes: 5) == nil)
+        #expect(ChatGPTAX.findConversationLandmark(in: shellTree.root, using: shellTree, shouldStop: { true }) == nil)
+        #expect(ChatGPTAX.findConversationLandmark(in: shellTree.root, using: shellTree, maxNodes: 50) == shellTree.node("conv"))
+    }
 }

@@ -99,15 +99,28 @@ struct AppAppearancePreferencesTests {
 
         let initial = AppAppearancePreferences(defaults: defaults) { _ in true }
         #expect(initial.showsSelectionPopup)
+        #expect(initial.selectionPopupScope == .recommendedApps)
+        #expect(!initial.capturesChatGPTWebBacklink)
 
         initial.setShowsSelectionPopup(false)
+        initial.setSelectionPopupScope(.allApps)
+        initial.setCapturesChatGPTWebBacklink(true)
         #expect(!initial.showsSelectionPopup)
-        let reopenedDisabled = AppAppearancePreferences(defaults: defaults) { _ in true }
-        #expect(!reopenedDisabled.showsSelectionPopup)
+        #expect(initial.selectionPopupScope == .allApps)
+        #expect(initial.capturesChatGPTWebBacklink)
 
-        reopenedDisabled.setShowsSelectionPopup(true)
-        #expect(reopenedDisabled.showsSelectionPopup)
-        #expect(AppAppearancePreferences(defaults: defaults) { _ in true }.showsSelectionPopup)
+        let reopened = AppAppearancePreferences(defaults: defaults) { _ in true }
+        #expect(!reopened.showsSelectionPopup)
+        #expect(reopened.selectionPopupScope == .allApps)
+        #expect(reopened.capturesChatGPTWebBacklink)
+
+        reopened.setShowsSelectionPopup(true)
+        reopened.setSelectionPopupScope(.recommendedApps)
+        reopened.setCapturesChatGPTWebBacklink(false)
+        let final = AppAppearancePreferences(defaults: defaults) { _ in true }
+        #expect(final.showsSelectionPopup)
+        #expect(final.selectionPopupScope == .recommendedApps)
+        #expect(!final.capturesChatGPTWebBacklink)
     }
 
     @Test func languagePreferencePersistsResolvesSystemAndFiresLiveCallback() {
