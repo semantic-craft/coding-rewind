@@ -770,6 +770,27 @@ struct AppShortcutsTests {
         #expect(AppStrings.accessibilityDescription(isTrusted: false, in: .zhHans, osVersion: v273).contains("系统与App保护覆盖"))
         #expect(AppStrings.accessibilityDescription(isTrusted: false, in: .en, osVersion: v273).contains("System & App Protection Override"))
         #expect(!AppStrings.accessibilityDescription(isTrusted: false, in: .en, osVersion: v272).contains("System & App Protection Override"))
+
+        let visible = CGRect(x: 0, y: 40, width: 1920, height: 1000)
+        let leftSettings = CGRect(x: 20, y: 120, width: 720, height: 780)
+        let snappedRight = AccessibilityGuideLayout.panelOrigin(
+            systemSettingsFrame: leftSettings,
+            visibleFrame: visible
+        )
+        #expect(snappedRight.x == leftSettings.maxX + AccessibilityGuideLayout.gapFromSystemSettings)
+        #expect(snappedRight.y == leftSettings.maxY - AccessibilityGuideLayout.panelSize.height)
+
+        let rightSettings = CGRect(x: 1180, y: 120, width: 720, height: 780)
+        let flippedLeft = AccessibilityGuideLayout.panelOrigin(
+            systemSettingsFrame: rightSettings,
+            visibleFrame: visible
+        )
+        #expect(flippedLeft.x == rightSettings.minX - AccessibilityGuideLayout.panelSize.width - AccessibilityGuideLayout.gapFromSystemSettings)
+
+        let guide273 = AccessibilityGuideModel(isTrusted: false, language: .zhHans, osVersion: v273)
+        let guide272 = AccessibilityGuideModel(isTrusted: false, language: .zhHans, osVersion: v272)
+        #expect(guide273.isOverridePane)
+        #expect(!guide272.isOverridePane)
     }
 }
 

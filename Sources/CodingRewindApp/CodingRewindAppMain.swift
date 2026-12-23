@@ -25,6 +25,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
     public var updater: AppUpdater?
     public var antigravityInstaller: AntigravityPluginInstaller?
     public var dshCaptureWatcher: DSHCaptureBridgeWatcher?
+    public var accessibilityGuideController: AccessibilityGuidePanelController?
     public private(set) var lastExternalApplication: NSRunningApplication?
 
     private var quickCapturePanel: QuickCapturePanel?
@@ -410,6 +411,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 self.quickCapturePanel?.updateLanguage(lang)
                 self.settingsWindowController?.updateLanguage(lang)
                 self.libraryWindowController?.updateLanguage(lang)
+                self.accessibilityGuideController?.updateLanguage(lang)
             }
 
             observeCoordinatorChanges()
@@ -426,6 +428,8 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        accessibilityGuideController?.close()
+        accessibilityGuideController = nil
         libraryWindowController?.unmountContentIfNeeded()
         libraryWindowController?.close()
         dshCaptureWatcher?.stop()
@@ -547,14 +551,20 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
             installDSHPlugin()
         case .requestAccessibility:
             let trusted = AXSupport.isTrusted(prompt: true)
-            if !trusted, !SystemURLOpener.openAccessibilitySettings() {
-                NSSound.beep()
+            if !trusted {
+                if !SystemURLOpener.openAccessibilitySettings() {
+                    NSSound.beep()
+                }
+                presentAccessibilityGuide()
             }
         case .resetAccessibility:
             _ = Self.resetAccessibilityApproval(bundleIdentifier: Bundle.main.bundleIdentifier)
             let trusted = AXSupport.isTrusted(prompt: true)
-            if !trusted, !SystemURLOpener.openAccessibilitySettings() {
-                NSSound.beep()
+            if !trusted {
+                if !SystemURLOpener.openAccessibilitySettings() {
+                    NSSound.beep()
+                }
+                presentAccessibilityGuide()
             }
             settingsWindowController?.refreshPermissions()
             statusItemController?.refreshIcon()
@@ -576,6 +586,31 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
         case .quit:
             NSApplication.shared.terminate(nil)
         }
+    }
+
+    private func presentAccessibilityGuide() {
+        let lang = appearance?.effectiveLanguage ?? .zhHans
+        if accessibilityGuideController == nil {
+            accessibilityGuideController = AccessibilityGuidePanelController(
+                language: lang,
+                onOpenSettings: {
+                    _ = AXSupport.isTrusted(prompt: true)
+                    if !SystemURLOpener.openAccessibilitySettings() {
+                        NSSound.beep()
+                    }
+                },
+                onResetApproval: { [weak self] in
+                    self?.perform(.resetAccessibility)
+                },
+                onPermissionGranted: { [weak self] in
+                    self?.settingsWindowController?.refreshPermissions()
+                    self?.statusItemController?.refreshIcon()
+                }
+            )
+        } else {
+            accessibilityGuideController?.updateLanguage(lang)
+        }
+        accessibilityGuideController?.presentBesideSystemSettings()
     }
 
     private func presentQuickCapture() {
