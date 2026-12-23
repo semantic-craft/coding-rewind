@@ -257,7 +257,7 @@ test('current query filters before limit and export and import report both sides
   }
   assert.deepEqual(queries.filter(({ conversationId }) => conversationId), [
     { window: '72h', limit: 50, conversationId: 'conv-current', q: undefined },
-    { window: '72h', limit: 50, conversationId: 'conv-current', q: 'needle' },
+    { window: 'all', limit: 50, conversationId: 'conv-current', q: 'needle' },
   ]);
 
   async function exportHeader(query) {

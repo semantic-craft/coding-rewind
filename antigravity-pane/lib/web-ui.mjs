@@ -152,7 +152,7 @@ function parseSnippetQueryParams(url) {
   const q = (url.searchParams.get('q') ?? url.searchParams.get('query') ?? '').trim();
   const rawScope = (url.searchParams.get('scope') || 'all').trim().toLowerCase();
   const scope = rawScope === 'current' ? 'current' : 'all';
-  const win = (url.searchParams.get('window') || '72h').trim() || '72h';
+  const rawWin = (url.searchParams.get('window') || '').trim();
   const rawStatus = (url.searchParams.get('status') || '').trim().toLowerCase();
   if (rawStatus && !ALLOWED_STATUS_FILTERS.has(rawStatus)) {
     throw makeHttpError(400, `Invalid status '${rawStatus}'`);
@@ -188,6 +188,7 @@ function parseSnippetQueryParams(url) {
     limit = parsedLimit;
   }
   const conversationId = (url.searchParams.get('conversationId') || '').trim();
+  const win = rawWin || (q || place || conversationId ? 'all' : '72h');
   return {
     q,
     scope,

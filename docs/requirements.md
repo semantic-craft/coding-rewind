@@ -91,6 +91,7 @@
 | 浮窗可编辑接聊草稿框与直连 DeepSeek 官方 V4.1 Flash | 决定 | 2026-11-17 | 勾选卡片按 `⌘Return`（或点击“开始对话”）不再直接发往宿主 Agent，而是先在浮窗内展开可编辑多行接聊草稿框（`Esc` 返回列表），主操作默认一键复制修改后的提示词并唤醒所选宿主手动粘贴发送，次按钮保留“直接新建对话”；云端 `rewind-enricher` 停用 DashScope 中转，改为直连 DeepSeek 官方 API（`https://api.deepseek.com`，模型 `deepseek-flash` 即 `DeepSeek-V4.1-Flash`，非思考 JSON 模式） |
 | 以 DSH 替换 Codex 接聊并补齐 DSH 桌面端双向协同 | 决定 | 2026-11-19 | 彻底移除 Codex 接聊通道并改由 **DSH**（DeepSeek Harness，`com.deepseek.dsh`）承接：通过随包分发的零依赖 DSH Desktop 插件消费 `dsh-handoff/`，打开当前或最近工作区空白新会话并以 `whenDraftExists: 'append'` 追加预填草稿不自动发送；浮窗选中 DSH 时主按钮（`⌘Return`）为「填入 DSH 新会话」、次按钮为「复制并唤醒 DSH」、勾选框为「填入后归档」（Antigravity 保持原主次顺序不变，默认目标仍为 Antigravity，旧配置 `"codex"` 启动自动迁移为 `"dsh"`）；保留 ChatGPT 桌面端（`com.openai.codex`）划词捕获不动，同时为 DSH 桌面端补齐选区下方闭合 Shadow DOM 暂存胶囊、上下文捕获（`#source/dsh`）及原会话直达回跳（未就绪时回退复制会话 ID），设置页并列管理 Antigravity 与 DSH 插件 |
 | 位置（Places）落位 | 决定 | 2026-11-21 | 借鉴 ICOR「My Life」地图，片段按所属位置取回而不只按时间：启用 `project`、`topic`、`person` 三类位置（Key Element 与 Habit 暂不建），位置为 Memos `#rewind/place` 记录；`rewind-enricher` 只从已有位置中选择并直接写入首行标签（默认生效、事后在浮窗纠正，捕获瞬间不弹选择）；不在客户端造大纲编辑器，思考仍交接到宿主与写作项目 |
+| 通用极速划词、零闪屏捕获、⌘K 极速回溯、UI 建项目与条件全历史召回 | 决定 | 2026-12-23 | 将划词弹窗判定与宿主私有 DOM 类名解耦并移出主线程（`0.15s` 超时、`SelectionPopupScope` 推荐/全部应用、胶囊右侧附带轻量项目角标与原地切换/新建）；ChatGPT 桌面端默认关闭模拟点击取网页链接（改为设置页可选开关）根治 1–3 秒延迟与闪屏；现有 `QuickPeekHUDPanel` 统一演进为居中双栏 `⌘K` 极速回溯面板（冷启秒搜全库、右栏直显当时讨论脉络与原文）；桌面 UI 支持原地新建项目并自动派生合法 `slug`；CLI/MCP 在传入 `place`/`query`/`conversation_id` 且未显式指定时间窗时默认放开全历史（`all`），无过滤浏览保持 `72h`，同步更新 `SKILL.md` 跨机写作项目召回指引与 Antigravity Aux Pane `⌘K` 及全历史项目/搜索过滤 |
 
 ## 已记录的产品方向
 
@@ -209,3 +210,13 @@ MVP 闭环围绕四步主链路构建：
 2. **AI 落位默认生效**：`rewind-enricher` 从已有位置中选择 0 至 3 个直接写入首行标签，用户在浮窗事后纠正；捕获瞬间不弹任何选择。
 3. **本轮范围 P0–P2**：位置记录与 `coding-rewind place list/add`、`list`/`search` 的 `--place` 与 `--unplaced` 过滤、enricher 封闭词表落位、浮窗位置标签与 `⌘P` 落位选择器以及「热流 / 未落位 / 地图」视图；新建位置本轮只走 CLI。MCP 的 `list_places` 与交接写入写作项目留待「思考的地方」拍板后再做。
 4. **不造大纲编辑器**：原帖作者本人坚持「捕获与思考两个世界、两个工具」，与本项目既有非目标一致。
+
+## 2026-12-23 划词性能对齐、极速回溯（⌘K）与跨机项目闭环
+
+针对 ChatGPT 与 Antigravity 桌面端改版后划词失灵/延迟、保存切页闪屏、历史片段检索门槛与跨机写作项目召回等痛点，拍板五项架构与体验升级：
+
+1. **通用极速划词引擎 + 胶囊右侧轻量项目角标**：将 Phase 1 弹窗探测移出主线程并施加 `0.15s` AX 超时预算，按通用选区属性与输入排错取代宿主私有 DOM 类名耦合，支持 `.recommendedApps`（跳过 DSH 与扩展浏览器）与 `.allApps` 范围切换；胶囊左侧保持一键「暂存」，右侧增设紧凑项目角标（`项目名 ▾` / `自动 ▾`）原地切换或新建当前聚焦项目。
+2. **ChatGPT 桌面端默认零闪屏捕获**：默认关闭模拟点击 `Chat actions → Open on chatgpt.com` 取回链（改为设置页「采集」可选开关），单遍有界提取对话上下文，80ms 内写入本地队列乐观反馈并收起胶囊。
+3. **统一 `⌘K` 双栏极速回溯面板**：不新增第四个窗口，将既有 `QuickPeekHUDPanel` 演进为 `780×520` 居中双栏回溯面板，全局热键与 `⌘K` 唤起即聚焦搜索框、直读 `library_cache.json` 全库检索，左栏键盘切换、右栏常驻直显“当时在讨论什么”与 100% 原始选段。
+4. **桌面 UI 原地新建项目**：引入 `PlaceSlug.derive(from:)`（支持英文 kebab-case 与中文拉丁转写）与 `AppCoordinator.createPlace`，在胶囊项目速选浮层与 `HUDPlacePickerView` 中直接 `+ 新建项目` 并写回云端 `#rewind/place`。
+5. **CLI / MCP 智能全历史默认窗口与跨机写作召回**：`SnippetFilterParser.defaultWindowHours` 规定传入 `place`、`query` 或 `conversation_id` 且未显式指定 `window`/`window_hours` 时默认放开全历史（`all`），无过滤浏览列表维持 `72h`；更新 `skills/rewind/SKILL.md` 指导 AI 按 `list_places`（匹配 `externalRef`/别名）→ `list_snippets`/`search_snippets` → `get_snippet(include_context: true)` 召回跨机项目素材与原始讨论脉络，并在 Antigravity Aux Pane 补齐 `⌘K` 聚焦搜索框与项目/搜索全历史查询。

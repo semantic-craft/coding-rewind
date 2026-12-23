@@ -22,7 +22,7 @@ struct CLIMCPPerfTests {
 
         let searchFresh = try CLIParser.parse(arguments: ["coding-rewind", "search", "swift", "--fresh"])
         #expect(searchFresh == .search(
-            query: SnippetQuery(windowHours: 72, status: .active, searchText: "swift", fresh: true),
+            query: SnippetQuery(windowHours: nil, status: .active, searchText: "swift", fresh: true),
             dataDir: nil,
             json: false
         ))

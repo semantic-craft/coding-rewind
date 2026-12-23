@@ -472,12 +472,25 @@
     return mm + '-' + dd + ' ' + hh + ':' + mi;
   }
 
+  function resolveEffectiveWindowMode(filters) {
+    var f = filters || {};
+    if (f.windowExplicit) {
+      return f.windowMode || '72h';
+    }
+    var queryText = String(f.query || '').trim();
+    var hasPlace = Boolean(f.placeFilter && f.placeFilter !== '__unplaced__');
+    if (queryText || hasPlace) {
+      return 'all';
+    }
+    return f.windowMode || '72h';
+  }
+
   function buildFilterQueryString(filters, conversationId, extraParams) {
     var f = filters || {};
     var parts = [];
     parts.push('q=' + encodeURIComponent(String(f.query || '').trim()));
     parts.push('scope=' + encodeURIComponent(f.scope || 'all'));
-    parts.push('window=' + encodeURIComponent(f.windowMode || '72h'));
+    parts.push('window=' + encodeURIComponent(resolveEffectiveWindowMode(f)));
     if (f.statusFilter && f.statusFilter !== 'active') {
       parts.push('status=' + encodeURIComponent(f.statusFilter));
     }
@@ -1038,6 +1051,7 @@
     compareByPosition: compareByPosition,
     compareByCreatedAtDesc: compareByCreatedAtDesc,
     formatTime: formatTime,
+    resolveEffectiveWindowMode: resolveEffectiveWindowMode,
     buildFilterQueryString: buildFilterQueryString,
     detectSidecarCapabilities: detectSidecarCapabilities,
     extractSessionIdFromSnippet: extractSessionIdFromSnippet,

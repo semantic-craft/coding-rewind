@@ -1099,4 +1099,92 @@ struct SnippetMCPServerTests {
         }
         #expect(OfflineOutbox(fileURL: paths.outboxFileURL).loadEntries().count == 1)
     }
+
+    @Test("MCP list_snippets and search_snippets apply smart full-history default for place, query, and conversation_id while keeping unfiltered list at 72h")
+    func mcpSmartDefaultWindowBehavior() async throws {
+        let oldPlaceRecord = SnippetRecord(
+            id: "rw-old-paper-clip",
+            status: .ready,
+            sourcePlatform: "chatgpt",
+            title: "Cross-Mac Paper Argument",
+            sessionTopic: "Paper Draft",
+            contextSummary: "Captured 10 days ago on desktop ChatGPT.",
+            keywords: ["paper", "cross-mac"],
+            sourceTitle: "ChatGPT",
+            sourceURL: "conversation://conv-old-paper",
+            verbatimText: "Cross-machine paper material older than 72 hours.",
+            createdAt: SnippetCLIFixtures.fixedNow.addingTimeInterval(-240 * 3600),
+            dataOrigin: .remote,
+            tags: ["rewind/ready", "source/chatgpt", "project/paper-02"]
+        )
+        let backend = FakeSnippetBackend(records: SnippetCLIFixtures.makeSampleRecords() + [oldPlaceRecord])
+        let server = MCPServer(repositoryProvider: { backend }, now: { SnippetCLIFixtures.fixedNow })
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        func callTool(_ name: String, argsJSON: String) async throws -> SnippetQueryResult {
+            let line = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"\#(name)","arguments":\#(argsJSON)}}"#
+            let raw = try #require(await server.handleLine(Data(line.utf8)))
+            guard case .object(let obj) = try JSONValue.decode(from: raw),
+                  case .object(let res) = obj["result"],
+                  res["isError"] == JSONValue.bool(false),
+                  case .array(let content) = res["content"],
+                  case .object(let first) = content.first,
+                  case .string(let text) = first["text"] else {
+                throw CLIValidationError("Expected successful tool result for \(name)")
+            }
+            return try decoder.decode(SnippetQueryResult.self, from: Data(text.utf8))
+        }
+
+        // 1. Unfiltered list_snippets stays at 72h default (excludes 120h & 240h old clips)
+        let unfiltered = try await callTool("list_snippets", argsJSON: "{}")
+        #expect(unfiltered.snippets.map(\.id) == ["rw-recent-ready"])
+
+        // 2. list_snippets with place automatically searches full history (includes 240h old clip)
+        let byPlace = try await callTool("list_snippets", argsJSON: #"{"place":"project/paper-02"}"#)
+        #expect(byPlace.snippets.contains(where: { $0.id == "rw-old-paper-clip" }))
+
+        // 3. Explicit window: "72h" with place narrows back to 72h (excludes 240h old clip)
+        let byPlaceNarrow = try await callTool("list_snippets", argsJSON: #"{"place":"project/paper-02","window":"72h"}"#)
+        #expect(!byPlaceNarrow.snippets.contains(where: { $0.id == "rw-old-paper-clip" }))
+
+        // 4. search_snippets without window automatically searches full history (finds 120h old clip)
+        let bySearch = try await callTool("search_snippets", argsJSON: #"{"query":"41 generic tools"}"#)
+        #expect(bySearch.snippets.map(\.id) == ["rw-old-120h"])
+
+        // 5. Explicit window_hours: 24 on search_snippets narrows back
+        let bySearchNarrow = try await callTool("search_snippets", argsJSON: #"{"query":"41 generic tools","window_hours":24}"#)
+        #expect(bySearchNarrow.snippets.isEmpty)
+
+        // 6. list_snippets with conversation_id automatically searches full history (includes 240h old clip)
+        let byConv = try await callTool("list_snippets", argsJSON: #"{"conversation_id":"conv-old-paper"}"#)
+        #expect(byConv.snippets.contains(where: { $0.id == "rw-old-paper-clip" }))
+
+        // 7. Verify recorded query windowHours and filters directly
+        let recorded = await backend.recordedListQueries
+        #expect(recorded.map(\.windowHours) == [72, nil, 72, nil, 24, nil])
+        #expect(recorded[1].place?.tag == "project/paper-02")
+        #expect(recorded[5].conversationID == "conv-old-paper")
+
+        // 8. Verify tool definitions document the full-history default clearly
+        let listTool = MCPServer.toolDefinitions.first {
+            if case .object(let obj) = $0, obj["name"] == .string("list_snippets") { return true }
+            return false
+        }
+        let searchTool = MCPServer.toolDefinitions.first {
+            if case .object(let obj) = $0, obj["name"] == .string("search_snippets") { return true }
+            return false
+        }
+        if case .object(let obj) = listTool, case .string(let desc) = obj["description"] {
+            #expect(desc.contains("full history"))
+            #expect(desc.contains("place"))
+        } else {
+            Issue.record("Missing list_snippets description")
+        }
+        if case .object(let obj) = searchTool, case .string(let desc) = obj["description"] {
+            #expect(desc.contains("full history"))
+        } else {
+            Issue.record("Missing search_snippets description")
+        }
+    }
 }

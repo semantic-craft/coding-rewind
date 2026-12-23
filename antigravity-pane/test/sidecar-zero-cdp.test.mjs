@@ -326,6 +326,12 @@ function createPaneClientHarness({
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
     },
+    removeEventListener: (type, fn) => {
+      const list = windowListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
     setTimeout: (fn, ms) => {
       const id = setTimeout(() => {
         activeTimeouts.delete(id);
@@ -364,9 +370,11 @@ function createPaneClientHarness({
     clipboardWrites,
     intervalCallbacks,
     activeTimeouts,
-    dispatchWindowEvent(type) {
+    dispatchWindowEvent(type, extra = {}) {
+      const ev = { type, ...extra };
       const list = windowListeners.get(type) || [];
-      for (const fn of [...list]) fn({ type });
+      for (const fn of [...list]) fn(ev);
+      return ev;
     },
     dispose() {
       for (const id of activeTimeouts) {
@@ -1076,6 +1084,10 @@ test('pane-client reveals #workspacePlaceBtn when onWorkspaceChange matches an a
     assert.equal(
       new URL(filteredCall.url, 'http://127.0.0.1').searchParams.get('place'),
       'project/coding-rewind'
+    );
+    assert.equal(
+      new URL(filteredCall.url, 'http://127.0.0.1').searchParams.get('window'),
+      'all'
     );
 
     env.fetchCalls.length = 0;
@@ -2422,6 +2434,7 @@ test('N5 validates handoff receipt requestId mismatch, case-insensitive conversa
     const wsParams = new URL(wsSnippetCall.url, 'http://127.0.0.1').searchParams;
     assert.equal(wsParams.get('scope'), 'all');
     assert.equal(wsParams.get('place'), 'project/coding-rewind');
+    assert.equal(wsParams.get('window'), 'all');
 
     env.fetchCalls.length = 0;
     const searchInput = env.byId.get('searchInput');
@@ -2473,6 +2486,186 @@ test('N5 validates handoff receipt requestId mismatch, case-insensitive conversa
     assert.equal(env.activeTimeouts.size, 0);
     assert.equal(workspaceUnsubscribed, true);
     assert.equal(mockEs.closed, true);
+  } finally {
+    env.dispose();
+  }
+});
+
+test('pane-client Cmd+K focuses and selects #searchInput, ignores composing/modified combos, and place/search filters default to window=all while allowing explicit window toggle', async () => {
+  let workspaceListener = null;
+  const placesPayload = [
+    {
+      ref: { kind: 'project', slug: 'paper-cross-mac' },
+      title: 'Cross-Mac Paper',
+      aliases: [],
+      externalRef: '/Users/dev/paper-cross-mac',
+      archived: false,
+    },
+  ];
+  const env = createPaneClientHarness({
+    language: 'en',
+    sidecar: {
+      getWorkspaceUris: async () => ['file:///Users/dev/paper-cross-mac'],
+      onWorkspaceChange(fn) {
+        workspaceListener = fn;
+        return () => {
+          if (workspaceListener === fn) workspaceListener = null;
+        };
+      },
+      ui: { toggleConversation() {} },
+    },
+    fetchImpl: async (url) => {
+      if (url === '/api/health') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            readOnly: false,
+            cdp: { connected: false },
+            activeConversationId: '',
+          }),
+        };
+      }
+      if (url === '/api/places') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, places: placesPayload }) };
+      }
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              canvasButtonsEnabled: false,
+              showOnUser: true,
+              showOnAssistant: true,
+              defaultColor: 'amber',
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, snippets: [], counts: { current: 0, all: 0 } }) };
+    },
+  });
+
+  try {
+    const searchInput = env.byId.get('searchInput');
+    const windowBtn = env.byId.get('windowBtn');
+    const workspaceBtn = env.byId.get('workspacePlaceBtn');
+
+    let focusCount = 0;
+    let selectCount = 0;
+    searchInput.focus = () => {
+      focusCount += 1;
+      env.doc.activeElement = searchInput;
+    };
+    searchInput.select = () => {
+      selectCount += 1;
+    };
+
+    assert.equal(
+      await waitUntil(() => workspaceBtn.classList.contains('hidden') === false, 800),
+      true
+    );
+
+    // 1. Cmd+K focuses and selects searchInput and calls preventDefault
+    let prevented = false;
+    env.dispatchWindowEvent('keydown', {
+      metaKey: true,
+      key: 'k',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, true);
+    assert.equal(focusCount, 1);
+    assert.equal(selectCount, 1);
+
+    // Uppercase 'K' with metaKey works too
+    let preventedUpper = false;
+    env.dispatchWindowEvent('keydown', {
+      metaKey: true,
+      key: 'K',
+      preventDefault: () => {
+        preventedUpper = true;
+      },
+    });
+    assert.equal(preventedUpper, true);
+    assert.equal(focusCount, 2);
+
+    // Composing IME or extra modifier keys do not trigger Cmd+K
+    for (const ignored of [
+      { metaKey: true, key: 'k', isComposing: true },
+      { metaKey: true, shiftKey: true, key: 'k' },
+      { metaKey: true, ctrlKey: true, key: 'k' },
+      { ctrlKey: true, key: 'k' },
+      { metaKey: true, key: 'p' },
+    ]) {
+      let ignoredPrevented = false;
+      env.dispatchWindowEvent('keydown', {
+        ...ignored,
+        preventDefault: () => {
+          ignoredPrevented = true;
+        },
+      });
+      assert.equal(ignoredPrevented, false);
+    }
+    assert.equal(focusCount, 2);
+
+    // 2. Clicking matched workspace place switches to window=all and updates button label
+    assert.equal(windowBtn.textContent, 'Last 72h');
+    env.fetchCalls.length = 0;
+    workspaceBtn.click();
+    assert.equal(
+      await waitUntil(() => env.fetchCalls.some((c) => c.url.startsWith('/api/snippets')), 400),
+      true
+    );
+    const placeParams = new URL(
+      env.fetchCalls.find((c) => c.url.startsWith('/api/snippets')).url,
+      'http://127.0.0.1'
+    ).searchParams;
+    assert.equal(placeParams.get('place'), 'project/paper-cross-mac');
+    assert.equal(placeParams.get('window'), 'all');
+    assert.equal(windowBtn.textContent, 'All Time');
+
+    // 3. Explicit click on windowBtn narrows back to 72h even with place active
+    env.fetchCalls.length = 0;
+    windowBtn.click();
+    assert.equal(
+      await waitUntil(() => env.fetchCalls.some((c) => c.url.startsWith('/api/snippets')), 400),
+      true
+    );
+    const narrowedParams = new URL(
+      env.fetchCalls.find((c) => c.url.startsWith('/api/snippets')).url,
+      'http://127.0.0.1'
+    ).searchParams;
+    assert.equal(narrowedParams.get('place'), 'project/paper-cross-mac');
+    assert.equal(narrowedParams.get('window'), '72h');
+    assert.equal(windowBtn.textContent, 'Last 72h');
+
+    // 4. Clearing place filter and typing search query defaults to window=all
+    workspaceBtn.click();
+    await waitUntil(() => env.fetchCalls.length >= 2, 400);
+    env.fetchCalls.length = 0;
+    searchInput.value = 'methodology';
+    searchInput.dispatchEvent({ type: 'input', target: searchInput });
+    assert.equal(
+      await waitUntil(() => env.fetchCalls.some((c) => c.url.startsWith('/api/snippets')), 500),
+      true
+    );
+    const searchParams = new URL(
+      env.fetchCalls.find((c) => c.url.startsWith('/api/snippets')).url,
+      'http://127.0.0.1'
+    ).searchParams;
+    assert.equal(searchParams.get('q'), 'methodology');
+    assert.equal(searchParams.get('window'), 'all');
+    assert.equal(windowBtn.textContent, 'All Time');
+
+    // 5. beforeunload unregisters keydown handler cleanly
+    env.dispatchWindowEvent('beforeunload');
+    env.dispatchWindowEvent('keydown', { metaKey: true, key: 'k', preventDefault: () => {} });
+    assert.equal(focusCount, 2);
   } finally {
     env.dispose();
   }

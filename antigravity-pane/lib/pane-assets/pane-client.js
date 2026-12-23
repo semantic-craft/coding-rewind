@@ -22,6 +22,7 @@
   var compareByPosition = H.compareByPosition;
   var compareByCreatedAtDesc = H.compareByCreatedAtDesc;
   var formatTime = H.formatTime;
+  var resolveEffectiveWindowMode = H.resolveEffectiveWindowMode;
   var buildFilterQueryStringFrom = H.buildFilterQueryString;
   var detectSidecarCapabilities = H.detectSidecarCapabilities;
   var extractSessionIdFromSnippet = H.extractSessionIdFromSnippet;
@@ -41,6 +42,7 @@
     lang: initialLang,
     scope: 'all',
     windowMode: '72h',
+    windowExplicit: false,
     statusFilter: 'active',
     sourceFilter: '',
     placeFilter: '',
@@ -519,7 +521,7 @@
     var allCount = Number(state.counts && state.counts.all) || 0;
     elTabCurrent.textContent = d.tabCurrent + ' (' + currentCount + ')';
     elTabAll.textContent = d.tabAll + ' (' + allCount + ')';
-    elWindowBtn.textContent = state.windowMode === 'all' ? d.winAll : d.win72h;
+    elWindowBtn.textContent = resolveEffectiveWindowMode(state) === 'all' ? d.winAll : d.win72h;
     elSearchInput.placeholder = d.searchPlaceholder;
     elSearchInput.setAttribute('aria-label', d.ariaSearchInput);
     if (elPlaceFilter) elPlaceFilter.setAttribute('aria-label', d.ariaPlaceFilter);
@@ -1803,7 +1805,9 @@
   });
 
   elWindowBtn.addEventListener('click', function () {
-    state.windowMode = state.windowMode === '72h' ? 'all' : '72h';
+    var activeWindow = resolveEffectiveWindowMode(state);
+    state.windowMode = activeWindow === '72h' ? 'all' : '72h';
+    state.windowExplicit = true;
     renderLabels();
     clearSearchDebounce();
     loadSnippetsOnly();
@@ -1815,7 +1819,13 @@
   });
 
   elSearchInput.addEventListener('input', function () {
+    var prevHasQuery = Boolean(String(state.query || '').trim());
     state.query = elSearchInput.value;
+    var nextHasQuery = Boolean(String(state.query || '').trim());
+    if (!prevHasQuery && nextHasQuery) {
+      state.windowExplicit = false;
+    }
+    renderLabels();
     snippetRequestSeq += 1;
     clearSearchDebounce();
     searchDebounceTimer = setTimeout(function () {
@@ -1830,16 +1840,17 @@
       if (!m || !m.tag) return;
       var activating = state.placeFilter !== m.tag;
       state.placeFilter = activating ? m.tag : '';
-      if (activating && state.scope === 'current') {
-        state.scope = 'all';
-        state.scopeInitialized = true;
-        renderLabels();
+      if (activating) {
+        state.windowExplicit = false;
+        if (state.scope === 'current') {
+          state.scope = 'all';
+          state.scopeInitialized = true;
+        }
       }
+      renderLabels();
       if (elPlaceFilter) {
-        renderFilterOptions();
         elPlaceFilter.value = state.placeFilter;
       }
-      renderWorkspacePlaceButton();
       clearSearchDebounce();
       loadSnippetsOnly();
     });
@@ -1848,7 +1859,10 @@
   if (elPlaceFilter) {
     elPlaceFilter.addEventListener('change', function () {
       state.placeFilter = elPlaceFilter.value || '';
-      renderWorkspacePlaceButton();
+      if (state.placeFilter && state.placeFilter !== '__unplaced__') {
+        state.windowExplicit = false;
+      }
+      renderLabels();
       clearSearchDebounce();
       loadSnippetsOnly();
     });
@@ -1909,6 +1923,28 @@
     });
   }
 
+  function handleGlobalKeyDown(ev) {
+    if (!ev || ev.isComposing) return;
+    if (
+      ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
+      !ev.shiftKey &&
+      typeof ev.key === 'string' &&
+      ev.key.toLowerCase() === 'k'
+    ) {
+      if (typeof ev.preventDefault === 'function') {
+        ev.preventDefault();
+      }
+      if (elSearchInput && typeof elSearchInput.focus === 'function') {
+        elSearchInput.focus();
+        if (typeof elSearchInput.select === 'function') {
+          elSearchInput.select();
+        }
+      }
+    }
+  }
+
   renderLabels();
   renderHealth();
   connectWorkspaceSync();
@@ -1918,12 +1954,22 @@
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', refreshIfVisible);
   }
+  var keydownTarget =
+    typeof window.addEventListener === 'function'
+      ? window
+      : (typeof document.addEventListener === 'function' ? document : null);
+  if (keydownTarget) {
+    keydownTarget.addEventListener('keydown', handleGlobalKeyDown);
+  }
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('beforeunload', function () {
       handoffPoller.stop();
       sseRefreshPending = false;
       if (typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', refreshIfVisible);
+      }
+      if (keydownTarget && typeof keydownTarget.removeEventListener === 'function') {
+        keydownTarget.removeEventListener('keydown', handleGlobalKeyDown);
       }
       stopAutoRefreshTimer();
       if (sseRefreshTimer !== null) {

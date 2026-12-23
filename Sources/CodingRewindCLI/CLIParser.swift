@@ -31,6 +31,17 @@ public enum SnippetFilterParser {
     public static let minLimit = 1
     public static let maxLimit = 500
 
+    public static func defaultWindowHours(
+        place: PlaceRef?,
+        searchText: String?,
+        conversationID: String?
+    ) -> Double? {
+        if place != nil || searchText != nil || conversationID != nil {
+            return nil
+        }
+        return 72
+    }
+
     static func resolveWindowHours(
         windowString: String?,
         windowHoursNumber: Double?,
@@ -342,7 +353,7 @@ public enum CLIParser {
           coding-rewind mcp
 
         PLACES:
-          --place <kind>/<slug>   Only snippets tagged #<kind>/<slug> (combine with --window all for full history)
+          --place <kind>/<slug>   Only snippets tagged #<kind>/<slug> (defaults to full history unless --window is set)
           --unplaced              Only ready or synthesized snippets without any place tag
           place list --all        Include archived places
           place add               Create or update the place memo #rewind/place #<kind>/<slug> (idempotent; requires Memos)
@@ -369,7 +380,7 @@ public enum CLIParser {
                   coding-rewind list [options]
 
                 OPTIONS:
-                  --window <72h|24h|168h|all>                  Time window (default: 72h)
+                  --window <72h|24h|168h|all>                  Time window (default: 72h; all when --place or --conversation-id is set)
                   --window-hours <N>                           Positive number of hours
                   --status <active|ready|pending|synthesized|all>  Status filter (default: active)
                   --source <platform>                          Filter by source platform
@@ -391,7 +402,7 @@ public enum CLIParser {
                   coding-rewind search <query> [options]
 
                 OPTIONS:
-                  --window <72h|all|Nh>                        Time window (default: 72h)
+                  --window <72h|all|Nh>                        Time window (default: all; pass e.g. 72h to narrow)
                   --window-hours <N>                           Positive number of hours
                   --status <active|ready|pending|synthesized|all>  Status filter (default: active)
                   --source <platform>                          Filter by source platform
@@ -1366,7 +1377,8 @@ public enum CLIParser {
         defaultLimit: Int
     ) throws -> (query: SnippetQuery, maxExcerptChars: Int?) {
         var window = WindowOptions()
-        var windowHours: Double? = 72
+        var explicitWindowHours: Double?
+        var hasExplicitWindow = false
         var conversationID: String?
         var status: SnippetStatusFilter = .active
         var sourcePlatform: String?
@@ -1382,7 +1394,8 @@ public enum CLIParser {
         for option in options {
             switch option.name {
             case "--window", "--window-hours":
-                windowHours = try window.parse(option)
+                explicitWindowHours = try window.parse(option)
+                hasExplicitWindow = true
             case "--status":
                 status = try SnippetFilterParser.parseStatus(option.value ?? "")
             case "--source":
@@ -1421,6 +1434,13 @@ public enum CLIParser {
         if place != nil && unplaced {
             throw CLIValidationError("Specify either '--place' or '--unplaced', not both.")
         }
+        let windowHours = hasExplicitWindow
+            ? explicitWindowHours
+            : SnippetFilterParser.defaultWindowHours(
+                place: place,
+                searchText: searchText,
+                conversationID: conversationID
+            )
 
         let query = SnippetQuery(
             windowHours: windowHours,

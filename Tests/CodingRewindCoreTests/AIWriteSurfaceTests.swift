@@ -203,6 +203,19 @@ struct AIWriteSurfaceTests {
         ] {
             #expect(skillText.contains(tool))
         }
+        #expect(skillText.contains("externalRef"))
+        #expect(skillText.contains("Session Opening"))
+        #expect(skillText.contains("Recent Turns"))
+        #expect(skillText.contains("include_context: true"))
+        #expect(skillText.contains("window: \"all\""))
         #expect(AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir).isEmpty)
+
+        // Older SKILL.md without cross-machine workspace recall markers triggers repairReasons
+        let staleSkill = skillText.replacingOccurrences(of: "externalRef", with: "workspace")
+        try AtomicFile.writeUTF8(staleSkill, to: skillURL, permissions: 0o644)
+        #expect(
+            AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir)
+                == [.skillMissingMemosGuidance]
+        )
     }
 }

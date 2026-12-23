@@ -303,7 +303,7 @@ test('webUi serves /preload.js, /api/snippets scope/search, /api/jump, /api/inse
       ['mcp'],
       ['list', '--window', '72h', '--json'],
       ['list', '--window', '72h', '--json'],
-      ['search', 'citation', '--window', '72h', '--json'],
+      ['search', 'citation', '--window', 'all', '--json'],
       ['get', 'rw-1', '--json'],
     ]);
   } finally {
@@ -2259,6 +2259,46 @@ test('GET /api/snippets?scope=current computes counts.all and filtered current i
     assert.equal(calls.length, 1, 'scope=current under limit must make exactly ONE listSnippets call');
     assert.deepEqual(json.counts, { current: 2, all: 3 });
     assert.deepEqual(json.snippets.map((s) => s.id), ['sn-cur-1', 'sn-cur-2']);
+  } finally {
+    await ui.close();
+  }
+});
+
+test('GET /api/snippets defaults to window=all for place, search query, or conversationId while keeping 72h unfiltered and honoring explicit window', async () => {
+  const calls = [];
+  const ui = await startWebUi({
+    port: 0,
+    allowUnauthenticated: true,
+    cliBridge: {
+      listSnippets: async (options) => {
+        calls.push({ op: 'list', options });
+        return { snippets: [], resolution: { online: {} }, pendingOutboxCount: 0 };
+      },
+      searchSnippets: async (q, options) => {
+        calls.push({ op: 'search', q, options });
+        return { snippets: [], resolution: { online: {} }, pendingOutboxCount: 0 };
+      },
+    },
+  });
+  try {
+    await fetch(`${ui.url}/api/snippets?scope=all`);
+    await fetch(`${ui.url}/api/snippets?place=project/paper-02`);
+    await fetch(`${ui.url}/api/snippets?q=embodiment`);
+    await fetch(`${ui.url}/api/snippets?conversationId=conv-legacy`);
+    await fetch(`${ui.url}/api/snippets?place=project/paper-02&window=72h`);
+    await fetch(`${ui.url}/api/snippets?q=embodiment&window=24h`);
+
+    assert.deepEqual(
+      calls.map((c) => ({ op: c.op, q: c.q ?? null, window: c.options.window, place: c.options.place ?? null })),
+      [
+        { op: 'list', q: null, window: '72h', place: null },
+        { op: 'list', q: null, window: 'all', place: 'project/paper-02' },
+        { op: 'search', q: 'embodiment', window: 'all', place: null },
+        { op: 'list', q: null, window: 'all', place: null },
+        { op: 'list', q: null, window: '72h', place: 'project/paper-02' },
+        { op: 'search', q: 'embodiment', window: '24h', place: null },
+      ]
+    );
   } finally {
     await ui.close();
   }

@@ -625,4 +625,67 @@ struct SnippetCLITests {
         #expect(try Data(contentsOf: offlinePaths.hotCacheFileURL) == cacheBeforeRefusal)
         #expect(HotCache(fileURL: offlinePaths.hotCacheFileURL).loadCards(now: now).map(\.id) == ["rw-synced-1"])
     }
+
+    @Test("Smart default time window returns 72h unfiltered and full history (nil) for place, search, or conversation_id while honoring explicit overrides")
+    func smartDefaultWindowCLI() async throws {
+        let place = try #require(PlaceRef(tag: "project/paper-02"))
+        #expect(SnippetFilterParser.defaultWindowHours(place: nil, searchText: nil, conversationID: nil) == 72)
+        #expect(SnippetFilterParser.defaultWindowHours(place: place, searchText: nil, conversationID: nil) == nil)
+        #expect(SnippetFilterParser.defaultWindowHours(place: nil, searchText: "embodiment", conversationID: nil) == nil)
+        #expect(SnippetFilterParser.defaultWindowHours(place: nil, searchText: nil, conversationID: "conv-1") == nil)
+
+        let listUnfiltered = try CLIParser.parse(arguments: ["coding-rewind", "list"])
+        #expect(listUnfiltered == .list(query: SnippetQuery(windowHours: 72, status: .active, limit: 50), dataDir: nil, json: false))
+
+        let listByPlace = try CLIParser.parse(arguments: ["coding-rewind", "list", "--place", "project/paper-02"])
+        #expect(listByPlace == .list(query: SnippetQuery(windowHours: nil, status: .active, place: place, limit: 50), dataDir: nil, json: false))
+
+        let listByPlaceExplicit = try CLIParser.parse(arguments: ["coding-rewind", "list", "--place", "project/paper-02", "--window", "72h"])
+        #expect(listByPlaceExplicit == .list(query: SnippetQuery(windowHours: 72, status: .active, place: place, limit: 50), dataDir: nil, json: false))
+
+        let listByConv = try CLIParser.parse(arguments: ["coding-rewind", "list", "--conversation-id", "conv-old"])
+        #expect(listByConv == .list(query: SnippetQuery(windowHours: nil, status: .active, conversationID: "conv-old", limit: 50), dataDir: nil, json: false))
+
+        let searchDefault = try CLIParser.parse(arguments: ["coding-rewind", "search", "41 generic tools"])
+        #expect(searchDefault == .search(query: SnippetQuery(windowHours: nil, status: .active, searchText: "41 generic tools", limit: 50), dataDir: nil, json: false))
+
+        let searchExplicit = try CLIParser.parse(arguments: ["coding-rewind", "search", "41 generic tools", "--window-hours", "24"])
+        #expect(searchExplicit == .search(query: SnippetQuery(windowHours: 24, status: .active, searchText: "41 generic tools", limit: 50), dataDir: nil, json: false))
+
+        #expect(CLIParser.helpText(for: "list").contains("all when --place or --conversation-id is set"))
+        #expect(CLIParser.helpText(for: "search").contains("default: all"))
+
+        // End-to-end check against FakeSnippetBackend with >72h snippet
+        let dir = try SnippetCLIFixtures.makeIsolatedDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = FakeSnippetBackend(records: SnippetCLIFixtures.makeSampleRecords())
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let outSearch = OutputCollector()
+        let codeSearch = await CLIRunner.run(
+            arguments: ["coding-rewind", "search", "41 generic tools", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: outSearch.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(codeSearch == 0)
+        let searchResult = try decoder.decode(SnippetQueryResult.self, from: Data(outSearch.value().utf8))
+        #expect(searchResult.snippets.map(\.id) == ["rw-old-120h"])
+
+        let outNarrow = OutputCollector()
+        let codeNarrow = await CLIRunner.run(
+            arguments: ["coding-rewind", "search", "41 generic tools", "--window", "72h", "--data-dir", dir.path, "--json"],
+            environment: [:],
+            now: { SnippetCLIFixtures.fixedNow },
+            writeStdout: outNarrow.append,
+            writeStderr: { _ in },
+            repositoryFactory: { _, _, _ in backend }
+        )
+        #expect(codeNarrow == 0)
+        let narrowResult = try decoder.decode(SnippetQueryResult.self, from: Data(outNarrow.value().utf8))
+        #expect(narrowResult.snippets.isEmpty)
+    }
 }

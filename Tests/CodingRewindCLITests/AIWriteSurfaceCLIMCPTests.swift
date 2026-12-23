@@ -442,7 +442,7 @@ struct AIWriteSurfaceCLIMCPTests {
 
         let searchColor = try CLIParser.parse(arguments: ["coding-rewind", "search", "actor", "--color=green"])
         #expect(searchColor == .search(
-            query: SnippetQuery(windowHours: 72, status: .active, searchText: "actor", color: .green, limit: 50),
+            query: SnippetQuery(windowHours: nil, status: .active, searchText: "actor", color: .green, limit: 50),
             dataDir: nil,
             json: false
         ))

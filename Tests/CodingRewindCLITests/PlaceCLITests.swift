@@ -52,7 +52,7 @@ struct PlaceCLITests {
             json: false
         ))
         #expect(try CLIParser.parse(arguments: ["coding-rewind", "search", "q", "--unplaced", "--status", "all"]) == .search(
-            query: SnippetQuery(status: .all, searchText: "q", unplaced: true),
+            query: SnippetQuery(windowHours: nil, status: .all, searchText: "q", unplaced: true),
             dataDir: nil,
             json: false
         ))
