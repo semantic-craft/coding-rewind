@@ -1043,16 +1043,15 @@ test("options testMemosConnection calls GET /api/memos?pageSize=1 and manifest.j
   for (const perm of ["storage", "contextMenus", "activeTab", "scripting"]) {
     assert.ok(manifest.permissions.includes(perm), `missing permission ${perm}`);
   }
-  assert.deepEqual(manifest.host_permissions, ["https://*/*", "http://*/*"]);
+  assert.equal(manifest.host_permissions, undefined);
+  assert.deepEqual(manifest.optional_host_permissions, ["https://*/*", "http://*/*"]);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://*/*", "http://*/*"]);
   assert.deepEqual(manifest.web_accessible_resources[0].resources, ["extractors.mjs", "clipper_policy.js"]);
-  for (const matchPattern of ["https://*/*", "http://*/*", "file:///*"]) {
-    assert.ok(
-      manifest.web_accessible_resources[0].matches.includes(matchPattern),
-      `missing web_accessible_resources match ${matchPattern}`
-    );
-  }
+  assert.deepEqual(manifest.web_accessible_resources[0].matches, ["https://*/*", "http://*/*"]);
   assert.equal(manifest.web_accessible_resources[0].use_dynamic_url, true);
+  assert.match(optionsHtml, /id="agent-deploy-card"/);
+  assert.match(optionsHtml, /id="agent-deploy-prompt"/);
+  assert.match(optionsHtml, /id="copy-agent-prompt-btn"/);
 });
 
 test("extension and toolbar icons provide each declared PNG size", () => {
@@ -5486,4 +5485,72 @@ test("flushOutbox and saveClipWithOutbox quarantine deterministic 4xx and RESOUR
     else globalThis.self = originalSelf;
     globalThis.fetch = originalFetch;
   }
+});
+
+test("optional_host_permissions guard queues locally without fetching when Memos origin is not granted", async () => {
+  const { hasOriginPermission, saveClipWithOriginGuard } = await import("./background.js?origin-perm-guard-test");
+  let fetchCalled = 0;
+  let storedOutbox = [];
+  const storage = {
+    async getOutbox() { return storedOutbox; },
+    async setOutbox(items) { storedOutbox = items; },
+    async getDeadLetter() { return []; },
+    async setDeadLetter() {}
+  };
+  const deniedPermissions = {
+    async contains({ origins }) {
+      assert.deepEqual(origins, ["https://memos.example.test/*"]);
+      return false;
+    }
+  };
+  const grantedPermissions = {
+    async contains({ origins }) {
+      assert.deepEqual(origins, ["https://memos.example.test/*"]);
+      return true;
+    }
+  };
+
+  assert.equal(await hasOriginPermission("https://memos.example.test/api/memos", deniedPermissions), false);
+  assert.equal(await hasOriginPermission("https://memos.example.test/api/memos", grantedPermissions), true);
+  assert.equal(await hasOriginPermission("http://memos.example.test", grantedPermissions), false);
+
+  const res = await saveClipWithOriginGuard({
+    clip: {
+      selectedMarkdown: "Keep this clip safe locally when host permission is missing.",
+      sourceUrl: "https://example.com/article",
+      title: "Example Article",
+      platform: "web"
+    },
+    baseUrl: "https://memos.example.test",
+    token: "example-token",
+    storage,
+    locale: "en",
+    permissionsApi: deniedPermissions,
+    fetchImpl: async () => {
+      fetchCalled += 1;
+      throw new Error("fetch should not be called when origin permission is missing");
+    }
+  });
+
+  assert.equal(fetchCalled, 0);
+  assert.equal(res.status, "unconfigured");
+  assert.equal(res.queued, true);
+  assert.equal(res.permissionRequired, true);
+  assert.match(res.toast, /grant access/i);
+  assert.equal(storedOutbox.length, 1);
+  assert.equal(storedOutbox[0].clipId, res.clipId);
+});
+
+test("buildAgentSelfHostPrompt exposes bilingual public self-host prompts with zero private data", async () => {
+  const { buildAgentSelfHostPrompt } = await import("./options.js?selfhost-prompt-test");
+  const zh = buildAgentSelfHostPrompt("zh-CN");
+  const en = buildAgentSelfHostPrompt("en");
+  for (const prompt of [zh, en]) {
+    assert.match(prompt, /https:\/\/github\.com\/semantic-craft\/coding-rewind\/blob\/main\/skills\/coding-rewind-selfhost\/SKILL\.md/);
+    assert.match(prompt, /deploy\/vps\/README\.md/);
+    assert.match(prompt, /coding-rewind mcp/);
+    assert.doesNotMatch(prompt, /100\.99\.|sk-|whsec_/i);
+  }
+  assert.match(zh, /私有 Memos/);
+  assert.match(en, /private Memos/i);
 });

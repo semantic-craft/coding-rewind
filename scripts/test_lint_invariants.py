@@ -398,6 +398,35 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
             self.assertIn("RESERVED_CAPTURE_TAG", proc.stderr)
 
+    def test_r_cross_host_agent_plugins_and_cws_docs_stay_synced(self) -> None:
+        clipper_manifest = json.loads((REPO_ROOT / "extensions/web-clipper/manifest.json").read_text(encoding="utf-8"))
+        expected_version = clipper_manifest["version_name"]
+        self.assertNotIn("host_permissions", clipper_manifest)
+        self.assertEqual(clipper_manifest["optional_host_permissions"], ["https://*/*", "http://*/*"])
+
+        claude_plugin = json.loads((REPO_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        claude_market = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        codex_plugin = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(claude_plugin["name"], "coding-rewind")
+        self.assertEqual(claude_plugin["version"], expected_version)
+        self.assertEqual(claude_market["plugins"][0]["name"], "coding-rewind")
+        self.assertEqual(codex_plugin["name"], "coding-rewind")
+        self.assertEqual(codex_plugin["version"], expected_version)
+        self.assertEqual(codex_plugin["skills"], "./skills/")
+
+        for rel in (
+            "skills/coding-rewind-selfhost/SKILL.md",
+            "skills/coding-rewind-recall/SKILL.md",
+            "docs/chrome-web-store-privacy.md",
+            "docs/chrome-web-store/listing.md",
+        ):
+            path = REPO_ROOT / rel
+            self.assertTrue(path.is_file(), f"missing required public distribution file: {rel}")
+            body = path.read_text(encoding="utf-8")
+            self.assertNotIn("100.99.", body)
+            self.assertNotIn("sk-", body)
+
 
 if __name__ == "__main__":
     unittest.main()

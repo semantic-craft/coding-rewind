@@ -87,6 +87,61 @@
       font-weight: 500;
     }
     .section-intro a:hover { text-decoration: underline; }
+    .agent-deploy-card {
+      margin: 0 0 18px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--bg);
+      padding: 10px 13px;
+    }
+    .agent-deploy-card summary {
+      cursor: pointer;
+      font-weight: 500;
+      font-size: 12.5px;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agent-deploy-card summary::-webkit-details-marker { display: none; }
+    .agent-deploy-card summary::after {
+      content: "▸";
+      color: var(--muted);
+      font-size: 11px;
+      transition: transform 0.15s ease;
+    }
+    .agent-deploy-card[open] summary::after { transform: rotate(90deg); }
+    .agent-deploy-body {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .agent-deploy-desc {
+      margin: 0 0 8px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .agent-deploy-prompt {
+      min-height: 76px;
+      margin: 0 0 8px;
+      resize: none;
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .agent-deploy-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    .agent-deploy-feedback {
+      color: var(--ok);
+      font-size: 12px;
+    }
+    .agent-deploy-feedback[data-kind="error"] { color: var(--error); }
     .fields { display: flex; flex-direction: column; gap: 18px; }
     .field {
       display: grid;
@@ -230,6 +285,17 @@
               <a id="deploy-guide-link" href="https://github.com/semantic-craft/coding-rewind/tree/main/deploy/vps" target="_blank" rel="noopener noreferrer" data-i18n="deployGuideLink">查看部署指南 ↗</a>
             </p>
           </div>
+          <details class="agent-deploy-card" id="agent-deploy-card">
+            <summary data-i18n="agentDeploySummary">用自己的 AI Agent 3 分钟自部署私有云</summary>
+            <div class="agent-deploy-body">
+              <p class="agent-deploy-desc" data-i18n="agentDeployDesc">支持 Claude Code、Codex 与 Antigravity。复制下方指令发给你的 Agent，由它引导你在自己的 VPS 或本机 Docker 部署 Memos + AI 增强器，并接好 macOS 桌面端与 MCP。</p>
+              <textarea id="agent-deploy-prompt" class="agent-deploy-prompt" readonly rows="3" aria-label="AI Agent self-host prompt"></textarea>
+              <div class="agent-deploy-actions">
+                <span id="agent-deploy-feedback" class="agent-deploy-feedback" role="status" aria-live="polite"></span>
+                <button id="copy-agent-prompt-btn" type="button" data-i18n="agentDeployCopyBtn">复制给 AI Agent 的部署指令</button>
+              </div>
+            </div>
+          </details>
           <div class="fields">
             <div class="field">
               <label for="memos-url" data-i18n="memosUrlLabel">服务地址</label>

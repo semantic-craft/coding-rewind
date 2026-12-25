@@ -6,7 +6,17 @@
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.13.0，build 17；Chrome 扩展显示版本为 0.13.0，内部版本为 0.13.0.0。扩展继续通过解压文件加载，未发布到 Chrome 应用商店。升级时解压新版扩展包，用其中的文件覆盖原扩展目录，在 `chrome://extensions/` 中点击“重新加载”，再刷新已打开的聊天网页。沿用原目录可保留扩展 ID 与已保存的配置；不要移除后重新添加。
+桌面应用版本为 0.13.0，build 17；Chrome 扩展显示版本为 0.13.0，内部版本为 0.13.0.0。扩展采用按需单域名权限（`optional_host_permissions`），不含任何私人服务器地址或凭据，既支持 Chrome Web Store 上架打包（打包产物与填报物料见 [docs/chrome-web-store/listing.md](docs/chrome-web-store/listing.md)，隐私政策见 [docs/chrome-web-store-privacy.md](docs/chrome-web-store-privacy.md)），也支持本地解压加载；手动升级时解压新版扩展包覆盖原目录并在 `chrome://extensions/` 点击“重新加载”即可保留配置。
+
+## 用自己的 AI Agent 3 分钟自部署
+
+本仓库提供与 `Claude Code`、`Codex`、`Antigravity` 兼容的标准插件清单（`.claude-plugin/`、`.codex-plugin/`）与自部署技能（[skills/coding-rewind-selfhost/SKILL.md](skills/coding-rewind-selfhost/SKILL.md)、[skills/coding-rewind-recall/SKILL.md](skills/coding-rewind-recall/SKILL.md)），主流程覆盖 **自托管 `deploy/vps`（原版 Memos + AI 增强器）+ macOS 公证版 `CodingRewind.app` + `coding-rewind mcp` + Chrome 扩展**：
+
+- **Claude Code**：`/plugin marketplace add semantic-craft/coding-rewind` 后 `/plugin install coding-rewind@coding-rewind`
+- **Codex**：将本仓库目录作为插件加载（清单位于 `.codex-plugin/plugin.json`）
+- **通用 Agent（含 Antigravity / 直接对话）**：直接把下面这句话发给你的 Agent（Chrome 扩展设置页「云端同步」内也提供了一键复制按钮）：
+
+> 请阅读 `https://github.com/semantic-craft/coding-rewind/blob/main/skills/coding-rewind-selfhost/SKILL.md` 和 `deploy/vps/README.md`，帮我在我自己的服务器（或本机 Docker）自部署 Coding Rewind 私有 Memos + AI 增强器，接好我本机 macOS 的 `CodingRewind.app` 与 `coding-rewind mcp`，并告诉我最后填入 Chrome 扩展的 Memos 服务地址和拿令牌步骤。注意：不要把任何令牌写入 Git、MCP JSON 或聊天回显。
 
 ## 这是什么
 

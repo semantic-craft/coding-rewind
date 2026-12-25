@@ -1,0 +1,17 @@
+{
+  "name": "coding-rewind",
+  "description": "Coding Rewind: self-hosted AI conversation & web clipper with macOS native capture, Rewind Palette, and MCP recall.",
+  "owner": {
+    "name": "semantic-craft",
+    "url": "https://github.com/semantic-craft/coding-rewind"
+  },
+  "plugins": [
+    {
+      "name": "coding-rewind",
+      "source": "./",
+      "description": "Self-host Coding Rewind (private Memos + AI enricher), wire macOS CodingRewind.app and coding-rewind mcp, and recall cross-session clips in your agent.",
+      "homepage": "https://github.com/semantic-craft/coding-rewind",
+      "category": "productivity"
+    }
+  ]
+}

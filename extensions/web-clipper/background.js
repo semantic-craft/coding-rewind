@@ -3,7 +3,12 @@
 
 import "./i18n.js";
 import { buildFallbackClip, isPageReadingURL } from "./extractors.mjs";
-import { flushOutbox, normalizeCapturePreferences, saveClipWithOutbox } from "./memos_payload.mjs";
+import {
+  flushOutbox,
+  normalizeCapturePreferences,
+  normalizeMemosBaseUrl,
+  saveClipWithOutbox
+} from "./memos_payload.mjs";
 
 const CONTENT_SCRIPT_FILES = ["i18n.js", "clipper_policy.js", "content.js"];
 const SELECTION_MENU_ID = "save-to-coding-rewind";
@@ -180,13 +185,75 @@ function unconfirmedSaveResult() {
   };
 }
 
+export async function hasOriginPermission(
+  baseUrl,
+  permissionsApi = typeof chrome !== "undefined" ? chrome?.permissions : undefined
+) {
+  const normalized = normalizeMemosBaseUrl(baseUrl);
+  if (!normalized) return false;
+  if (typeof permissionsApi?.contains !== "function") return true;
+  try {
+    const originPattern = `${new URL(normalized).origin}/*`;
+    return Boolean(await permissionsApi.contains({ origins: [originPattern] }));
+  } catch {
+    return false;
+  }
+}
+
+export async function saveClipWithOriginGuard({
+  clip,
+  baseUrl,
+  token = "",
+  storage = chromeOutboxStorage,
+  locale = "auto",
+  capturePreferences,
+  maximumMemoBytes,
+  permissionsApi = typeof chrome !== "undefined" ? chrome?.permissions : undefined,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const normalized = normalizeMemosBaseUrl(baseUrl);
+  if (normalized) {
+    const granted = await hasOriginPermission(normalized, permissionsApi);
+    if (!granted) {
+      const queuedResult = await saveClipWithOutbox({
+        clip,
+        baseUrl: "",
+        token: "",
+        storage,
+        fetchImpl,
+        locale,
+        capturePreferences,
+        maximumMemoBytes
+      });
+      if (queuedResult.status === "error") {
+        return queuedResult;
+      }
+      return {
+        ...queuedResult,
+        permissionRequired: true,
+        toast: i18n.t(resolveExtensionLocale(locale), "toastOriginPermissionRequired")
+      };
+    }
+  }
+  return saveClipWithOutbox({
+    clip,
+    baseUrl,
+    token,
+    storage,
+    fetchImpl,
+    locale,
+    capturePreferences,
+    maximumMemoBytes
+  });
+}
+
 async function processClipSave(clip, { capturePreferences, maximumMemoBytes } = {}) {
   try {
     const preferences = capturePreferences === undefined ? await readCapturePreferences() : capturePreferences;
     if (!preferences) return unconfirmedSaveResult();
     return await runSerialized(async () => {
       const { baseUrl, token, locale } = await getMemosSettings();
-      return saveClipWithOutbox({
+      return saveClipWithOriginGuard({
         clip,
         baseUrl,
         token,
@@ -204,6 +271,11 @@ async function processClipSave(clip, { capturePreferences, maximumMemoBytes } = 
 async function triggerFlushOutbox() {
   return runSerialized(async () => {
     const { baseUrl, token } = await getMemosSettings();
+    const normalized = normalizeMemosBaseUrl(baseUrl);
+    if (normalized && !(await hasOriginPermission(normalized))) {
+      const outbox = await chromeOutboxStorage.getOutbox();
+      return { flushed: 0, remaining: outbox.length, permissionRequired: true };
+    }
     return flushOutbox({
       baseUrl,
       token,

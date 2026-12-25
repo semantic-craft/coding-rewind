@@ -7,6 +7,14 @@ import { buildAuthHeaders, normalizeCapturePreferences, normalizeMemosBaseUrl, p
 export const { DEFAULT_EXCLUDED_DOMAINS, resolvePillScope, normalizeDomainEntry, parseExcludedDomains } =
   globalThis.CodingRewindClipperPolicy;
 
+export function buildAgentSelfHostPrompt(locale = "zh-CN") {
+  const i18n = globalThis.CodingRewindI18n;
+  const resolvedLocale = i18n ? i18n.resolveLocale(locale) : (locale === "en" ? "en" : "zh-CN");
+  return i18n
+    ? i18n.t(resolvedLocale, "agentDeployPrompt")
+    : "Please read https://github.com/semantic-craft/coding-rewind/blob/main/skills/coding-rewind-selfhost/SKILL.md and deploy/vps/README.md to self-host Coding Rewind.";
+}
+
 export async function testMemosConnection({
   baseUrl,
   token = "",
@@ -117,6 +125,9 @@ export function initOptionsPage() {
   const flushBtn = document.getElementById("flush-btn");
   const statusEl = document.getElementById("status");
   const outboxCountEl = document.getElementById("outbox-count");
+  const agentDeployPromptEl = document.getElementById("agent-deploy-prompt");
+  const copyAgentPromptBtn = document.getElementById("copy-agent-prompt-btn");
+  const agentDeployFeedbackEl = document.getElementById("agent-deploy-feedback");
   if (!formEl) return;
 
   let preferredLanguage = "auto";
@@ -125,6 +136,7 @@ export function initOptionsPage() {
   let savedToken = "";
   let statusMessageFactory = null;
   let statusKind = "info";
+  let copyFeedbackTimer = null;
 
   function refreshTokenPlaceholder() {
     if (!tokenInput) return;
@@ -205,6 +217,12 @@ export function initOptionsPage() {
     if (openConsoleBtn) {
       openConsoleBtn.textContent = i18n.t(currentLocale, "openConsoleBtn");
     }
+    if (agentDeployPromptEl) {
+      agentDeployPromptEl.value = buildAgentSelfHostPrompt(currentLocale);
+    }
+    if (copyAgentPromptBtn) {
+      copyAgentPromptBtn.textContent = i18n.t(currentLocale, "agentDeployCopyBtn");
+    }
     refreshTokenPlaceholder();
     renderOutboxCount(currentOutbox);
     renderStatus();
@@ -276,6 +294,43 @@ export function initOptionsPage() {
       await chrome.tabs.create({ url: normalized });
     } else if (typeof globalThis.open === "function") {
       globalThis.open(normalized, "_blank", "noopener,noreferrer");
+    }
+  });
+
+  copyAgentPromptBtn?.addEventListener("click", async () => {
+    const promptText = buildAgentSelfHostPrompt(currentLocale);
+    if (agentDeployPromptEl) {
+      agentDeployPromptEl.value = promptText;
+    }
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+        await navigator.clipboard.writeText(promptText);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && agentDeployPromptEl && typeof document.execCommand === "function") {
+      try {
+        agentDeployPromptEl.focus?.();
+        agentDeployPromptEl.select?.();
+        copied = Boolean(document.execCommand("copy"));
+      } catch {
+        copied = false;
+      }
+    }
+    if (agentDeployFeedbackEl) {
+      agentDeployFeedbackEl.textContent = i18n.t(
+        currentLocale,
+        copied ? "agentDeployCopied" : "agentDeployCopyFailed"
+      );
+      agentDeployFeedbackEl.setAttribute?.("data-kind", copied ? "ok" : "error");
+      if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(() => {
+        agentDeployFeedbackEl.textContent = "";
+        agentDeployFeedbackEl.removeAttribute?.("data-kind");
+      }, 2200);
     }
   });
 

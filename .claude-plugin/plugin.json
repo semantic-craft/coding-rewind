@@ -1,0 +1,21 @@
+{
+  "name": "coding-rewind",
+  "version": "0.13.0",
+  "description": "Self-host Coding Rewind (private Memos + AI enricher), wire macOS CodingRewind.app and coding-rewind mcp, and recall cross-session clips across Claude Code, Codex, and Antigravity.",
+  "author": {
+    "name": "semantic-craft"
+  },
+  "homepage": "https://github.com/semantic-craft/coding-rewind",
+  "repository": "https://github.com/semantic-craft/coding-rewind",
+  "license": "MIT",
+  "keywords": [
+    "coding-rewind",
+    "memos",
+    "web-clipper",
+    "mcp",
+    "self-hosted",
+    "macos",
+    "ai-memory",
+    "knowledge-graph"
+  ]
+}

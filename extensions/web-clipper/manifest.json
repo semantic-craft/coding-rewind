@@ -17,7 +17,7 @@
     "scripting",
     "alarms"
   ],
-  "host_permissions": [
+  "optional_host_permissions": [
     "https://*/*",
     "http://*/*"
   ],
@@ -69,8 +69,7 @@
       ],
       "matches": [
         "https://*/*",
-        "http://*/*",
-        "file:///*"
+        "http://*/*"
       ],
       "use_dynamic_url": true
     }

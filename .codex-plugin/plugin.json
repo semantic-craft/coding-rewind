@@ -1,0 +1,25 @@
+{
+  "name": "coding-rewind",
+  "version": "0.13.0",
+  "description": "Self-host Coding Rewind (private Memos + AI enricher), wire macOS CodingRewind.app and coding-rewind mcp, and recall saved clips across sessions.",
+  "author": {
+    "name": "semantic-craft"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Coding Rewind",
+    "shortDescription": "Self-hosted AI clip memory & macOS MCP setup",
+    "longDescription": "Guide your agent to self-host Coding Rewind's private Memos + AI enricher stack, connect the notarized macOS app and coding-rewind mcp stdio server, and search saved clips across projects.",
+    "developerName": "semantic-craft",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "帮我自部署 Coding Rewind 云端并配置 macOS MCP",
+      "从我的 Coding Rewind 检索相关片段"
+    ]
+  }
+}
