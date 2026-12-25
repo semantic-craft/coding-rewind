@@ -1,6 +1,6 @@
 # Coding-Rewind
 
-本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [MIT License](LICENSE)。
+本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](LICENSE)。
 
 当前发布版本为 `v0.13.0`，聚焦原生划词捕获稳定性与延迟对齐、行内项目直切、统一 `⌘K` 双栏极速回溯与跨机全历史 AI 检索：macOS 划词探测改用后台线程无阻塞探针 + `AXUIElementSetMessagingTimeout` 与行为式无障碍判断（去除脆弱 DOM 类名依赖），修复后台被遮挡的自身窗口拦截前台宿主划词的竞态，胶囊新增行内项目切换与就地新建（`[ 暂存 | 自动 ▾ ]`），ChatGPT 桌面端默认零闪屏极速捕获（模拟点击取网页链接改为设置可选开关），同时升级 macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗；`⌘K` 速览浮窗升级为居中双栏回溯面板，支持全文搜索、常显上下文脉络、项目筛选条与面板内直接新建项目；CLI 与 MCP 带过滤条件的 `list`/`search` 默认改为全历史（`all`）便于跨机器、跨会话检索与 AI 复盘。下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
