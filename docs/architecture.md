@@ -241,3 +241,20 @@ Agent、终端、桌面 `SnippetMetadataEditorView`、`LibraryCompareBenchView` 
 | 宿主 CLI | Antigravity sidecar 提供的 `PATH` | 仅由 sidecar 调用 `agentapi`，返回会话编号后确认成功 |
 
 快捷键偏好使用库的 UserDefaults 存储，应用不维护第二份快捷键 JSON。普通运行使用 `.standard`；`CODING_REWIND_QA=1` 时在创建任何 Name 前注入按 `CODING_REWIND_DATA_DIR` 派生的独立域，重启稳定。QA 可通过 `CODING_REWIND_SHORTCUTS_SUITE` 指定 `dev.codingrewind.qa.` 前缀的域；非 QA 忽略该变量。构建脚本在 QA 模式使用 `dev.codingrewind.app.qa` bundle ID，签名策略不变。
+
+### Absolute read windows and mobile receipts
+
+`coding-rewind list --since 2026-01-01T00:00:00Z --before 2026-01-02T00:00:00Z --fresh --json --limit 500`
+reads remote records in a half-open creation interval. Keep the same arguments and add
+`--cursor` with the preceding `nextCursor` until `hasMore` is false. The interval is
+covered only after a continuous online chain ending in `coverage=complete`.
+On a changed snapshot or offline result, retain the gap and restart at page one.
+`sourceInstance` identifies the configured single-user Memos endpoint, never a token.
+A new comment on an old clip does not change that clip's creation date.
+
+Mobile ingest binds a request key to the original payload, pairing and Memos destination.
+A conflict (409) needs review. Retrying the original returns its job. A queued or
+running job can be reconciled at gateway startup. Once a comment was claimed,
+recovery only reads it back by ID. Missing confirmation requires manual review.
+Set `CODING_REWIND_NO_GW_REPLAY=1` before starting the gateway to suspend recovery
+without clearing the journal. Legacy jobs without a receipt cannot be replayed.

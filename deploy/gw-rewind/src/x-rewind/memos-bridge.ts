@@ -37,6 +37,8 @@ export interface SaveXClipInput {
   tags?: string[];
   color?: string | null;
   analysisNote?: string;
+  /** Only a journalled mobile ingest supplies these. Ordinary comments stay independent. */
+  receipt?: { noteId: string; claim: (memoId: string) => void };
   analysisAuthor?: string;
   ready?: boolean;
 }
@@ -690,33 +692,52 @@ export class MemosBridge {
     let created = false;
     let serverId = memoId;
 
-    try {
-      const existing = await this.requestJson("GET", `/api/memos/${encodeURIComponent(memoId)}`);
+    const path = `/api/memos/${encodeURIComponent(memoId)}`;
+    const existing = await this.requestJson("GET", path).catch((err: unknown) => {
+      if (err instanceof Error && err.message.startsWith("Memos HTTP 404 on GET ")) return null;
+      throw err;
+    });
+    if (existing) {
       const existingName = asString(existing.name);
       serverId = existingName.includes("/") ? existingName.split("/").pop()! : memoId;
       if (input.places && input.places.length > 0) {
         await this.updateClip(serverId, { addPlaces: input.places });
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("HTTP 404")) {
-        throw err;
-      }
+    } else {
       const createdMemo = await this.requestJson(
         "POST",
         `/api/memos?memoId=${encodeURIComponent(memoId)}`,
         { content, visibility: "PRIVATE" },
-      );
+      ).catch(async (err: unknown) => {
+        if (!input.receipt) throw err;
+        // A committed create may have lost only its reply. Never issue a second POST.
+        const observed = await this.requestJson("GET", path);
+        if (observed.name !== `memos/${memoId}` || observed.content !== content) throw err;
+        return observed;
+      });
       const createdName = asString(createdMemo.name);
       serverId = createdName.includes("/") ? createdName.split("/").pop()! : memoId;
       created = true;
     }
 
     if (input.analysisNote?.trim()) {
-      await this.appendNote(serverId, input.analysisNote.trim(), input.analysisAuthor ?? "X-Rewind AI");
+      const receipt = input.receipt;
+      receipt?.claim(serverId);
+      try {
+        await this.appendNote(serverId, input.analysisNote.trim(), input.analysisAuthor ?? "X-Rewind AI", receipt?.noteId);
+      } catch (error) {
+        if (!receipt) throw error;
+        // A lost response is not permission to POST a second comment.
+        const observed = await this.getClip(serverId);
+        if (!observed.notes.some(note => note.id === receipt.noteId)) throw error;
+        return { clip: observed, created };
+      }
     }
 
     const clip = await this.getClip(serverId);
+    if (input.receipt && !clip.notes.some(note => note.id === input.receipt?.noteId)) {
+      throw new Error("Ingest comment could not be confirmed. Check the saved clip before retrying.");
+    }
     return { clip, created };
   }
 
@@ -735,7 +756,7 @@ export class MemosBridge {
     return this.getClip(cleanId);
   }
 
-  async appendNote(clipId: string, noteMarkdown: string, author = "X-Rewind"): Promise<RewindNote> {
+  async appendNote(clipId: string, noteMarkdown: string, author = "X-Rewind", receiptId?: string): Promise<RewindNote> {
     const cleanId = clipId.replace(/^memos\//, "").trim();
     if (!MEMO_ID_PATTERN.test(cleanId)) {
       throw new Error(`Invalid clip id: ${clipId}`);
@@ -746,7 +767,7 @@ export class MemosBridge {
     }
     const nowIso = new Date().toISOString();
     const digest = createHash("sha256").update(`${cleanId}\n${author}\n${trimmed}`).digest("hex").slice(0, 10);
-    const commentId = `n-${digest}-${Date.now().toString(36).slice(-6)}`;
+    const commentId = receiptId ?? `n-${digest}-${Date.now().toString(36).slice(-6)}`;
     const content = buildNoteCommentContent(trimmed, author, nowIso);
     const created = await this.requestJson(
       "POST",

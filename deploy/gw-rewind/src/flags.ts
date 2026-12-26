@@ -1,6 +1,7 @@
 export const KILL_SWITCH_NAMES = [
   "CODING_REWIND_NO_GW_REARVIEW",
   "CODING_REWIND_NO_GW_INDEXES",
+  "CODING_REWIND_NO_GW_REPLAY",
 ] as const;
 
 export type KillSwitchName = (typeof KILL_SWITCH_NAMES)[number];

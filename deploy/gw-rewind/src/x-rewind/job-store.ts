@@ -1,12 +1,26 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { openSqlite, type SqliteDatabase } from "../db/sqlite.js";
+import { openSqlite, transaction, type SqliteDatabase } from "../db/sqlite.js";
 import { isRewindIndexesEnabled } from "../flags.js";
 import type { BookmarkSyncRunRecord, ExtractorBackend, IngestJobRecord } from "./types.js";
 
 function sha256Hex(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
+}
+
+export class RequestConflict extends Error {
+  constructor() { super("This idempotency key belongs to another request."); }
+}
+
+export interface PendingIngest {
+  version: number;
+  id: string;
+  request: string;
+  target: string;
+  deviceId: string | null;
+  memoId: string | null;
+  noteId: string | null;
 }
 
 export interface MobileDeviceRecord {
@@ -49,6 +63,23 @@ export class XRewindJobStore {
 
       create index if not exists ingest_jobs_created_at_idx
         on ingest_jobs(created_at desc);
+
+      create table if not exists ingest_receipts (
+        version integer not null default 1,
+        job_id text primary key references ingest_jobs(id) on delete cascade,
+        fingerprint text not null,
+        target text not null,
+        device_id text,
+        request_json text,
+        memo_id text,
+        note_id text
+      );
+
+      create trigger if not exists ingest_release_payload after update of status on ingest_jobs
+      when new.status in ('completed','failed')
+      begin
+        update ingest_receipts set request_json=null where job_id=new.id;
+      end;
 
       create table if not exists synced_bookmarks (
         tweet_id text primary key,
@@ -105,22 +136,59 @@ export class XRewindJobStore {
     idempotencyKey?: string | null;
     rawUrl: string;
     userNote?: string | null;
+    recovery?: { request: string; target: string; deviceId?: string };
   }): { job: IngestJobRecord; existing: boolean } {
-    const key = input.idempotencyKey?.trim() || null;
-    if (key) {
-      const existing = this.getJobByIdempotencyKey(key);
-      if (existing) return { job: existing, existing: true };
-    }
-    const now = new Date().toISOString();
-    const id = `job-${randomUUID().slice(0, 12)}`;
-    this.sqlite
-      .prepare(
+    // The key lookup, original request and job must survive a crash together.
+    return transaction(this.sqlite, () => {
+      const key = input.idempotencyKey?.trim() || null;
+      const receipt = input.recovery;
+      const fingerprint = receipt && sha256Hex(JSON.stringify([receipt.target, receipt.deviceId, receipt.request]));
+      if (key) {
+        const existing = this.getJobByIdempotencyKey(key);
+        if (existing) {
+          const saved = this.sqlite.prepare("select fingerprint from ingest_receipts where job_id = ?").get(existing.id);
+          if (saved?.fingerprint !== fingerprint || existing.rawUrl !== input.rawUrl.trim()
+              || existing.userNote !== (input.userNote?.trim() || null)) throw new RequestConflict();
+          return { job: existing, existing: true };
+        }
+      }
+      const now = new Date().toISOString();
+      const id = `job-${randomUUID().slice(0, 12)}`;
+      this.sqlite.prepare(
         `insert into ingest_jobs
           (id, idempotency_key, raw_url, canonical_url, user_note, status, clip_id, backend_used, title, places_json, error, created_at, updated_at)
          values (?, ?, ?, null, ?, 'queued', null, null, null, '[]', null, ?, ?)`,
-      )
-      .run(id, key, input.rawUrl.trim(), input.userNote?.trim() || null, now, now);
-    return { job: this.getJob(id)!, existing: false };
+      ).run(id, key, input.rawUrl.trim(), input.userNote?.trim() || null, now, now);
+      if (receipt && fingerprint) {
+        this.sqlite.prepare(
+          "insert into ingest_receipts(job_id,fingerprint,target,device_id,request_json) values(?,?,?,?,?)",
+        ).run(id, fingerprint, receipt.target, receipt.deviceId ?? null, receipt.request);
+      }
+      return { job: this.getJob(id)!, existing: false };
+    }, "immediate");
+  }
+
+  pendingIngests(): PendingIngest[] {
+    return this.sqlite.prepare(
+      `select j.id, r.version, r.request_json as request, r.target, r.device_id as deviceId, r.memo_id as memoId, r.note_id as noteId
+       from ingest_receipts r join ingest_jobs j on r.job_id = j.id
+       where j.status in ('queued','running') and r.request_json is not null order by j.created_at, j.id`,
+    ).all() as unknown as PendingIngest[];
+  }
+
+  deviceActive(deviceId: string): boolean {
+    return Boolean(this.sqlite.prepare(
+      "select 1 from mobile_devices where device_id = ? and revoked_at is null",
+    ).get(deviceId));
+  }
+
+  // Persist a write barrier before dispatching a non-repeatable comment. After
+  // this point recovery may only reconcile it, never send a second comment.
+  claimNote(jobId: string, memoId: string, noteId: string): void {
+    const result = this.sqlite.prepare(
+      "update ingest_receipts set memo_id=?,note_id=? where job_id=? and note_id is null and request_json is not null",
+    ).run(memoId, noteId, jobId);
+    if (!result.changes) throw new Error("Comment already dispatched or receipt unavailable.");
   }
 
   updateJob(

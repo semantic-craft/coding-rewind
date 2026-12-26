@@ -1,4 +1,5 @@
 import { execFile as nodeExecFile } from "node:child_process";
+import { isKillSwitchActive } from "../flags.js";
 import { promisify } from "node:util";
 import type { Mark, RearviewLedger, RearviewTrace } from "../rearview/index.js";
 import {
@@ -80,6 +81,7 @@ export class XRewindService {
   private readonly rearview?: RearviewLedger;
   private syncTimer: NodeJS.Timeout | undefined;
   private syncRunning = false;
+  private closed = false;
 
   constructor(
     readonly config: XRewindConfig,
@@ -122,6 +124,7 @@ export class XRewindService {
   }
 
   close(): void {
+    this.closed = true;
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = undefined;
@@ -238,7 +241,7 @@ export class XRewindService {
     });
   }
 
-  async processIngestJob(jobId: string, req: IngestRequest): Promise<IngestJobRecord> {
+  async processIngestJob(jobId: string, req: IngestRequest, journalled = false): Promise<IngestJobRecord> {
     const trace = this.rearview?.begin("rewind_sync");
     let phase: "x_fetch" | "analyze" | "memos_push" | "sqlite" = "sqlite";
     try {
@@ -306,6 +309,13 @@ export class XRewindService {
       };
 
       phase = "memos_push";
+      if (journalled) {
+        const noteId = `n-${jobId}`;
+        saveInput.receipt = {
+          noteId,
+          claim: (serverId) => this.jobs.claimNote(jobId, serverId, noteId),
+        };
+      }
       const { clip } = await this.memos.saveXClip(saveInput);
       trace?.step("memos_push", "✓");
 
@@ -342,14 +352,46 @@ export class XRewindService {
     }
   }
 
-  enqueueIngest(req: IngestRequest): { job: IngestJobRecord; existing: boolean } {
+  // Called once after exclusive listener acquisition, never by CLI diagnostics.
+  async resumePendingIngests(): Promise<void> {
+    if (isKillSwitchActive("CODING_REWIND_NO_GW_REPLAY")) return;
+    for (const row of this.jobs.pendingIngests()) {
+      if (this.closed || isKillSwitchActive("CODING_REWIND_NO_GW_REPLAY")) break;
+      try {
+        if (row.version !== 1 || row.target !== this.config.memosBaseUrl || (row.deviceId && !this.jobs.deviceActive(row.deviceId))) {
+          throw new Error("The original target or device is unavailable.");
+        }
+        if (row.noteId && row.memoId) {
+          // A crash after dispatch may have lost only the local final receipt.
+          const clip = await this.memos.getClip(row.memoId);
+          if (!clip.notes.some(note => note.id === row.noteId)) throw new Error("Unconfirmed comment.");
+          this.jobs.updateJob(row.id, {
+            status: "completed", clipId: clip.id, canonicalUrl: clip.sourceUrl, title: clip.title,
+            places: clip.places, error: null,
+          });
+        } else {
+          const request = JSON.parse(row.request) as IngestRequest;
+          await this.processIngestJob(row.id, request, true);
+        }
+      } catch {
+        if (this.closed) return;
+        this.jobs.updateJob(row.id, { status: "failed", error: "Recovery needs review. Verify the original destination and clip." });
+      }
+    }
+  }
+
+  enqueueIngest(req: IngestRequest, deviceId?: string): { job: IngestJobRecord; existing: boolean } {
     const { job, existing } = this.jobs.createOrGetJob({
       idempotencyKey: req.idempotencyKey,
       rawUrl: req.url,
       userNote: req.userNote,
+      recovery: { request: JSON.stringify(req), target: this.config.memosBaseUrl, deviceId },
     });
     if (!existing) {
-      void this.processIngestJob(job.id, req);
+      void this.processIngestJob(job.id, req, true).catch(() => {
+        // A storage failure leaves the journal for restart reconciliation.
+        if (!this.closed) console.error("Ingest journal update needs review.");
+      });
     }
     return { job, existing };
   }

@@ -117,10 +117,11 @@ function normalizeCommand(raw: string | undefined): Command {
 async function runServe(): Promise<void> {
   const config = loadConfig();
   const bindHosts = await resolveBindHosts(config);
-  const { app, close } = await createServer(config, {
+  const { app, close, xRewind } = await createServer(config, {
     extraAllowedHosts: bindHosts,
   });
   const httpServers = await listenOnHosts(app, bindHosts, config.listenPort);
+  void xRewind.resumePendingIngests().catch(() => console.error("Ingest recovery needs review."));
   for (const boundHost of bindHosts) {
     console.log(`${GW_REWIND_SERVICE_NAME} listening on http://${boundHost}:${config.listenPort}/mcp`);
   }

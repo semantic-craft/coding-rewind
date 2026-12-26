@@ -424,7 +424,7 @@ public enum CLIParser {
         coding-rewind \(versionString) — Coding Rewind CLI & Embedded MCP Server
 
         USAGE:
-          coding-rewind list [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--fresh] [--json]
+          coding-rewind list [--since <ISO8601> --before <ISO8601> [--cursor <value>]] [--window <72h|24h|168h|all>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--fresh] [--json]
           coding-rewind search <query> [--window <72h|all|Nh>] [--window-hours <N>] [--status <active|ready|pending|synthesized|all>] [--source <platform>] [--place <kind>/<slug> | --unplaced] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--has-links] [--conversation-id <id>] [--limit <1..500>] [--max-excerpt-chars <N>] [--fresh] [--json]
           coding-rewind get <id> [--no-context | --with-context] [--json]
           coding-rewind create (--text <markdown> | --stdin) [--title <t>] [--session <s>] [--context <c>] [--keywords <k1,k2>] [--tag <tag>...] [--color <amber|blue|green|purple|rose>] [--snippet-role <question|claim|evidence|decision>] [--link <kind>:<targetId>[::<rationale>]...] [--step-index <N>] [--turn-index <N>] [--role <user|assistant>] [--source <platform>] [--source-title <st>] [--source-url <u>] [--json]
@@ -472,6 +472,8 @@ public enum CLIParser {
 
                 OPTIONS:
                   --window <72h|24h|168h|all>                  Time window (default: 72h; all when --place or --conversation-id is set)
+                  --since <ISO8601> --before <ISO8601>         Remote interval [since, before), requires --fresh --json
+                  --cursor <value>                             Continue an unchanged interval
                   --window-hours <N>                           Positive number of hours
                   --status <active|ready|pending|synthesized|all>  Status filter (default: active)
                   --source <platform>                          Filter by source platform
@@ -701,6 +703,7 @@ public enum CLIParser {
         "--data-dir",
         "--window",
         "--window-hours",
+        "--since", "--before", "--cursor",
         "--status",
         "--source",
         "--conversation-id",
@@ -867,7 +870,27 @@ public enum CLIParser {
             guard parsed.positionals.isEmpty else {
                 throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for 'list'.")
             }
-            let (query, maxExcerptChars) = try parseListOrSearchOptions(parsed.options, searchText: nil, defaultLimit: 50)
+            let bounds = parsed.options.filter { ["--since", "--before", "--cursor"].contains($0.name) }
+            let rest = parsed.options.filter { !["--since", "--before", "--cursor"].contains($0.name) }
+            let (initial, maxExcerptChars) = try parseListOrSearchOptions(rest, searchText: nil, defaultLimit: 50)
+            var query = initial
+            if !bounds.isEmpty {
+                let iso = ISO8601DateFormatter()
+                let precise = ISO8601DateFormatter()
+                precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                func date(_ name: String) -> Date? {
+                    guard let raw = bounds.first(where: { $0.name == name })?.value else { return nil }
+                    return precise.date(from: raw) ?? iso.date(from: raw)
+                }
+                guard parsed.json, query.fresh, maxExcerptChars == nil,
+                      !rest.contains(where: { $0.name == "--window" || $0.name == "--window-hours" }),
+                      Set(bounds.map { $0.name }).count == bounds.count,
+                      let start = date("--since"), let end = date("--before"), start < end else {
+                    throw CLIValidationError("Use --since and --before (increasing ISO8601 dates) with --fresh --json and no relative window or excerpt limit.")
+                }
+                query.windowHours = nil
+                query.interval = SnippetInterval(start: start, end: end, cursor: bounds.first { $0.name == "--cursor" }?.value)
+            }
             return .list(query: query, maxExcerptChars: maxExcerptChars, dataDir: parsed.dataDir, json: parsed.json)
         case "search":
             guard let rawQuery = parsed.positionals.first else {

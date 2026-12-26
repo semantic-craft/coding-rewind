@@ -673,6 +673,12 @@ describe("x-rewind memos wire format & full server integration", () => {
           "Content-Type": "application/json",
           "Idempotency-Key": "idem-999001",
         };
+        const keyMismatch = await fetch(`${base}/api/mobile/v1/ingest`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ url: "https://x.com/rustdev/status/999001", idempotencyKey: "another" }),
+        });
+        assert.equal(keyMismatch.status, 409);
         const ingest1 = await fetch(`${base}/api/mobile/v1/ingest`, {
           method: "POST",
           headers: authHeaders,
@@ -684,10 +690,16 @@ describe("x-rewind memos wire format & full server integration", () => {
         assert.equal(ingest1.status, 202);
         const ingest1Json = (await ingest1.json()) as { job: { id: string } };
 
-        const ingest2 = await fetch(`${base}/api/mobile/v1/ingest`, {
+        const conflict = await fetch(`${base}/api/mobile/v1/ingest`, {
           method: "POST",
           headers: authHeaders,
           body: JSON.stringify({ url: "https://x.com/rustdev/status/999001" }),
+        });
+        assert.equal(conflict.status, 409);
+        const ingest2 = await fetch(`${base}/api/mobile/v1/ingest`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ url: "https://x.com/rustdev/status/999001", userNote: "Could improve stage-browse CDP latency" }),
         });
         assert.equal(ingest2.status, 200);
         const ingest2Json = (await ingest2.json()) as { existing: boolean; job: { id: string } };
