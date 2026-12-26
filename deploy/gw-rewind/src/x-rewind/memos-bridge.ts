@@ -524,11 +524,11 @@ export class MemosBridge {
     return Boolean(this.baseUrl && this.token);
   }
 
-  private async requestJson(
+  private async requestRawJson(
     method: string,
     pathWithQuery: string,
     body?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<unknown> {
     if (!this.isConfigured()) {
       throw new Error("Memos bridge is not configured (missing memosBaseUrl or memosToken)");
     }
@@ -555,10 +555,18 @@ export class MemosBridge {
       const text = await res.text().catch(() => "");
       throw new Error(`Memos HTTP ${res.status} on ${method} ${pathWithQuery}: ${text.slice(0, 240)}`);
     }
-    const json = await res.json().catch((error: unknown) => {
+    return res.json().catch((error: unknown) => {
       if (method === "GET") throw new TemporaryMemosReadError();
       throw error;
     });
+  }
+
+  private async requestJson(
+    method: string,
+    pathWithQuery: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const json = await this.requestRawJson(method, pathWithQuery, body);
     return isRecord(json) ? json : {};
   }
 
@@ -571,7 +579,8 @@ export class MemosBridge {
     const maxPages = commentParent === undefined ? MAX_MEMOS_PAGES : MAX_COMMENT_PAGES;
     for (let page = 0; page < maxPages; page++) {
       const query = pageToken ? `${path}&pageToken=${encodeURIComponent(pageToken)}` : path;
-      const resp = await this.requestJson("GET", query);
+      const resp = await this.requestRawJson("GET", query);
+      if (!isRecord(resp)) throw new Error("Invalid Memos page");
       const items = commentParent !== undefined && !Array.isArray(resp.memos)
         ? resp.comments ?? resp.memos
         : resp.memos;

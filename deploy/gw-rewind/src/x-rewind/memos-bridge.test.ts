@@ -101,6 +101,30 @@ it("follows both comment envelopes past page 20 and sorts notes oldest first", a
 });
 
 for (const method of ["listActivePlaces", "listClips", "listNotes"] as const) {
+  const read = (bridge: MemosBridge) => method === "listNotes" ? bridge.listNotes("a/b") : bridge[method]();
+  const firstMemo = {
+    listActivePlaces: { content: "#rewind/place #project/lab" },
+    listClips: clip("partial"),
+    listNotes: { name: "memos/note", content: "<!-- rewind-note-v1 -->\n\ntext" },
+  }[method];
+  const firstPage = { memos: [firstMemo], nextPageToken: "b" };
+
+  for (const invalid of [[], null, "invalid"]) {
+    it(`${method} rejects HTTP 200 with ${JSON.stringify(invalid)} on page two`, async () => {
+      const { bridge, tokens } = history(n => n === 1 ? firstPage : Response.json(invalid), method === "listNotes");
+      await assert.rejects(read(bridge), /Invalid Memos page/);
+      assert.deepEqual(tokens, [null, "b"]);
+    });
+  }
+
+  it(`${method} accepts an empty final page with omitted or empty lists`, async () => {
+    for (const empty of [{}, { memos: [], nextPageToken: "" }]) {
+      const { bridge, tokens } = history(n => n === 1 ? firstPage : empty, method === "listNotes");
+      assert.equal((await read(bridge)).length, 1);
+      assert.deepEqual(tokens, [null, "b"]);
+    }
+  });
+
   it(`${method} rejects repeated or cycling cursors and mid-scan HTTP errors`, async () => {
     for (const { next, error, requests } of [
       { next: ["a", "a"], error: /Repeated Memos nextPageToken/, requests: 2 },
@@ -109,13 +133,21 @@ for (const method of ["listActivePlaces", "listClips", "listNotes"] as const) {
     ]) {
       const { bridge, tokens } = history(n => n > next.length
         ? new Response("unavailable", { status: 503 })
-        : { memos: [clip("partial")], nextPageToken: next[n - 1] }, method === "listNotes");
-      const read = method === "listNotes" ? bridge.listNotes("a/b") : bridge[method]();
-      await assert.rejects(read, error);
+        : { memos: [firstMemo], nextPageToken: next[n - 1] }, method === "listNotes");
+      await assert.rejects(read(bridge), error);
       assert.equal(tokens.length, requests);
     }
   });
 }
+
+it("keeps the appendNote fallback for a non-object success response", async () => {
+  const bridge = new MemosBridge({
+    baseUrl: "http://127.0.0.1",
+    token: "fixture",
+    fetchFn: async () => Response.json(null),
+  });
+  assert.equal((await bridge.appendNote("clip", "note")).content, "note");
+});
 
 it("rejects malformed page data instead of reporting a complete scan", async () => {
   await assert.rejects(history(() => ({ memos: {} })).bridge.listClips(), /Invalid Memos page/);
@@ -129,4 +161,13 @@ it("fails explicitly if the server never ends pagination, even with fresh tokens
   });
   await assert.rejects(bridge.listClips(), /Memos pagination limit/);
   assert.equal(tokens.length, 10_000);
+});
+
+it("keeps the receipt lookup bound when comment cursors never end", async () => {
+  const { bridge, tokens } = history(n => {
+    assert.ok(n <= 1_000, "unbounded comment requests");
+    return { comments: [], nextPageToken: String(n) };
+  }, true);
+  await assert.rejects(bridge.listNotes("a/b"), /Memos pagination limit/);
+  assert.equal(tokens.length, 1_000);
 });
