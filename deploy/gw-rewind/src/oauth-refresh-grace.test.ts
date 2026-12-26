@@ -150,6 +150,23 @@ async function testConcurrentReuseAndRestartPersistence(root: string): Promise<v
   }
 }
 
+test("canonicalizes legacy gemini-workspace scope for migrated tokens and refresh", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "gw-rewind-legacy-scope-"));
+  const provider = new SingleUserOAuthProvider(baseConfig, serverUrl, stateDir);
+  try {
+    const { client, tokens } = await issueInitialTokens(provider, ["gemini-workspace"]);
+    const verified = await provider.verifyAccessToken(tokens.access_token);
+    assert.deepEqual(verified.scopes, ["coding-rewind"]);
+
+    const refreshed = await provider.exchangeRefreshToken(client, tokens.refresh_token, ["gemini-workspace"]);
+    const verifiedRefreshed = await provider.verifyAccessToken(refreshed.access_token);
+    assert.deepEqual(verifiedRefreshed.scopes, ["coding-rewind"]);
+  } finally {
+    provider.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
 async function issueInitialTokens(provider: SingleUserOAuthProvider, scopes = ["coding-rewind"]) {
   const client = await provider.clientsStore.registerClient?.({
     redirect_uris: [redirectUri],

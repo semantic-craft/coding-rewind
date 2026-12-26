@@ -126,8 +126,19 @@ function requestedScopesAllowed(requested: string[], supported: string[]): boole
   return requested.every((scope) => supported.includes(scope));
 }
 
+const LEGACY_SCOPE_ALIASES: Record<string, string> = {
+  "gemini-workspace": "coding-rewind",
+};
+
 export function canonicalScopes(scopes: string[]): string[] {
-  return [...new Set(scopes.map((scope) => scope.trim()).filter(Boolean))];
+  return [
+    ...new Set(
+      scopes
+        .map((scope) => scope.trim())
+        .filter(Boolean)
+        .map((scope) => LEGACY_SCOPE_ALIASES[scope] ?? scope),
+    ),
+  ];
 }
 
 const TOKEN_CACHE_TTL_MS = 30_000;
