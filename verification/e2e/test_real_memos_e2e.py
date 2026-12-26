@@ -205,12 +205,14 @@ class RealMemosE2ETest(unittest.TestCase):
         encoded = urllib.parse.quote(memo_id, safe="")
         _http_request("DELETE", f"{self.base_url}/api/memos/{encoded}", token=self.token)
 
-    def _list_all_memos(self, page_size: int = 50) -> list[dict]:
+    def _list_all_memos(self, page_size: int = 50, state: str | None = None) -> list[dict]:
         all_memos: list[dict] = []
         page_token = ""
         seen_tokens: set[str] = set()
         while True:
             params = {"pageSize": str(page_size)}
+            if state is not None:
+                params["state"] = state
             if page_token:
                 params["pageToken"] = page_token
             status, body = _http_request(
@@ -1359,6 +1361,82 @@ try {
         self.assertEqual(inst3.returncode, 6, f"stdout={inst3.stdout} stderr={inst3.stderr}")
         self.assertEqual((json.loads(inst3.stderr).get("error") or {}).get("code"), "conflict")
         self.assertEqual(symlink_path.read_text(encoding="utf-8"), "existing-regular-file")
+
+    def test_memo_state_archive_and_restore_preserves_content(self) -> None:
+        run_tag = secrets.token_hex(4)
+        client_id = f"rw-state-{run_tag}"
+        unique_content = (
+            f"#rewind/ready #source/e2e\n\n"
+            f"State transition verbatim check {run_tag}（保留原文）。\n\n"
+            "```text\n"
+            "Literal #rewind/pending stays byte-identical.\n"
+            "\n"
+            "end\n"
+            "```"
+        )
+        create_status, created = _http_request(
+            "POST",
+            f"{self.base_url}/api/memos?memoId={urllib.parse.quote(client_id)}",
+            token=self.token,
+            payload={"content": unique_content, "visibility": "PRIVATE"},
+        )
+        self.assertEqual(create_status, 200, created)
+        self.assertIsInstance(created, dict)
+        memo_id = _extract_memo_id(created)
+        self.addCleanup(self._delete_memo_best_effort, memo_id)
+
+        memo_name = f"memos/{memo_id}"
+        encoded_id = urllib.parse.quote(memo_id, safe="")
+
+        archive_status, archived = _http_request(
+            "PATCH",
+            f"{self.base_url}/api/memos/{encoded_id}?updateMask=state",
+            token=self.token,
+            payload={"state": "ARCHIVED"},
+        )
+        self.assertEqual(archive_status, 200, archived)
+        self.assertIsInstance(archived, dict)
+        self.assertEqual(archived.get("state"), "ARCHIVED")
+        self.assertEqual(archived.get("content", "").encode("utf-8"), unique_content.encode("utf-8"))
+
+        get_archived_status, get_archived = _http_request(
+            "GET",
+            f"{self.base_url}/api/memos/{encoded_id}",
+            token=self.token,
+        )
+        self.assertEqual(get_archived_status, 200, get_archived)
+        self.assertIsInstance(get_archived, dict)
+        self.assertEqual(get_archived.get("state"), "ARCHIVED")
+        self.assertEqual(get_archived.get("content", "").encode("utf-8"), unique_content.encode("utf-8"))
+
+        normal_names_after_archive = {m.get("name") for m in self._list_all_memos(state="NORMAL")}
+        archived_names_after_archive = {m.get("name") for m in self._list_all_memos(state="ARCHIVED")}
+        self.assertNotIn(memo_name, normal_names_after_archive)
+        self.assertIn(memo_name, archived_names_after_archive)
+
+        restore_status, restored = _http_request(
+            "PATCH",
+            f"{self.base_url}/api/memos/{encoded_id}?updateMask=state",
+            token=self.token,
+            payload={"state": "NORMAL"},
+        )
+        self.assertEqual(restore_status, 200, restored)
+        self.assertIsInstance(restored, dict)
+        self.assertEqual(restored.get("state"), "NORMAL")
+        self.assertEqual(restored.get("content", "").encode("utf-8"), unique_content.encode("utf-8"))
+
+        get_restored_status, get_restored = _http_request(
+            "GET",
+            f"{self.base_url}/api/memos/{encoded_id}",
+            token=self.token,
+        )
+        self.assertEqual(get_restored_status, 200, get_restored)
+        self.assertIsInstance(get_restored, dict)
+        self.assertEqual(get_restored.get("state"), "NORMAL")
+        self.assertEqual(get_restored.get("content", "").encode("utf-8"), unique_content.encode("utf-8"))
+
+        normal_names_after_restore = {m.get("name") for m in self._list_all_memos(state="NORMAL")}
+        self.assertIn(memo_name, normal_names_after_restore)
 
 
 if __name__ == "__main__":
