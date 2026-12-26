@@ -462,10 +462,11 @@ async function isMainModule(): Promise<boolean> {
 if (await isMainModule()) {
   const config = loadConfig();
   const bindHosts = await resolveBindHosts(config);
-  const { app, close } = await createServer(config, {
+  const { app, close, xRewind } = await createServer(config, {
     extraAllowedHosts: bindHosts,
   });
   const httpServers = await listenOnHosts(app, bindHosts, config.listenPort);
+  void xRewind.resumePendingIngests().catch(() => console.error("Ingest recovery needs review."));
   for (const boundHost of bindHosts) {
     console.log(`gw-rewind listening on http://${boundHost}:${config.listenPort}/mcp`);
   }

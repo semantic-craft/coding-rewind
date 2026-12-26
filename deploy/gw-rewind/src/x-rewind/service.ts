@@ -1,4 +1,5 @@
 import { execFile as nodeExecFile } from "node:child_process";
+import { isKillSwitchActive } from "../flags.js";
 import { promisify } from "node:util";
 import type { Mark, RearviewLedger, RearviewTrace } from "../rearview/index.js";
 import {
@@ -7,11 +8,12 @@ import {
   type ExecFileFn,
   type ExtractorDeps,
 } from "./extractors.js";
-import { XRewindJobStore } from "./job-store.js";
+import { XRewindJobStore, type PendingIngest } from "./job-store.js";
 import { expandExternalLinks } from "./link-expander.js";
 import {
   formatExtractedPostAsVerbatimMarkdown,
   MemosBridge,
+  TemporaryMemosReadError,
   normalizePlaceRef,
   type SaveXClipInput,
   type UpdateClipInput,
@@ -80,6 +82,8 @@ export class XRewindService {
   private readonly rearview?: RearviewLedger;
   private syncTimer: NodeJS.Timeout | undefined;
   private syncRunning = false;
+  private closed = false;
+  private readonly receiptChecks = new Map<string, NodeJS.Timeout>();
 
   constructor(
     readonly config: XRewindConfig,
@@ -122,10 +126,13 @@ export class XRewindService {
   }
 
   close(): void {
+    this.closed = true;
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = undefined;
     }
+    for (const timer of this.receiptChecks.values()) clearTimeout(timer);
+    this.receiptChecks.clear();
     this.jobs.close();
   }
 
@@ -238,7 +245,7 @@ export class XRewindService {
     });
   }
 
-  async processIngestJob(jobId: string, req: IngestRequest): Promise<IngestJobRecord> {
+  async processIngestJob(jobId: string, req: IngestRequest, journalled = false, deviceId?: string | null): Promise<IngestJobRecord> {
     const trace = this.rearview?.begin("rewind_sync");
     let phase: "x_fetch" | "analyze" | "memos_push" | "sqlite" = "sqlite";
     try {
@@ -306,6 +313,18 @@ export class XRewindService {
       };
 
       phase = "memos_push";
+      if (journalled) {
+        const noteId = `n-${jobId}`;
+        saveInput.beforeWrite = () => {
+          if (this.closed || (deviceId && !this.jobs.deviceActive(deviceId))) {
+            throw new Error("Ingest device no longer active.");
+          }
+        };
+        saveInput.receipt = {
+          noteId,
+          claim: (serverId) => this.jobs.claimNote(jobId, serverId, noteId),
+        };
+      }
       const { clip } = await this.memos.saveXClip(saveInput);
       trace?.step("memos_push", "✓");
 
@@ -326,6 +345,9 @@ export class XRewindService {
       let errMark: Mark = isTimeoutOrAbortError(err) ? "?" : "!";
       trace?.step(phase, errMark);
       try {
+        if (journalled && err instanceof TemporaryMemosReadError && this.jobs.pendingIngests(jobId)[0]?.noteId) {
+          return this.deferReceiptCheck(jobId, 0);
+        }
         const failed = this.jobs.updateJob(jobId, {
           status: "failed",
           error: err instanceof Error ? err.message : String(err),
@@ -342,14 +364,77 @@ export class XRewindService {
     }
   }
 
-  enqueueIngest(req: IngestRequest): { job: IngestJobRecord; existing: boolean } {
+  // Only poll the existing receipt after a comment may have been dispatched.
+  // A transient read failure must never grant permission to post again.
+  private deferReceiptCheck(id: string, attempt: number): IngestJobRecord {
+    const job = this.jobs.updateJob(id, { status: "running", error: "Waiting for confirmation from Memos." })!;
+    if (!this.receiptChecks.has(id)) {
+      const timer = setTimeout(() => {
+        this.receiptChecks.delete(id);
+        if (this.closed || isKillSwitchActive("CODING_REWIND_NO_GW_REPLAY")) return;
+        void this.retryReceiptCheck(id, attempt + 1).catch(() => console.error("Receipt check needs review."));
+      }, Math.min(300_000, 5_000 * 2 ** attempt));
+      this.receiptChecks.set(id, timer.unref());
+    }
+    return job;
+  }
+
+  private async retryReceiptCheck(id: string, attempt: number): Promise<void> {
+    const row = this.jobs.pendingIngests(id)[0];
+    if (row?.noteId) await this.resumeOne(row, attempt);
+  }
+
+  private async resumeOne(row: PendingIngest, attempt: number): Promise<void> {
+    try {
+      if (row.version !== 1 || row.target !== this.config.memosBaseUrl || !this.jobs.intactReceipt(row)
+          || (row.deviceId && !this.jobs.deviceActive(row.deviceId))) {
+        throw new Error("The original request, target or device is unavailable.");
+      }
+      const request = JSON.parse(row.request) as IngestRequest;
+      if (request.url.trim() !== row.rawUrl || (request.userNote?.trim() || null) !== row.userNote) {
+        throw new Error("Ingest job does not match the receipt.");
+      }
+      if (row.noteId && row.memoId) {
+        const clip = await this.memos.getClip(row.memoId);
+        if (clip.id !== row.memoId || !clip.notes.some(note => note.id === row.noteId)) throw new Error("Unconfirmed comment.");
+        this.jobs.updateJob(row.id, {
+          status: "completed", clipId: clip.id, canonicalUrl: clip.sourceUrl, title: clip.title,
+          places: clip.places, error: null,
+        });
+      } else {
+        await this.processIngestJob(row.id, request, true, row.deviceId);
+      }
+    } catch (error) {
+      if (this.closed) return;
+      if (row.noteId && error instanceof TemporaryMemosReadError) {
+        this.deferReceiptCheck(row.id, attempt);
+        return;
+      }
+      this.jobs.updateJob(row.id, { status: "failed", error: "Recovery needs review. Verify the original destination and clip." });
+    }
+  }
+
+  // Called once after exclusive listener acquisition, never by CLI diagnostics.
+  async resumePendingIngests(): Promise<void> {
+    if (isKillSwitchActive("CODING_REWIND_NO_GW_REPLAY")) return;
+    for (const row of this.jobs.pendingIngests()) {
+      if (this.closed || isKillSwitchActive("CODING_REWIND_NO_GW_REPLAY")) break;
+      await this.resumeOne(row, 0);
+    }
+  }
+
+  enqueueIngest(req: IngestRequest, deviceId?: string): { job: IngestJobRecord; existing: boolean } {
     const { job, existing } = this.jobs.createOrGetJob({
       idempotencyKey: req.idempotencyKey,
       rawUrl: req.url,
       userNote: req.userNote,
+      recovery: { request: JSON.stringify(req), target: this.config.memosBaseUrl, deviceId },
     });
     if (!existing) {
-      void this.processIngestJob(job.id, req);
+      void this.processIngestJob(job.id, req, true, deviceId).catch(() => {
+        // A storage failure leaves the journal for restart reconciliation.
+        if (!this.closed) console.error("Ingest journal update needs review.");
+      });
     }
     return { job, existing };
   }

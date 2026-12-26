@@ -133,6 +133,35 @@ struct CorePerfAndResilienceTests {
         return MemosClient(session: URLSession(configuration: config))
     }
 
+    @Test("A configuration change in flight cannot relabel the source of a completed interval")
+    func intervalUsesTheEndpointThatProducedTheSnapshot() async throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir.appendingPathComponent("Data"))
+        let suiteID = UUID().uuidString.lowercased()
+        defer { CorePerfMockURLProtocol.unregister(suiteID: suiteID) }
+        let original = try #require(URL(string: "https://\(suiteID).coreperf.mock.local"))
+        let next = "https://other.invalid"
+        try paths.saveMemosURLString(original.absoluteString)
+        CorePerfMockURLProtocol.register(suiteID: suiteID) { req, _ in
+            guard req.httpMethod == "GET", req.url?.path == "/api/memos" else { return (404, [:], Data()) }
+            do { try paths.saveMemosURLString(next) } catch { return (500, [:], Data()) }
+            return (200, [:], Data(#"{"memos":[]}"#.utf8))
+        }
+        let env = [StoragePaths.qaEnvironmentKey: "1", StoragePaths.memosTokenEnvironmentKey: "fixture"]
+        let repo = SnippetRepository(paths: paths, environment: env, client: makeMockClient())
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let interval = SnippetInterval(start: start, end: start.addingTimeInterval(60))
+        var query = SnippetQuery()
+        query.interval = interval
+        let result = try await repo.listSnippets(query)
+        let expected = try interval.page([], limit: 500, status: query.status, resolution: .online,
+                                         pending: 0, baseURL: original)
+        #expect(paths.readConfiguredMemosURLString(environment: env) == next)
+        #expect(result.coverage == "complete")
+        #expect(result.sourceInstance == expected.sourceInstance)
+    }
+
     // MARK: - Deliverable 2B: ContextCommentWireFormat 7,680 UTF-8 Byte Budget
 
     @Test("ContextCommentWireFormat enforces strict 7680 UTF-8 byte budget on CJK and emoji, truncating Recent Turns first")

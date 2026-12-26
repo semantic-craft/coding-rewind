@@ -41,6 +41,7 @@ describe("flags kill-switch registry", () => {
     assert.deepEqual(KILL_SWITCH_NAMES, [
       "CODING_REWIND_NO_GW_REARVIEW",
       "CODING_REWIND_NO_GW_INDEXES",
+      "CODING_REWIND_NO_GW_REPLAY",
     ]);
 
     withEnv(

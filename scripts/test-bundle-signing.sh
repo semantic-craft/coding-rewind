@@ -255,6 +255,9 @@ printf '%s\n' "${PROFILE_VAL}" > "${TARGET_APP}/Contents/_CodeSignature/stapled-
 EOF
 chmod +x "${FAKE_HOME}/.local/bin/macos-notary"
 
+# Only the simulated release below uses the stub signer and fake HOME.
+# Keep the caller's QA mode for application tests and the explicit rejection case.
+unset CODING_REWIND_QA
 CODESIGN_LOG_DEV="${TEST_ROOT}/codesign-devid.log"
 DEV_SIGN_DIST="${TEST_ROOT}/dev-id-dist"
 HOME="${FAKE_HOME}" \

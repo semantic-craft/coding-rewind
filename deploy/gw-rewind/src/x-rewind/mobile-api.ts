@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
 import type { RearviewLedger, Waypoint } from "../rearview/index.js";
+import { RequestConflict } from "./job-store.js";
 import type { XRewindService } from "./service.js";
 import type { PreferredBackend } from "./types.js";
 
@@ -166,9 +167,13 @@ export function createMobileApiRouter(
       res.status(400).json({ ok: false, error: "url is required." });
       return;
     }
-    const idempotencyKey =
-      req.header("idempotency-key")?.trim()
-      || (typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : undefined);
+    const headerKey = req.header("idempotency-key")?.trim();
+    const bodyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : undefined;
+    if (headerKey && bodyKey && headerKey !== bodyKey) {
+      res.status(409).json({ ok: false, error: "Conflicting idempotency keys." });
+      return;
+    }
+    const idempotencyKey = headerKey || bodyKey;
     const preferRaw = typeof body.preferBackend === "string" ? body.preferBackend : "auto";
     const preferBackend: PreferredBackend =
       preferRaw === "fxtwitter" || preferRaw === "firecrawl" || preferRaw === "x_api_v2" || preferRaw === "local_cli"
@@ -181,20 +186,25 @@ export function createMobileApiRouter(
       ? body.tags.filter((t): t is string => typeof t === "string")
       : undefined;
 
-    const { job, existing } = service.enqueueIngest({
-      url: rawUrl,
-      userNote: typeof body.userNote === "string" ? body.userNote : undefined,
-      places,
-      color: typeof body.color === "string" ? body.color : undefined,
-      tags,
-      includeThread: typeof body.includeThread === "boolean" ? body.includeThread : true,
-      includeReplies: typeof body.includeReplies === "boolean" ? body.includeReplies : false,
-      expandLinks: typeof body.expandLinks === "boolean" ? body.expandLinks : true,
-      preferBackend,
-      idempotencyKey,
-    });
+    try {
+      const { job, existing } = service.enqueueIngest({
+        url: rawUrl,
+        userNote: typeof body.userNote === "string" ? body.userNote : undefined,
+        places,
+        color: typeof body.color === "string" ? body.color : undefined,
+        tags,
+        includeThread: typeof body.includeThread === "boolean" ? body.includeThread : true,
+        includeReplies: typeof body.includeReplies === "boolean" ? body.includeReplies : false,
+        expandLinks: typeof body.expandLinks === "boolean" ? body.expandLinks : true,
+        preferBackend,
+        idempotencyKey,
+      }, res.locals.mobileDevice.deviceId);
 
-    res.status(existing ? 200 : 202).json({ ok: true, existing, job });
+      res.status(existing ? 200 : 202).json({ ok: true, existing, job });
+    } catch (error) {
+      if (!(error instanceof RequestConflict)) throw error;
+      res.status(409).json({ ok: false, error: error.message });
+    }
   });
 
   router.get("/jobs", (req: Request, res: Response) => {

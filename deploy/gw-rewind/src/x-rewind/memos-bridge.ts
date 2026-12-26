@@ -37,6 +37,9 @@ export interface SaveXClipInput {
   tags?: string[];
   color?: string | null;
   analysisNote?: string;
+  /** Only a journalled mobile ingest supplies these. Ordinary comments stay independent. */
+  beforeWrite?: () => void;
+  receipt?: { noteId: string; claim: (memoId: string) => void };
   analysisAuthor?: string;
   ready?: boolean;
 }
@@ -499,7 +502,12 @@ export function parsePlaceMemo(content: string): ProjectCatalogEntry | null {
   };
 }
 
+export class TemporaryMemosReadError extends Error {
+  constructor() { super("Memos read temporarily unavailable."); }
+}
+
 export class MemosBridge {
+  private readonly pendingSaves = new Map<string, Promise<void>>();
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchFn: typeof fetch;
@@ -533,12 +541,22 @@ export class MemosBridge {
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
       signal: AbortSignal.timeout(20_000),
+    }).catch((error: unknown) => {
+      if (method === "GET") throw new TemporaryMemosReadError();
+      throw error;
     });
     if (!res.ok) {
+      if (method === "GET" && (res.status === 408 || res.status === 429 || res.status >= 500)) {
+        await res.body?.cancel().catch(() => {});
+        throw new TemporaryMemosReadError();
+      }
       const text = await res.text().catch(() => "");
       throw new Error(`Memos HTTP ${res.status} on ${method} ${pathWithQuery}: ${text.slice(0, 240)}`);
     }
-    const json = await res.json();
+    const json = await res.json().catch((error: unknown) => {
+      if (method === "GET") throw new TemporaryMemosReadError();
+      throw error;
+    });
     return isRecord(json) ? json : {};
   }
 
@@ -580,7 +598,8 @@ export class MemosBridge {
     const notes: RewindNote[] = [];
     const seenTokens = new Set<string>();
     let pageToken = "";
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; ; page++) {
+      if (page >= 1000) throw new Error("Too many Memos comment pages to confirm the receipt.");
       const q = pageToken
         ? `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50&pageToken=${encodeURIComponent(pageToken)}`
         : `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50`;
@@ -596,7 +615,8 @@ export class MemosBridge {
         if (parsed) notes.push(parsed);
       }
       const next = asString(resp.nextPageToken);
-      if (!next || seenTokens.has(next)) break;
+      if (!next) break;
+      if (seenTokens.has(next)) throw new Error("Repeated Memos comment page token");
       seenTokens.add(next);
       pageToken = next;
     }
@@ -684,49 +704,87 @@ export class MemosBridge {
     if (!MEMO_ID_PATTERN.test(memoId)) {
       throw new Error(`Invalid Coding Rewind memoId: ${memoId}`);
     }
+    // Serialize create/merge for one post only. Separate intentional shares
+    // still have separate notes, even when both first arrive before creation.
+    const previous = this.pendingSaves.get(memoId);
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    this.pendingSaves.set(memoId, current);
+    try {
+      await previous;
+      return await this.saveOneClip(input, memoId);
+    } finally {
+      release();
+      if (this.pendingSaves.get(memoId) === current) this.pendingSaves.delete(memoId);
+    }
+  }
+
+  private async saveOneClip(input: SaveXClipInput, memoId: string): Promise<{ clip: RewindClip; created: boolean }> {
     const nowIso = new Date().toISOString();
     const content = buildClipMemoContent(input, nowIso);
 
     let created = false;
     let serverId = memoId;
 
-    try {
-      const existing = await this.requestJson("GET", `/api/memos/${encodeURIComponent(memoId)}`);
+    const path = `/api/memos/${encodeURIComponent(memoId)}`;
+    const existing = await this.requestJson("GET", path).catch((err: unknown) => {
+      if (err instanceof Error && err.message.startsWith("Memos HTTP 404 on GET ")) return null;
+      throw err;
+    });
+    if (existing) {
       const existingName = asString(existing.name);
       serverId = existingName.includes("/") ? existingName.split("/").pop()! : memoId;
       if (input.places && input.places.length > 0) {
-        await this.updateClip(serverId, { addPlaces: input.places });
+        await this.updateClip(serverId, { addPlaces: input.places }, input.beforeWrite);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("HTTP 404")) {
-        throw err;
-      }
+    } else {
+      input.beforeWrite?.();
       const createdMemo = await this.requestJson(
         "POST",
         `/api/memos?memoId=${encodeURIComponent(memoId)}`,
         { content, visibility: "PRIVATE" },
-      );
+      ).catch(async (err: unknown) => {
+        if (!input.receipt) throw err;
+        // A committed create may have lost only its reply. Never issue a second POST.
+        const observed = await this.requestJson("GET", path);
+        if (observed.name !== `memos/${memoId}` || observed.content !== content) throw err;
+        return observed;
+      });
       const createdName = asString(createdMemo.name);
       serverId = createdName.includes("/") ? createdName.split("/").pop()! : memoId;
       created = true;
     }
 
     if (input.analysisNote?.trim()) {
-      await this.appendNote(serverId, input.analysisNote.trim(), input.analysisAuthor ?? "X-Rewind AI");
+      const receipt = input.receipt;
+      input.beforeWrite?.();
+      receipt?.claim(serverId);
+      try {
+        await this.appendNote(serverId, input.analysisNote.trim(), input.analysisAuthor ?? "X-Rewind AI", receipt?.noteId);
+      } catch (error) {
+        if (!receipt) throw error;
+        // A lost response is not permission to POST a second comment.
+        const observed = await this.getClip(serverId);
+        if (!observed.notes.some(note => note.id === receipt.noteId)) throw error;
+        return { clip: observed, created };
+      }
     }
 
     const clip = await this.getClip(serverId);
+    if (input.receipt && !clip.notes.some(note => note.id === input.receipt?.noteId)) {
+      throw new Error("Ingest comment could not be confirmed. Check the saved clip before retrying.");
+    }
     return { clip, created };
   }
 
-  async updateClip(clipId: string, patch: UpdateClipInput): Promise<RewindClip> {
+  async updateClip(clipId: string, patch: UpdateClipInput, beforeWrite?: () => void): Promise<RewindClip> {
     const cleanId = clipId.replace(/^memos\//, "").trim();
     if (!MEMO_ID_PATTERN.test(cleanId)) {
       throw new Error(`Invalid clip id: ${clipId}`);
     }
     const current = await this.requestJson("GET", `/api/memos/${encodeURIComponent(cleanId)}`);
     const nextContent = rewriteClipMetadataPreservingBody(asString(current.content), patch);
+    beforeWrite?.();
     await this.requestJson(
       "PATCH",
       `/api/memos/${encodeURIComponent(cleanId)}?updateMask=content`,
@@ -735,7 +793,7 @@ export class MemosBridge {
     return this.getClip(cleanId);
   }
 
-  async appendNote(clipId: string, noteMarkdown: string, author = "X-Rewind"): Promise<RewindNote> {
+  async appendNote(clipId: string, noteMarkdown: string, author = "X-Rewind", receiptId?: string): Promise<RewindNote> {
     const cleanId = clipId.replace(/^memos\//, "").trim();
     if (!MEMO_ID_PATTERN.test(cleanId)) {
       throw new Error(`Invalid clip id: ${clipId}`);
@@ -746,7 +804,7 @@ export class MemosBridge {
     }
     const nowIso = new Date().toISOString();
     const digest = createHash("sha256").update(`${cleanId}\n${author}\n${trimmed}`).digest("hex").slice(0, 10);
-    const commentId = `n-${digest}-${Date.now().toString(36).slice(-6)}`;
+    const commentId = receiptId ?? `n-${digest}-${Date.now().toString(36).slice(-6)}`;
     const content = buildNoteCommentContent(trimmed, author, nowIso);
     const created = await this.requestJson(
       "POST",

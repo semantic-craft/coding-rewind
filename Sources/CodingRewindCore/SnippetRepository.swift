@@ -452,6 +452,7 @@ public struct SnippetQuery: Equatable, Sendable {
     public var role: SnippetRole?
     public var hasLinks: Bool?
     public let conversationID: String?
+    public var interval: SnippetInterval?
     public var resultLimit: SnippetResultLimit
     public var fresh: Bool
 
@@ -530,6 +531,10 @@ public struct LibrarySnapshot: Equatable, Sendable {
 package typealias LibrarySnapshotCache = OSAllocatedUnfairLock<(snapshot: LibrarySnapshot, expires: ContinuousClock.Instant)?>
 
 public struct SnippetQueryResult: Codable, Equatable, Sendable {
+    public internal(set) var sourceInstance: String?
+    public internal(set) var hasMore: Bool?
+    public internal(set) var nextCursor: String?
+    public internal(set) var coverage: String?
     public let snippets: [SnippetRecord]
     public let resolution: SnippetResolutionMode
     public let pendingOutboxCount: Int
@@ -796,6 +801,21 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     }
 
     public func listSnippets(_ query: SnippetQuery = SnippetQuery(), now: Date = Date()) async throws -> SnippetQueryResult {
+        if let interval = query.interval {
+            // Pin the endpoint across suspension. A later configuration change must
+            // never relabel this response or invalidate another endpoint's gap.
+            let request = provider.request()
+            let reader = SnippetRepository(provider: provider.fixed(request), client: client)
+            let snapshot = try await reader.loadLibrarySnapshot(now: now, allowCachedSnapshot: false)
+            var selection = query
+            selection.windowHours = nil
+            selection.resultLimit = .unbounded
+            let limit: Int
+            if case let .bounded(count) = query.resultLimit { limit = count } else { limit = 500 }
+            return try interval.page(Self.applyQuery(selection, to: snapshot.snippets, places: snapshot.places, now: now),
+                                     limit: limit, status: query.status, resolution: snapshot.resolution,
+                                     pending: snapshot.pendingOutboxCount, baseURL: request?.baseURL)
+        }
         let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !query.fresh)
         return SnippetQueryResult(
             snippets: Self.applyQuery(query, to: snapshot.snippets, places: snapshot.places, now: now),
