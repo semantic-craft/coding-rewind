@@ -7,6 +7,7 @@
 - **AI 读写门控与宿主接聊**：MCP 绝不暴露 `delete`；`CODING_REWIND_AI_ACCESS=read_only`（或非法值故障关闭降级）须同步拦截全部 MCP 写工具与 CLI 写删命令；接聊调用前落盘 `dispatching`，未知结果不重发，DSH 插件零凭据注入。
 - **凭据与 QA 真机隔离**：开发与实机验收须设 `CODING_REWIND_QA=1`（强制切换独立钥匙串 `com.codingrewind.memos.qa` 并忽略 `DeveloperCredentials.plist`，绝不回退个人钥匙串）；严禁将任何访问令牌写入 JSON 配置文件，非回环地址强制 `https://`。
 - **固定安装位置与目录禁区**：安装或升级时须将 `coding-rewind`、`coding-rewind-sidecar` 与零依赖 `coding-rewind-dsh` 同步刷新至 `~/Library/Application Support/CodingRewind/` 固定目录；宿主配置、构建输出、更新暂存（`<dataDir>/updates/`）与 QA 目录严禁使用 `.build/`、`/tmp` 或 `/private/tmp`。
+- **动态回滚开关前缀**：非平凡优化与可降级管线统一使用动态读取的 `CODING_REWIND_NO_*` 环境变量（`=1` 零重编回退；禁止静态 `let` 冻结）。
 
 ## 验证与构建入口
 
