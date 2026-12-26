@@ -27,10 +27,11 @@ enum SnippetOperation: String, CaseIterable {
     case upsertPlace = "upsert_place"
     case applyGraph = "apply_knowledge_graph"
     case tensions = "list_knowledge_tensions"
+    case triageDuplicates = "triage_duplicates"
 
     var access: RepositoryAccess {
         switch self {
-        case .list, .search, .get, .listPlaces, .tensions: .read
+        case .list, .search, .get, .listPlaces, .tensions, .triageDuplicates: .read
         case .archive, .create, .update, .note, .upsertPlace, .applyGraph: .write
         }
     }
@@ -53,6 +54,13 @@ extension CLICommand {
         case let .linkAdd(_, _, _, _, dir, json), let .linkRemove(_, _, _, dir, json):
             (SnippetOperation.applyGraph.access, dir, json)
         case let .tensions(_, _, _, _, dir, json): (SnippetOperation.tensions.access, dir, json)
+        case let .sleep(action, dir, json):
+            switch action {
+            case .triage(_, apply: false), .batches:
+                (.read, dir, json)
+            case .triage(_, apply: true), .undo:
+                (.write, dir, json)
+            }
         }
     }
 }

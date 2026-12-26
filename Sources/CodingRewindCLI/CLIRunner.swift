@@ -481,6 +481,55 @@ public enum CLIRunner {
                 return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
             }
 
+        case .sleep(let action, let dataDir, let json):
+            do {
+                let repo = try makeRepository(
+                    dataDirOverride: dataDir,
+                    environment: environment,
+                    executablePath: executablePath,
+                    factory: factory
+                )
+                switch action {
+                case .triage(let config, apply: false):
+                    let report = try await repo.triageDuplicates(config, now: now())
+                    if json {
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(Self.withoutDataTrust(report)) + "\n")
+                    } else {
+                        writeStdout(SnippetFormatter.formatSleepReportMarkdown(report) + "\n")
+                    }
+                case .triage(let config, apply: true):
+                    let result = try await repo.applyDuplicateTriage(config, now: now())
+                    if json {
+                        let sanitized = MemorySleepApplyResult(
+                            batchID: result.batchID,
+                            archivedMemoNames: result.archivedMemoNames,
+                            failed: result.failed,
+                            report: Self.withoutDataTrust(result.report)
+                        )
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(sanitized) + "\n")
+                    } else {
+                        writeStdout(SnippetFormatter.formatSleepApplyMarkdown(result) + "\n")
+                    }
+                case .undo(let batchID):
+                    let result = try await repo.undoDuplicateTriage(batchID: batchID, now: now())
+                    if json {
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(result) + "\n")
+                    } else {
+                        writeStdout(SnippetFormatter.formatSleepUndoMarkdown(result) + "\n")
+                    }
+                case .batches:
+                    let batches = try repo.listSleepBatches(now: now())
+                    if json {
+                        writeStdout(try SnippetFormatter.encodePrettyJSON(batches) + "\n")
+                    } else {
+                        writeStdout(SnippetFormatter.formatSleepBatchesMarkdown(batches) + "\n")
+                    }
+                }
+                return 0
+            } catch {
+                return emitError(error, json: json, redactedSecrets: redactedSecrets, writeStderr: writeStderr)
+            }
+
         case .installPath(let targetDir, let dataDir, let json):
             do {
                 let targetDirURL = try CLIPathInstaller.resolveTargetDirectory(targetDir, environment: environment)
@@ -621,6 +670,19 @@ public enum CLIRunner {
             )
             return await server.run(inputFD: inputFD, outputFD: mcpOutputFD)
         }
+    }
+
+    private static func withoutDataTrust(_ report: MemorySleepReport) -> MemorySleepReport {
+        MemorySleepReport(
+            generatedAt: report.generatedAt,
+            olderThanHours: report.olderThanHours,
+            similarityThreshold: report.similarityThreshold,
+            maxClusterSize: report.maxClusterSize,
+            summary: report.summary,
+            clusters: report.clusters,
+            dataTrust: nil,
+            readOnly: report.readOnly
+        )
     }
 
     private static func resolveTextSource(

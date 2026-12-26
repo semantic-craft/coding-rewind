@@ -30,6 +30,10 @@ public struct CLIConfirmationError: LocalizedError, Equatable, Sendable {
 public enum SnippetFilterParser {
     public static let minLimit = 1
     public static let maxLimit = 500
+    public static let minSleepThreshold = 0.80
+    public static let maxSleepThreshold = 0.99
+    public static let minSleepClusterSize = 2
+    public static let maxSleepClusterSize = 50
 
     public static func defaultWindowHours(
         place: PlaceRef?,
@@ -86,6 +90,83 @@ public enum SnippetFilterParser {
             throw CLIValidationError("Invalid window_hours '\(hours)'. Expected a finite number greater than 0.")
         }
         return hours
+    }
+
+    public static func parseOlderThanHours(_ raw: String) throws -> Double {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed == "all" {
+            return 0
+        }
+        do {
+            if let hours = try parseWindow(trimmed) {
+                return hours
+            }
+            return 0
+        } catch {
+            throw CLIValidationError("Invalid older_than '\(raw)'. Expected '<N>h' (e.g. '72h'), '<N>d' (e.g. '7d'), or 'all'.")
+        }
+    }
+
+    public static func validateOlderThanHours(_ hours: Double) throws -> Double {
+        guard hours.isFinite, hours >= 0 else {
+            throw CLIValidationError("Invalid older_than_hours '\(hours)'. Expected a finite number >= 0.")
+        }
+        return hours
+    }
+
+    static func resolveOlderThanHours(
+        olderThanString: String?,
+        olderThanHoursNumber: Double?,
+        defaultHours: Double = 72
+    ) throws -> Double {
+        if olderThanString != nil && olderThanHoursNumber != nil {
+            throw CLIValidationError("Specify either 'older_than' or 'older_than_hours', not both.")
+        }
+        if let olderThanHoursNumber {
+            return try validateOlderThanHours(olderThanHoursNumber)
+        }
+        if let olderThanString {
+            return try parseOlderThanHours(olderThanString)
+        }
+        return defaultHours
+    }
+
+    public static func validateSleepThreshold(_ value: Double) throws -> Double {
+        guard value.isFinite, value >= minSleepThreshold, value <= maxSleepThreshold else {
+            throw CLIValidationError(
+                "Invalid threshold '\(value)'. Expected a finite number between \(minSleepThreshold) and \(maxSleepThreshold)."
+            )
+        }
+        return value
+    }
+
+    public static func parseSleepThreshold(_ raw: String) throws -> Double {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Double(trimmed) else {
+            throw CLIValidationError(
+                "Invalid threshold '\(raw)'. Expected a number between \(minSleepThreshold) and \(maxSleepThreshold)."
+            )
+        }
+        return try validateSleepThreshold(parsed)
+    }
+
+    public static func validateSleepClusterSize(_ value: Int) throws -> Int {
+        guard (minSleepClusterSize...maxSleepClusterSize).contains(value) else {
+            throw CLIValidationError(
+                "Invalid max_cluster_size '\(value)'. Expected an integer between \(minSleepClusterSize) and \(maxSleepClusterSize)."
+            )
+        }
+        return value
+    }
+
+    public static func parseSleepClusterSize(_ raw: String) throws -> Int {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed) else {
+            throw CLIValidationError(
+                "Invalid max_cluster_size '\(raw)'. Expected an integer between \(minSleepClusterSize) and \(maxSleepClusterSize)."
+            )
+        }
+        return try validateSleepClusterSize(parsed)
     }
 
     public static func parseStatus(_ raw: String) throws -> SnippetStatusFilter {
@@ -288,6 +369,12 @@ public enum CLIDeleteConfirmation: Equatable, Sendable {
     case yes
 }
 
+public enum CLISleepAction: Equatable, Sendable {
+    case triage(config: MemorySleepConfig, apply: Bool)
+    case undo(batchID: String)
+    case batches
+}
+
 public enum CLICommand: Equatable, Sendable {
     case help(subcommand: String? = nil)
     case version(json: Bool)
@@ -304,6 +391,7 @@ public enum CLICommand: Equatable, Sendable {
     case linkAdd(sourceID: String, kind: SnippetLinkKind, targetID: String, rationale: String?, dataDir: String?, json: Bool)
     case linkRemove(sourceID: String, kind: SnippetLinkKind, targetID: String, dataDir: String?, json: Bool)
     case tensions(place: PlaceRef?, windowHours: Double?, kinds: Set<KnowledgeTensionKind>?, fresh: Bool = false, dataDir: String?, json: Bool)
+    case sleep(action: CLISleepAction, dataDir: String?, json: Bool)
     case installPath(targetDir: String?, dataDir: String?, json: Bool)
     case mcp(dataDir: String?)
 }
@@ -323,6 +411,7 @@ public enum CLIParser {
         "place",
         "link",
         "tensions",
+        "sleep",
         "install-path",
         "mcp"
     ]
@@ -349,6 +438,8 @@ public enum CLIParser {
           coding-rewind link add <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--rationale <text>] [--json]
           coding-rewind link remove <sourceId> <supports|contradicts|answers|supersedes|derives-from> <targetId> [--json]
           coding-rewind tensions [--place <kind>/<slug>] [--window <72h|all|Nh>] [--window-hours <N>] [--kind <tension-kind>...] [--fresh] [--json]
+          coding-rewind sleep [--older-than <72h|7d|all|Nh>] [--threshold <0.80..0.99>] [--max-cluster-size <2..50>] [--source <platform>] [--include-archived] [--apply] [--json]
+          coding-rewind sleep (--undo <batchId> | --batches) [--json]
           coding-rewind install-path [--target-dir <dir>] [--json]
           coding-rewind mcp
 
@@ -525,6 +616,32 @@ public enum CLIParser {
                   --data-dir <path>        Override Coding Rewind data directory
                   --json                   Output KnowledgeTensionsResult JSON
                 """
+        case "sleep", "triage-duplicates":
+            let aliasNote = subcommand == "sleep"
+                ? "Alias: triage-duplicates"
+                : "Alias for: coding-rewind sleep"
+            return """
+                USAGE:
+                  coding-rewind \(subcommand) [--older-than <72h|7d|all|Nh>] [--threshold <0.80..0.99>] [--max-cluster-size <2..50>] [--source <platform>] [--include-archived] [--apply] [--data-dir <path>] [--json]
+                  coding-rewind \(subcommand) --undo <batchId> [--data-dir <path>] [--json]
+                  coding-rewind \(subcommand) --batches [--data-dir <path>] [--json]
+
+                \(aliasNote)
+
+                OPTIONS:
+                  --older-than <72h|7d|all|Nh>    Minimum clip age (default: 72h; 'all' maps to 0 hours)
+                  --threshold <0.80..0.99>        Approximate cosine similarity threshold (default: 0.85)
+                  --max-cluster-size <2..50>      Maximum members per cluster (default: 50)
+                  --source <platform>             Filter by source platform
+                  --include-archived              Include already archived memos in triage
+                  --apply                         Archive duplicate candidates into a reversible batch (blocked in read_only)
+                  --undo <batchId>                Restore memos archived by a prior batch (mutually exclusive with triage flags)
+                  --batches                       List recorded reversible sleep batches (mutually exclusive with triage flags)
+                  --data-dir <path>               Override Coding Rewind data directory
+                  --json                          Output deterministic UTF-8 JSON (omits dataTrust on CLI)
+
+                Defaults to read-only duplicate triage; no memos are modified unless --apply is passed.
+                """
         case "install-path":
             return """
                 USAGE:
@@ -543,7 +660,7 @@ public enum CLIParser {
                 USAGE:
                   coding-rewind mcp [--data-dir <path>]
 
-                Runs the embedded JSON-RPC 2.0 MCP server over stdin/stdout (11 domain tools; physical delete excluded).
+                Runs the embedded JSON-RPC 2.0 MCP server over stdin/stdout (12 domain tools; physical delete excluded).
                 """
         default:
             return nil
@@ -617,7 +734,11 @@ public enum CLIParser {
         "--kind",
         "--slug",
         "--alias",
-        "--ref"
+        "--ref",
+        "--older-than",
+        "--threshold",
+        "--max-cluster-size",
+        "--undo"
     ]
 
     public static func parse(arguments: [String]) throws -> CLICommand {
@@ -821,6 +942,8 @@ public enum CLIParser {
             return try parseLinkCommand(parsed)
         case "tensions":
             return try parseTensionsCommand(parsed)
+        case "sleep", "triage-duplicates":
+            return try parseSleepCommand(parsed, subcommand: subcommand)
         case "install-path":
             return try parseInstallPathCommand(parsed)
         case "mcp":
@@ -1285,6 +1408,110 @@ public enum CLIParser {
             dataDir: parsed.dataDir,
             json: parsed.json
         )
+    }
+
+    private static func parseSleepCommand(_ parsed: TokenizedArgs, subcommand: String) throws -> CLICommand {
+        guard parsed.positionals.isEmpty else {
+            throw CLIValidationError("Unexpected argument '\(parsed.positionals[0])' for '\(subcommand)'.")
+        }
+
+        var olderThanHours: Double?
+        var similarityThreshold: Double?
+        var maxClusterSize: Int?
+        var sourceFilter: String?
+        var includeArchived = false
+        var sawApply = false
+        var undoBatchID: String?
+        var sawBatches = false
+
+        for option in parsed.options {
+            switch option.name {
+            case "--older-than":
+                guard olderThanHours == nil else {
+                    throw CLIValidationError("Option '--older-than' may only be specified once.")
+                }
+                olderThanHours = try SnippetFilterParser.parseOlderThanHours(option.value ?? "")
+            case "--threshold":
+                guard similarityThreshold == nil else {
+                    throw CLIValidationError("Option '--threshold' may only be specified once.")
+                }
+                similarityThreshold = try SnippetFilterParser.parseSleepThreshold(option.value ?? "")
+            case "--max-cluster-size":
+                guard maxClusterSize == nil else {
+                    throw CLIValidationError("Option '--max-cluster-size' may only be specified once.")
+                }
+                maxClusterSize = try SnippetFilterParser.parseSleepClusterSize(option.value ?? "")
+            case "--source":
+                guard sourceFilter == nil else {
+                    throw CLIValidationError("Option '--source' may only be specified once.")
+                }
+                sourceFilter = try SnippetFilterParser.parsePlatform(option.value ?? "")
+            case "--include-archived":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--include-archived' does not take a value.")
+                }
+                guard !includeArchived else {
+                    throw CLIValidationError("Option '--include-archived' may only be specified once.")
+                }
+                includeArchived = true
+            case "--apply":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--apply' does not take a value.")
+                }
+                guard !sawApply else {
+                    throw CLIValidationError("Option '--apply' may only be specified once.")
+                }
+                sawApply = true
+            case "--undo":
+                guard undoBatchID == nil else {
+                    throw CLIValidationError("Option '--undo' may only be specified once.")
+                }
+                undoBatchID = try SnippetFilterParser.normalizeNonEmpty(option.value ?? "", fieldName: "--undo batch id")
+            case "--batches":
+                guard option.value == nil else {
+                    throw CLIValidationError("Option '--batches' does not take a value.")
+                }
+                guard !sawBatches else {
+                    throw CLIValidationError("Option '--batches' may only be specified once.")
+                }
+                sawBatches = true
+            default:
+                throw CLIValidationError("Unknown option '\(option.name)' for '\(subcommand)'.")
+            }
+        }
+
+        let modeCount = (sawApply ? 1 : 0) + (undoBatchID != nil ? 1 : 0) + (sawBatches ? 1 : 0)
+        guard modeCount <= 1 else {
+            throw CLIValidationError("Specify at most one of '--apply', '--undo', or '--batches' for '\(subcommand)'.")
+        }
+
+        let hasTriageFilters = olderThanHours != nil
+            || similarityThreshold != nil
+            || maxClusterSize != nil
+            || sourceFilter != nil
+            || includeArchived
+
+        if let undoBatchID {
+            guard !hasTriageFilters else {
+                throw CLIValidationError("Option '--undo' cannot be combined with triage filter flags.")
+            }
+            return .sleep(action: .undo(batchID: undoBatchID), dataDir: parsed.dataDir, json: parsed.json)
+        }
+        if sawBatches {
+            guard !hasTriageFilters else {
+                throw CLIValidationError("Option '--batches' cannot be combined with triage filter flags.")
+            }
+            return .sleep(action: .batches, dataDir: parsed.dataDir, json: parsed.json)
+        }
+
+        let config = MemorySleepConfig(
+            olderThanHours: olderThanHours ?? 72,
+            similarityThreshold: similarityThreshold ?? 0.85,
+            maxClusterSize: maxClusterSize ?? MemorySleepEngine.defaultMaxClusterSize,
+            sourceFilter: sourceFilter,
+            includeArchived: includeArchived
+        )
+        return .sleep(action: .triage(config: config, apply: sawApply), dataDir: parsed.dataDir, json: parsed.json)
     }
 
     private static func parseDeleteCommand(_ parsed: TokenizedArgs) throws -> CLICommand {

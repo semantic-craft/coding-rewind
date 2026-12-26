@@ -392,7 +392,7 @@ struct CLIMCPAgentFriendlyCLITests {
             Issue.record("Expected tools array")
             return
         }
-        #expect(tools.count == 11)
+        #expect(tools.count == 12)
         for tool in tools {
             guard case .object(let tObj) = tool,
                   case .string(let name) = tObj["name"],
