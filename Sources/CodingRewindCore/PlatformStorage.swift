@@ -73,6 +73,9 @@ public struct StoragePaths: Equatable, Sendable {
     public var deleteConfirmTokensFileURL: URL {
         dataDirectoryURL.appendingPathComponent("delete-confirm-tokens.json", isDirectory: false)
     }
+    public var sleepBatchesFileURL: URL {
+        dataDirectoryURL.appendingPathComponent("sleep_batches.json", isDirectory: false)
+    }
     public var binDirectoryURL: URL { dataDirectoryURL.appendingPathComponent("bin", isDirectory: true) }
     public var developerCredentialsFileURL: URL { dataDirectoryURL.appendingPathComponent("DeveloperCredentials.plist", isDirectory: false) }
     public var updatesDirectoryURL: URL { dataDirectoryURL.appendingPathComponent("updates", isDirectory: true) }

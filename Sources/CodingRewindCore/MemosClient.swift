@@ -8,6 +8,7 @@ public struct MemoWireDTO: Codable, Equatable, Sendable {
     public let createTime: String?
     public let updateTime: String?
     public let visibility: String?
+    public let state: String?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -15,14 +16,23 @@ public struct MemoWireDTO: Codable, Equatable, Sendable {
         case createTime
         case updateTime
         case visibility
+        case state
     }
 
-    public init(name: String, content: String, createTime: String? = nil, updateTime: String? = nil, visibility: String? = nil) {
+    public init(
+        name: String,
+        content: String,
+        createTime: String? = nil,
+        updateTime: String? = nil,
+        visibility: String? = nil,
+        state: String? = nil
+    ) {
         self.name = name
         self.content = content
         self.createTime = createTime
         self.updateTime = updateTime
         self.visibility = visibility
+        self.state = state
     }
 
     public init(from decoder: Decoder) throws {
@@ -32,6 +42,7 @@ public struct MemoWireDTO: Codable, Equatable, Sendable {
         self.createTime = try container.decodeIfPresent(String.self, forKey: .createTime)
         self.updateTime = try container.decodeIfPresent(String.self, forKey: .updateTime)
         self.visibility = try container.decodeIfPresent(String.self, forKey: .visibility)
+        self.state = try container.decodeIfPresent(String.self, forKey: .state)
     }
 }
 
@@ -94,6 +105,10 @@ private struct CreateMemoRequestDTO: Codable {
 
 private struct UpdateMemoRequestDTO: Codable {
     let content: String
+}
+
+private struct UpdateMemoStateRequestDTO: Encodable {
+    let state: String
 }
 
 private final class MemosRedirectGuardDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -467,11 +482,24 @@ public struct MemosClient: Sendable {
         token: String,
         pageSize: Int = 100
     ) async throws -> [MemoWireDTO] {
-        try await listMemos(baseURL: baseURL, token: token, pageSize: pageSize, stopBefore: nil)
+        try await listMemos(baseURL: baseURL, token: token, state: nil, pageSize: pageSize, stopBefore: nil)
+    }
+
+    public func listMemos(
+        baseURL: URL,
+        token: String,
+        state: String? = nil,
+        pageSize: Int = 100
+    ) async throws -> [MemoWireDTO] {
+        try await listMemos(baseURL: baseURL, token: token, state: state, pageSize: pageSize, stopBefore: nil)
     }
 
     private func listMemos(
-        baseURL: URL, token: String, pageSize: Int, stopBefore cutoff: Date?
+        baseURL: URL,
+        token: String,
+        state: String? = nil,
+        pageSize: Int,
+        stopBefore cutoff: Date?
     ) async throws -> [MemoWireDTO] {
         let clampedPageSize = min(max(pageSize, 1), 500)
         var pageToken: String?
@@ -480,6 +508,9 @@ public struct MemosClient: Sendable {
 
         repeat {
             var queryItems = [URLQueryItem(name: "pageSize", value: String(clampedPageSize))]
+            if let state {
+                queryItems.append(URLQueryItem(name: "state", value: state))
+            }
             if let pageToken {
                 queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
             }
@@ -636,6 +667,32 @@ public struct MemosClient: Sendable {
         let jsonEncoder = JSONEncoder()
         jsonEncoder.outputFormatting = [.withoutEscapingSlashes]
         let body = try jsonEncoder.encode(UpdateMemoRequestDTO(content: content))
+        let (data, status) = try await performCheckedRequest(url: patchURL, method: "PATCH", token: token, body: body)
+        guard (200..<300).contains(status) else {
+            throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
+        }
+        return try? JSONDecoder().decode(MemoWireDTO.self, from: data)
+    }
+
+    @discardableResult
+    public func updateMemoState(
+        id: String,
+        state: String,
+        baseURL: URL,
+        token: String
+    ) async throws -> MemoWireDTO? {
+        guard state == "NORMAL" || state == "ARCHIVED" else {
+            throw RewindError.invalidMetadataUpdate("Invalid memo state '\(state)'. Only NORMAL or ARCHIVED is allowed.")
+        }
+        let encodedID = try Self.encodedMemoPathComponent(from: id)
+        let patchURL = try endpointURL(
+            baseURL: baseURL,
+            path: "/api/memos/\(encodedID)",
+            queryItems: [URLQueryItem(name: "updateMask", value: "state")]
+        )
+        let jsonEncoder = JSONEncoder()
+        jsonEncoder.outputFormatting = [.withoutEscapingSlashes]
+        let body = try jsonEncoder.encode(UpdateMemoStateRequestDTO(state: state))
         let (data, status) = try await performCheckedRequest(url: patchURL, method: "PATCH", token: token, body: body)
         guard (200..<300).contains(status) else {
             throw RewindError.httpError(statusCode: status, body: String(decoding: data, as: UTF8.self))
