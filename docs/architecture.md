@@ -255,6 +255,10 @@ A new comment on an old clip does not change that clip's creation date.
 Mobile ingest binds a request key to the original payload, pairing and Memos destination.
 A conflict (409) needs review. Retrying the original returns its job. A queued or
 running job can be reconciled at gateway startup. Once a comment was claimed,
-recovery only reads it back by ID. Missing confirmation requires manual review.
+recovery only reads it back by ID. Temporary read errors keep the job running
+and trigger another read after 5 seconds, doubling up to 5 minutes. A completed
+read with no matching comment requires manual review. The gateway validates
+saved payloads before replay and checks pairing before each new Memos write.
+Shares for the same post take turns merging places and appending distinct notes.
 Set `CODING_REWIND_NO_GW_REPLAY=1` before starting the gateway to suspend recovery
 without clearing the journal. Legacy jobs without a receipt cannot be replayed.

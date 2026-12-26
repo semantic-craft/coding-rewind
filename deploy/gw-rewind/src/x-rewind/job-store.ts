@@ -13,7 +13,14 @@ export class RequestConflict extends Error {
   constructor() { super("This idempotency key belongs to another request."); }
 }
 
+function requestFingerprint(target: string, device: string | null | undefined, request: string): string {
+  return sha256Hex(JSON.stringify([target, device, request]));
+}
+
 export interface PendingIngest {
+  rawUrl: string;
+  userNote: string | null;
+  fingerprint: string;
   version: number;
   id: string;
   request: string;
@@ -142,7 +149,7 @@ export class XRewindJobStore {
     return transaction(this.sqlite, () => {
       const key = input.idempotencyKey?.trim() || null;
       const receipt = input.recovery;
-      const fingerprint = receipt && sha256Hex(JSON.stringify([receipt.target, receipt.deviceId, receipt.request]));
+      const fingerprint = receipt && requestFingerprint(receipt.target, receipt.deviceId, receipt.request);
       if (key) {
         const existing = this.getJobByIdempotencyKey(key);
         if (existing) {
@@ -168,12 +175,19 @@ export class XRewindJobStore {
     }, "immediate");
   }
 
-  pendingIngests(): PendingIngest[] {
+  intactReceipt(row: PendingIngest): boolean {
+    return row.fingerprint === requestFingerprint(row.target, row.deviceId, row.request)
+      && ((row.noteId === null && row.memoId === null)
+          || (row.noteId === `n-${row.id}` && Boolean(row.memoId)));
+  }
+
+  pendingIngests(id?: string): PendingIngest[] {
     return this.sqlite.prepare(
-      `select j.id, r.version, r.request_json as request, r.target, r.device_id as deviceId, r.memo_id as memoId, r.note_id as noteId
+      `select j.id, j.raw_url as rawUrl, j.user_note as userNote, r.fingerprint, r.version, r.request_json as request, r.target, r.device_id as deviceId, r.memo_id as memoId, r.note_id as noteId
        from ingest_receipts r join ingest_jobs j on r.job_id = j.id
-       where j.status in ('queued','running') and r.request_json is not null order by j.created_at, j.id`,
-    ).all() as unknown as PendingIngest[];
+       where j.status in ('queued','running') and r.request_json is not null
+       ${id ? "and j.id = ?" : ""} order by j.created_at, j.id`,
+    ).all(...(id ? [id] : [])) as unknown as PendingIngest[];
   }
 
   deviceActive(deviceId: string): boolean {
