@@ -691,6 +691,50 @@ class TestE2ETrace(unittest.TestCase):
         self.assertIn("[REDACTED]", stderr_buf_plain.getvalue())
 
 
+class TestCuaKeyboard(unittest.TestCase):
+    def setUp(self) -> None:
+        gui = importlib.import_module("verify_macos_app_gui_e2e")
+        self.cua = gui.CuaClient("cr-gui-test")
+        patcher = mock.patch.object(gui.subprocess, "run")
+        self.run_cli = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_shortcut_keeps_window_token_and_session_on_window_not_key(self) -> None:
+        self.run_cli.side_effect = [
+            subprocess.CompletedProcess([], 1, stdout='{"code":"window_not_key"}'),
+            subprocess.CompletedProcess([], 0, stdout='{"ok":true}'),
+        ]
+        result = self.cua.press_key(10, 22, "p", modifiers=["cmd"], element_token="s0000002a:4")
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(self.run_cli.call_count, 2)
+        for call, mode in zip(self.run_cli.call_args_list, ("background", "foreground")):
+            argv = call.args[0]
+            self.assertEqual(argv[:2], ["cua-driver", "press_key"])
+            self.assertEqual(json.loads(argv[2]), {
+                "session": "cr-gui-test",
+                "target": {"kind": "window", "pid": 10, "window_id": 22},
+                "key": "p",
+                "modifiers": ["cmd"],
+                "element_token": "s0000002a:4",
+                "delivery_mode": mode,
+            })
+
+    def test_other_refusals_never_retry(self) -> None:
+        for code in ("target_focus_unconfirmed", "screen_locked", "background_unavailable"):
+            with self.subTest(code=code):
+                self.run_cli.reset_mock()
+                refusal = {"code": code, "hint": "stop"}
+                self.run_cli.return_value = subprocess.CompletedProcess([], 1, stdout=json.dumps(refusal))
+                self.assertEqual(self.cua.press_key(10, 22, "w", modifiers=["cmd"]), refusal)
+                self.run_cli.assert_called_once()
+
+    def test_plain_foreground_key_omits_modifiers_and_never_retries(self) -> None:
+        self.run_cli.return_value = subprocess.CompletedProcess([], 1, stdout='{"code":"window_not_key"}')
+        self.assertEqual(self.cua.press_key(10, 22, "escape", delivery_mode="foreground"), {"code": "window_not_key"})
+        self.run_cli.assert_called_once()
+        self.assertNotIn("modifiers", json.loads(self.run_cli.call_args.args[0][2]))
+
+
 class TestNodeFailureCapture(unittest.TestCase):
     def _run_node_esm(self, script: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         env = os.environ.copy()

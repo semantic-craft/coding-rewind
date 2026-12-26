@@ -442,28 +442,6 @@ class CuaClient:
             },
         )
 
-    def hotkey(
-        self,
-        pid: int,
-        window_id: int,
-        keys: list[str],
-        delivery_mode: str = "background",
-        element_token: str | None = None,
-    ) -> dict:
-        args: dict = {
-            "target": {"kind": "window", "pid": pid, "window_id": window_id},
-            "keys": keys,
-            "delivery_mode": delivery_mode,
-        }
-        if element_token:
-            args["element_token"] = element_token
-        res = self.call("hotkey", args)
-        if delivery_mode == "background" and res.get("code") == "window_not_key":
-            fg_args = dict(args)
-            fg_args["delivery_mode"] = "foreground"
-            res = self.call("hotkey", fg_args)
-        return res
-
     def press_key(
         self,
         pid: int,
@@ -471,12 +449,16 @@ class CuaClient:
         key: str,
         delivery_mode: str = "background",
         element_token: str | None = None,
+        *,
+        modifiers: list[str] | None = None,
     ) -> dict:
         args: dict = {
             "target": {"kind": "window", "pid": pid, "window_id": window_id},
             "key": key,
             "delivery_mode": delivery_mode,
         }
+        if modifiers:
+            args["modifiers"] = modifiers
         if element_token:
             args["element_token"] = element_token
         res = self.call("press_key", args)
@@ -502,7 +484,9 @@ class CuaClient:
                 verify_snap = self.snapshot(pid, window_id, max_elements=800)
                 verify_entry = verify_snap.find_id(ax_id)
                 if verify_entry and verify_entry.get("value") != value:
-                    self.hotkey(pid, window_id, ["cmd", "a"], delivery_mode="foreground", element_token=verify_entry["token"])
+                    self.press_key(
+                        pid, window_id, "a", modifiers=["cmd"], delivery_mode="foreground", element_token=verify_entry["token"]
+                    )
                     self.press_key(pid, window_id, "backspace", delivery_mode="foreground")
                     snap3 = self.snapshot(pid, window_id, max_elements=800)
                     entry3 = snap3.find_id(ax_id)
@@ -996,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
         if close_btn:
             cua.click(qa_pid, settings_wid, close_btn["token"])
         else:
-            cua.hotkey(qa_pid, settings_wid, ["cmd", "w"])
+            cua.press_key(qa_pid, settings_wid, "w", modifiers=["cmd"])
         poll_until(
             "Settings window closed",
             lambda: cua.find_window_with_ax_id(qa_pid, "settings.navigation.connection", layer=0, min_width=400) is None,
@@ -1077,10 +1061,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         unplaced_view_snap = cua.snapshot(qa_pid, hud_wid)
         search_field = unplaced_view_snap.find_id("hud.search")
-        hk_res = cua.hotkey(
+        hk_res = cua.press_key(
             qa_pid,
             hud_wid,
-            ["cmd", "p"],
+            "p",
+            modifiers=["cmd"],
             element_token=search_field["token"] if search_field else None,
         )
 
@@ -1110,7 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
                     lambda: f"hud.record.{clip_a}" in inspector.collect_id_map(qa_pid),
                     timeout_s=8.0,
                 )
-                hk_res = cua.hotkey(qa_pid, hud_wid, ["cmd", "p"])
+                hk_res = cua.press_key(qa_pid, hud_wid, "p", modifiers=["cmd"])
                 picker_snap = poll_until("hud.placePicker option visible", find_hud_picker_option, timeout_s=8.0)
             except RuntimeError as exc:
                 diag_snap = cua.snapshot(qa_pid, hud_wid)
