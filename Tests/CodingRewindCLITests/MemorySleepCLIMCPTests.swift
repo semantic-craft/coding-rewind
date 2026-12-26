@@ -322,6 +322,7 @@ struct MemorySleepCLIMCPTests {
             ["coding-rewind", "sleep", "--undo", "sleep-batch-001", "--include-archived"],
             ["coding-rewind", "sleep", "--batches", "--older-than", "all"],
             ["coding-rewind", "sleep", "--batches", "--include-archived"],
+            ["coding-rewind", "sleep", "--include-archived", "--apply"],
             ["coding-rewind", "sleep", "--apply", "--apply"],
             ["coding-rewind", "sleep", "--batches", "--batches"],
             ["coding-rewind", "sleep", "--include-archived", "--include-archived"],
