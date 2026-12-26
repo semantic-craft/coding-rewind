@@ -1,0 +1,68 @@
+{
+  // Coding Rewind Standalone Gateway (gw-rewind)
+  // Least privilege: zero shell tools, zero arbitrary filesystem tools.
+  // Exposes ONLY the 6 typed X-Rewind MCP tools (/mcp) + Mobile REST API (/api/mobile/v1/*).
+  "configVersion": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 7677,
+    "publicBaseUrl": "https://rewind.example.com",
+    "bindTailscale": true,
+    "alsoBindLoopback": true,
+    "bindRetrySeconds": 30,
+    "allowWildcardBind": false,
+    "trustProxy": ["loopback"],
+    "allowedHosts": [
+      "rewind.example.com",
+      "localhost",
+      "127.0.0.1",
+      "[::1]"
+    ],
+    "allowedPeerIps": [
+      "127.0.0.1",
+      "::1"
+    ]
+  },
+  "storage": {
+    "stateDir": "~/.local/share/coding-rewind-gateway"
+  },
+  "logging": {
+    "level": "info",
+    "format": "json",
+    "requests": true,
+    "toolCalls": true
+  },
+  "oauth": {
+    "accessTokenTtlSeconds": 3600,
+    "refreshTokenTtlSeconds": 15552000,
+    "rotateRefreshTokens": false,
+    "refreshTokenGraceSeconds": 300,
+    "scopes": ["coding-rewind"],
+    "allowedRedirectHosts": [
+      "gemini.google.com",
+      "oauth-redirect.googleusercontent.com",
+      "oauth-redirect-sandbox.googleusercontent.com",
+      "oauth-redirect-test.googleusercontent.com",
+      "chatgpt.com",
+      "localhost",
+      "127.0.0.1"
+    ]
+  },
+  "xRewind": {
+    "enabled": true,
+    "memosBaseUrl": "http://127.0.0.1:5230",
+    "xurlBin": "xurl",
+    "twitterCliBin": "~/.local/bin/twitter",
+    "opencliBin": "~/.local/bin/opencli",
+    "fxtwitterBaseUrl": "https://api.fxtwitter.com",
+    "firecrawlBaseUrl": "https://api.firecrawl.dev",
+    "jinaBaseUrl": "https://r.jina.ai",
+    "aiBaseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "aiModel": "qwen3.8-flash",
+    "reposCatalogPath": "~/.config/coding-rewind-gateway/REPOS.md",
+    "nowCatalogPath": "~/.config/coding-rewind-gateway/NOW.md",
+    "bookmarkAutoSyncDefault": false,
+    "bookmarkSyncIntervalMinutes": 30,
+    "bookmarkMaxPerRun": 50
+  }
+}

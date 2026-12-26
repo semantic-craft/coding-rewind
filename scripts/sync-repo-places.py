@@ -22,9 +22,9 @@ ROW_RE = re.compile(r"^\|\s*`~/Projects/([A-Za-z0-9._-]+)`\s*\|\s*(.*?)\s*\|$")
 SKIP_DEFAULT_SLUGS = frozenset({"coding-rewind", "agent-plugins"})
 
 CURATED_REPOS: dict[str, dict[str, object]] = {
-    "gemini-fleet": {
-        "title": "Gemini Fleet",
-        "aliases": ["Gemini MCP", "gw-helios", "gw-karios", "gw-janus", "gw-rewind", "X 转存"],
+    "coding-rewind": {
+        "title": "Coding Rewind",
+        "aliases": ["gw-rewind", "X 转存"],
     },
     "coding-rewind-ios": {
         "title": "Coding Rewind iOS",
@@ -173,9 +173,9 @@ def build_place_specs(repos_markdown: str, *, include_coding_rewind: bool = Fals
             }
         )
 
-    # Ensure key repos not yet listed in REPOS.md (like gemini-fleet, personal-os,
+    # Ensure key repos not yet listed in REPOS.md (like personal-os,
     # kanade-mobile, coding-rewind-ios) are always available in the place vocabulary.
-    for repo_name in ("gemini-fleet", "personal-os", "kanade-mobile", "coding-rewind-ios"):
+    for repo_name in ("personal-os", "kanade-mobile", "coding-rewind-ios"):
         slug = _normalize_slug(repo_name)
         if slug and slug not in seen_slugs:
             seen_slugs.add(slug)

@@ -27,14 +27,13 @@ class SyncRepoPlacesTests(unittest.TestCase):
 | 仓库路径 | 职责、耦合关系与非显然边界 |
 | --- | --- |
 | `~/Projects/agent-home` | 全局指令、技能清单与分发、仓库路由表 |
-| `~/Projects/gemini-fleet` | 三机 Gemini Web MCP 网关 |
 | `~/Projects/coding-rewind` | 跨宿主近期编程回溯与 Memos 聚合 |
 | `~/Projects/stage-browse` | 自研优化版 Browser Use（纯 Rust 单 Chrome Direct CDP） |
 | `~/agent-tasks/nanokvm-ops` | 桌面硬件级优化版 Computer Use |
 """
         places = mod.build_place_specs(sample)
         by_ref = {f"{p['kind']}/{p['slug']}": p for p in places}
-        self.assertIn("project/gemini-fleet", by_ref)
+        self.assertNotIn("project/gemini-fleet", by_ref)
         self.assertIn("project/stage-browse", by_ref)
         self.assertIn("topic/new-project-ideas", by_ref)
         self.assertNotIn("project/coding-rewind", by_ref)
@@ -42,6 +41,12 @@ class SyncRepoPlacesTests(unittest.TestCase):
         for p in places:
             self.assertLessEqual(len(p["slug"]), 28)
             self.assertRegex(p["slug"], r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+        with_cr = mod.build_place_specs(sample, include_coding_rewind=True)
+        by_ref_cr = {f"{p['kind']}/{p['slug']}": p for p in with_cr}
+        self.assertIn("project/coding-rewind", by_ref_cr)
+        self.assertIn("gw-rewind", by_ref_cr["project/coding-rewind"]["aliases"])
+        self.assertIn("X 转存", by_ref_cr["project/coding-rewind"]["aliases"])
 
     def test_builds_idempotent_cli_arguments(self) -> None:
         mod = load_module()

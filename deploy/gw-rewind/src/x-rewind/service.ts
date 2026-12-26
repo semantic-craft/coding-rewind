@@ -1,0 +1,598 @@
+import { execFile as nodeExecFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { Mark, RearviewLedger, RearviewTrace } from "../rearview/index.js";
+import {
+  extractXPost,
+  fetchXBookmarks,
+  type ExecFileFn,
+  type ExtractorDeps,
+} from "./extractors.js";
+import { XRewindJobStore } from "./job-store.js";
+import { expandExternalLinks } from "./link-expander.js";
+import {
+  formatExtractedPostAsVerbatimMarkdown,
+  MemosBridge,
+  normalizePlaceRef,
+  type SaveXClipInput,
+  type UpdateClipInput,
+} from "./memos-bridge.js";
+import { ProjectCatalogService } from "./project-catalog.js";
+import { RelevanceAnalyzer } from "./relevance-analyzer.js";
+import type {
+  BookmarkSyncRunRecord,
+  ExtractedXPost,
+  IngestJobRecord,
+  PreferredBackend,
+  ProjectCatalogEntry,
+  RewindClip,
+  RewindNote,
+  XRewindConfig,
+  XRewindHealthStatus,
+} from "./types.js";
+import { deriveMemoIdForXPost, resolveXUrl } from "./url-normalizer.js";
+
+const execFileAsync = promisify(nodeExecFile);
+
+export interface XRewindServiceDeps {
+  fetchFn?: typeof fetch;
+  execFileFn?: ExecFileFn;
+  rearview?: RearviewLedger;
+}
+
+function isTimeoutOrAbortError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { name?: unknown; code?: unknown; killed?: unknown };
+    if (rec.name === "AbortError" || rec.name === "TimeoutError") return true;
+    if (
+      rec.code === "ETIMEDOUT"
+      || rec.code === "ECONNABORTED"
+      || rec.code === "UND_ERR_HEADERS_TIMEOUT"
+    ) {
+      return true;
+    }
+    if (rec.killed === true) return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b(timeout|timed out|aborted)\b/i.test(msg);
+}
+
+export interface IngestRequest {
+  url: string;
+  userNote?: string;
+  places?: string[];
+  color?: string;
+  tags?: string[];
+  includeThread?: boolean;
+  includeReplies?: boolean;
+  expandLinks?: boolean;
+  preferBackend?: PreferredBackend;
+  idempotencyKey?: string;
+}
+
+export class XRewindService {
+  readonly memos: MemosBridge;
+  readonly catalog: ProjectCatalogService;
+  readonly analyzer: RelevanceAnalyzer;
+  readonly jobs: XRewindJobStore;
+  private readonly fetchFn: typeof fetch;
+  private readonly execFileFn: ExecFileFn;
+  private readonly extractorDeps: ExtractorDeps;
+  private readonly rearview?: RearviewLedger;
+  private syncTimer: NodeJS.Timeout | undefined;
+  private syncRunning = false;
+
+  constructor(
+    readonly config: XRewindConfig,
+    stateDir: string,
+    deps: XRewindServiceDeps = {},
+  ) {
+    this.fetchFn = deps.fetchFn ?? fetch;
+    this.execFileFn = deps.execFileFn ?? execFileAsync;
+    this.rearview = deps.rearview;
+    this.extractorDeps = {
+      fetchFn: this.fetchFn,
+      execFileFn: this.execFileFn,
+      fxtwitterBaseUrl: config.fxtwitterBaseUrl,
+      firecrawlBaseUrl: config.firecrawlBaseUrl,
+      firecrawlApiKey: config.firecrawlApiKey,
+      xurlBin: config.xurlBin,
+      twitterCliBin: config.twitterCliBin,
+      opencliBin: config.opencliBin,
+    };
+    this.memos = new MemosBridge({
+      baseUrl: config.memosBaseUrl,
+      token: config.memosToken,
+      fetchFn: this.fetchFn,
+    });
+    this.catalog = new ProjectCatalogService(this.memos, config.reposCatalogPath);
+    this.analyzer = new RelevanceAnalyzer({
+      aiBaseUrl: config.aiBaseUrl,
+      aiApiKey: config.aiApiKey,
+      aiModel: config.aiModel,
+      fetchFn: this.fetchFn,
+    });
+    this.jobs = new XRewindJobStore(stateDir);
+    if (this.jobs.getSetting("bookmark_auto_sync_enabled") === null) {
+      this.jobs.setSetting("bookmark_auto_sync_enabled", config.bookmarkAutoSyncDefault ? "true" : "false");
+    }
+    if (this.jobs.getSetting("bookmark_sync_interval_minutes") === null) {
+      this.jobs.setSetting("bookmark_sync_interval_minutes", String(config.bookmarkSyncIntervalMinutes));
+    }
+    this.refreshScheduler();
+  }
+
+  close(): void {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = undefined;
+    }
+    this.jobs.close();
+  }
+
+  getBookmarkSyncSettings(): { autoSyncEnabled: boolean; intervalMinutes: number } {
+    const enabled = this.jobs.getSetting("bookmark_auto_sync_enabled") === "true";
+    const rawInterval = Number(this.jobs.getSetting("bookmark_sync_interval_minutes") ?? this.config.bookmarkSyncIntervalMinutes);
+    const intervalMinutes = Number.isFinite(rawInterval) ? Math.max(10, Math.min(240, Math.round(rawInterval))) : 30;
+    return { autoSyncEnabled: enabled, intervalMinutes };
+  }
+
+  updateBookmarkSyncSettings(patch: { autoSyncEnabled?: boolean; intervalMinutes?: number }): {
+    autoSyncEnabled: boolean;
+    intervalMinutes: number;
+  } {
+    if (patch.autoSyncEnabled !== undefined) {
+      this.jobs.setSetting("bookmark_auto_sync_enabled", patch.autoSyncEnabled ? "true" : "false");
+    }
+    if (patch.intervalMinutes !== undefined && Number.isFinite(patch.intervalMinutes)) {
+      const clamped = Math.max(10, Math.min(240, Math.round(patch.intervalMinutes)));
+      this.jobs.setSetting("bookmark_sync_interval_minutes", String(clamped));
+    }
+    this.refreshScheduler();
+    return this.getBookmarkSyncSettings();
+  }
+
+  private refreshScheduler(): void {
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = undefined;
+    }
+    const { autoSyncEnabled, intervalMinutes } = this.getBookmarkSyncSettings();
+    if (!autoSyncEnabled) return;
+    this.syncTimer = setInterval(() => {
+      void this.syncBookmarks({
+        limit: Math.min(20, this.config.bookmarkMaxPerRun),
+        autoSaveToRewind: true,
+      }).catch(() => {
+        // Scheduled run errors are captured inside bookmark_sync_runs table.
+      });
+    }, intervalMinutes * 60_000);
+    this.syncTimer.unref();
+  }
+
+  async extractPost(
+    url: string,
+    options: {
+      includeThread?: boolean;
+      includeReplies?: boolean;
+      expandLinks?: boolean;
+      preferBackend?: PreferredBackend;
+    } = {},
+  ): Promise<ExtractedXPost> {
+    const post = await extractXPost(
+      url,
+      {
+        includeThread: options.includeThread ?? true,
+        includeReplies: options.includeReplies ?? false,
+        preferBackend: options.preferBackend ?? "auto",
+      },
+      this.extractorDeps,
+    );
+    if (options.expandLinks !== false && post.externalUrls.length > 0) {
+      post.expandedLinks = await expandExternalLinks(post.externalUrls, {
+        fetchFn: this.fetchFn,
+        githubToken: this.config.githubToken,
+        jinaBaseUrl: this.config.jinaBaseUrl,
+        firecrawlBaseUrl: this.config.firecrawlBaseUrl,
+        firecrawlApiKey: this.config.firecrawlApiKey,
+        maxLinks: 5,
+      });
+    }
+    return post;
+  }
+
+  async listProjects(forceRefresh = false): Promise<ProjectCatalogEntry[]> {
+    return this.catalog.listProjects(forceRefresh);
+  }
+
+  async savePreAnalyzedClip(input: {
+    url: string;
+    verbatimContent: string;
+    title: string;
+    sessionTopic?: string;
+    contextSummary: string;
+    keywords?: string[];
+    places?: string[];
+    analysisNote?: string;
+    analysisAuthor?: string;
+    color?: string;
+    tags?: string[];
+  }): Promise<{ clip: RewindClip; created: boolean }> {
+    const normalized = await resolveXUrl(input.url, this.fetchFn);
+    const memoId = deriveMemoIdForXPost(normalized);
+    const sourceTitle = normalized.screenName ? `@${normalized.screenName} on X` : "X Post";
+    return this.memos.saveXClip({
+      memoId,
+      verbatimBody: input.verbatimContent,
+      sourceTitle,
+      sourceUrl: normalized.canonicalUrl,
+      title: input.title,
+      sessionTopic: input.sessionTopic || sourceTitle,
+      contextSummary: input.contextSummary,
+      keywords: input.keywords,
+      places: input.places,
+      tags: input.tags,
+      color: input.color,
+      analysisNote: input.analysisNote,
+      analysisAuthor: input.analysisAuthor ?? "AI",
+      ready: true,
+    });
+  }
+
+  async processIngestJob(jobId: string, req: IngestRequest): Promise<IngestJobRecord> {
+    const trace = this.rearview?.begin("rewind_sync");
+    let phase: "x_fetch" | "analyze" | "memos_push" | "sqlite" = "sqlite";
+    try {
+      this.jobs.updateJob(jobId, { status: "running", error: null });
+      trace?.step("sqlite", "✓");
+
+      phase = "x_fetch";
+      const post = await this.extractPost(req.url, {
+        includeThread: req.includeThread ?? true,
+        includeReplies: req.includeReplies ?? false,
+        expandLinks: req.expandLinks ?? true,
+        preferBackend: req.preferBackend ?? "auto",
+      });
+      const normalized = await resolveXUrl(post.url, this.fetchFn);
+      trace?.step("x_fetch", post.completeness === "partial" || post.warnings.length > 0 ? "?" : "✓");
+      const memoId = deriveMemoIdForXPost(normalized);
+      const verbatimBody = formatExtractedPostAsVerbatimMarkdown(post);
+      const catalog = await this.listProjects().catch(() => []);
+
+      phase = "analyze";
+      let analyzeDegraded = false;
+      const analysis = await this.analyzer.analyze(post, catalog, req.userNote).catch((err) => {
+        analyzeDegraded = true;
+        return {
+          title: post.article?.title || `X @${post.authorHandle}: ${post.text.slice(0, 48)}`,
+          sessionTopic: `X · @${post.authorHandle}`,
+          contextSummary: post.text.slice(0, 160),
+          keywords: ["x", post.authorHandle],
+          places: [],
+          relevanceNote: `### 自动分析降级\n\n分析器暂时不可用（${err instanceof Error ? err.message : String(err)}），已 100% 保存提取原文。`,
+          suggestedColor: "amber" as const,
+          modelUsed: "error-fallback",
+        };
+      });
+      trace?.step("analyze", analyzeDegraded ? "?" : "✓");
+
+      const mergedPlaces = Array.from(
+        new Set([
+          ...(req.places ?? []).map((p) => normalizePlaceRef(p)).filter((p): p is string => p !== null),
+          ...analysis.places,
+        ]),
+      ).slice(0, 3);
+
+      const noteSections = [
+        req.userNote?.trim() ? `> **收藏备注**：${req.userNote.trim()}\n` : "",
+        analysis.relevanceNote,
+        `\n---\n_提取通道：\`${post.backendUsed}\` · 分析模型：\`${analysis.modelUsed}\`_`,
+      ].filter(Boolean);
+
+      const saveInput: SaveXClipInput = {
+        memoId,
+        verbatimBody,
+        sourceTitle: `@${post.authorHandle} on X`,
+        sourceUrl: post.url,
+        title: analysis.title,
+        sessionTopic: analysis.sessionTopic,
+        contextSummary: analysis.contextSummary,
+        keywords: analysis.keywords,
+        places: mergedPlaces,
+        tags: req.tags,
+        color: req.color ?? analysis.suggestedColor ?? "blue",
+        analysisNote: noteSections.join("\n"),
+        analysisAuthor: `X-Rewind (${analysis.modelUsed})`,
+        ready: true,
+      };
+
+      phase = "memos_push";
+      const { clip } = await this.memos.saveXClip(saveInput);
+      trace?.step("memos_push", "✓");
+
+      phase = "sqlite";
+      const completed = this.jobs.updateJob(jobId, {
+        canonicalUrl: post.url,
+        status: "completed",
+        clipId: clip.id,
+        backendUsed: post.backendUsed,
+        title: clip.title,
+        places: clip.places,
+        error: null,
+      })!;
+      trace?.step("sqlite", "✓");
+      trace?.finish("✓");
+      return completed;
+    } catch (err) {
+      let errMark: Mark = isTimeoutOrAbortError(err) ? "?" : "!";
+      trace?.step(phase, errMark);
+      try {
+        const failed = this.jobs.updateJob(jobId, {
+          status: "failed",
+          error: err instanceof Error ? err.message : String(err),
+        })!;
+        trace?.step("sqlite", "✓");
+        return failed;
+      } catch (dbErr) {
+        errMark = "!";
+        trace?.step("sqlite", "!");
+        throw dbErr;
+      } finally {
+        trace?.finish(errMark);
+      }
+    }
+  }
+
+  enqueueIngest(req: IngestRequest): { job: IngestJobRecord; existing: boolean } {
+    const { job, existing } = this.jobs.createOrGetJob({
+      idempotencyKey: req.idempotencyKey,
+      rawUrl: req.url,
+      userNote: req.userNote,
+    });
+    if (!existing) {
+      void this.processIngestJob(job.id, req);
+    }
+    return { job, existing };
+  }
+
+  async syncBookmarks(options: {
+    limit?: number;
+    folder?: string;
+    preferBackend?: PreferredBackend;
+    autoSaveToRewind?: boolean;
+  } = {}): Promise<{ run: BookmarkSyncRunRecord; posts: ExtractedXPost[] }> {
+    if (this.syncRunning) {
+      throw new Error("A bookmark sync is already in progress");
+    }
+    this.syncRunning = true;
+    const cappedLimit = Math.max(1, Math.min(options.limit ?? 20, this.config.bookmarkMaxPerRun));
+    let trace: RearviewTrace | undefined;
+    const ensureTrace = (): RearviewTrace | undefined => {
+      trace ??= this.rearview?.begin("rewind_sync");
+      return trace;
+    };
+    let phase: "x_fetch" | "analyze" | "memos_push" | "sqlite" = "sqlite";
+    try {
+      const known = this.jobs.getSyncedBookmarkIds();
+      phase = "x_fetch";
+      const batch = await fetchXBookmarks(
+        {
+          limit: cappedLimit,
+          folder: options.folder,
+          preferBackend: options.preferBackend ?? "auto",
+          knownTweetIds: known,
+        },
+        this.extractorDeps,
+      );
+
+      const runError = batch.warnings.length > 0 ? batch.warnings.join("; ") : null;
+      const isIdlePoll = batch.posts.length === 0 && !runError;
+      if (!isIdlePoll) {
+        const activeTrace = ensureTrace();
+        activeTrace?.step("x_fetch", runError ? "?" : "✓");
+      }
+
+      const savedClipIds: string[] = [];
+      let skipped = 0;
+
+      if (options.autoSaveToRewind !== false) {
+        const catalog = await this.listProjects().catch(() => []);
+        for (const post of batch.posts) {
+          if (known.has(post.id)) {
+            skipped += 1;
+            trace?.step("dedup", "✓");
+            continue;
+          }
+          if (post.externalUrls.length > 0) {
+            post.expandedLinks = await expandExternalLinks(post.externalUrls, {
+              fetchFn: this.fetchFn,
+              githubToken: this.config.githubToken,
+              jinaBaseUrl: this.config.jinaBaseUrl,
+              firecrawlBaseUrl: this.config.firecrawlBaseUrl,
+              firecrawlApiKey: this.config.firecrawlApiKey,
+              maxLinks: 4,
+            });
+          }
+          const memoId = `x-${post.id}`;
+          const verbatimBody = formatExtractedPostAsVerbatimMarkdown(post);
+
+          phase = "analyze";
+          let analyzeDegraded = false;
+          const analysis = await this.analyzer.analyze(post, catalog).catch(() => {
+            analyzeDegraded = true;
+            return {
+              title: post.article?.title || `X @${post.authorHandle}: ${post.text.slice(0, 48)}`,
+              sessionTopic: `X Bookmark · @${post.authorHandle}`,
+              contextSummary: post.text.slice(0, 160),
+              keywords: ["x", "bookmark", post.authorHandle],
+              places: [],
+              relevanceNote: `### X 书签同步\n\n已通过 \`${batch.backendUsed}\` 自动同步原文。`,
+              suggestedColor: "blue" as const,
+              modelUsed: "fallback",
+            };
+          });
+          trace?.step("analyze", analyzeDegraded ? "?" : "✓");
+
+          phase = "memos_push";
+          const { clip } = await this.memos.saveXClip({
+            memoId,
+            verbatimBody,
+            sourceTitle: `@${post.authorHandle} on X`,
+            sourceUrl: post.url,
+            title: analysis.title,
+            sessionTopic: `X Bookmark · @${post.authorHandle}`,
+            contextSummary: analysis.contextSummary,
+            keywords: analysis.keywords,
+            places: analysis.places,
+            tags: ["x-bookmark"],
+            color: analysis.suggestedColor ?? "blue",
+            analysisNote: `${analysis.relevanceNote}\n\n---\n_书签自动同步 · 通道：\`${batch.backendUsed}\`_`,
+            analysisAuthor: `X-Rewind (${analysis.modelUsed})`,
+            ready: true,
+          });
+          trace?.step("memos_push", "✓");
+
+          phase = "sqlite";
+          this.jobs.markBookmarkSynced(post.id, clip.id, batch.backendUsed);
+          trace?.step("sqlite", "✓");
+          savedClipIds.push(clip.id);
+        }
+      }
+
+      phase = "sqlite";
+      const run = this.jobs.recordBookmarkSyncRun({
+        backend: batch.backendUsed,
+        folder: options.folder ?? null,
+        fetchedCount: batch.posts.length,
+        savedCount: savedClipIds.length,
+        skippedCount: skipped,
+        estimatedCostUsd: batch.estimatedCostUsd,
+        clipIds: savedClipIds,
+        status: runError ? "partial" : "ok",
+        error: runError,
+      });
+
+      if (batch.posts.length === 0 && savedClipIds.length === 0 && !runError) {
+        this.rearview?.recordIdlePoll("rewind_sync");
+      } else {
+        const activeTrace = ensureTrace();
+        activeTrace?.step("sqlite", "✓");
+        activeTrace?.finish(runError ? "?" : "✓");
+      }
+
+      return { run, posts: batch.posts };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errMark: Mark = isTimeoutOrAbortError(err) ? "?" : "!";
+      const activeTrace = ensureTrace();
+      activeTrace?.step(phase, errMark);
+      let run: BookmarkSyncRunRecord | undefined;
+      try {
+        run = this.jobs.recordBookmarkSyncRun({
+          backend: "none",
+          folder: options.folder ?? null,
+          fetchedCount: 0,
+          savedCount: 0,
+          skippedCount: 0,
+          estimatedCostUsd: 0,
+          clipIds: [],
+          status: "error",
+          error: msg,
+        });
+        activeTrace?.step("sqlite", "✓");
+      } catch {
+        activeTrace?.step("sqlite", "!");
+      } finally {
+        activeTrace?.finish(errMark);
+      }
+      throw Object.assign(new Error(msg), run ? { syncRun: run } : {});
+    } finally {
+      this.syncRunning = false;
+    }
+  }
+
+  async listClips(filters: {
+    source?: string;
+    place?: string;
+    unplaced?: boolean;
+    status?: "active" | "pending" | "ready" | "synthesized" | "all";
+    query?: string;
+    limit?: number;
+  } = {}): Promise<RewindClip[]> {
+    return this.memos.listClips(filters);
+  }
+
+  async getClip(clipId: string): Promise<RewindClip> {
+    return this.memos.getClip(clipId);
+  }
+
+  async updateClip(clipId: string, patch: UpdateClipInput): Promise<RewindClip> {
+    return this.memos.updateClip(clipId, patch);
+  }
+
+  async appendNote(clipId: string, content: string, author = "iPhone"): Promise<RewindNote> {
+    return this.memos.appendNote(clipId, content, author);
+  }
+
+  private async probeBinary(bin: string, args: readonly string[]): Promise<boolean> {
+    try {
+      await this.execFileFn(bin, args, { timeout: 4_000, maxBuffer: 256 * 1024 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async getHealthStatus(): Promise<XRewindHealthStatus> {
+    let memosReachable = false;
+    let placeCount = 0;
+    let memosError: string | undefined;
+    if (this.memos.isConfigured()) {
+      try {
+        const places = await this.listProjects(false);
+        memosReachable = true;
+        placeCount = places.length;
+      } catch (err) {
+        memosError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    const [xurlOk, twitterCliOk, opencliOk] = await Promise.all([
+      this.probeBinary(this.config.xurlBin, ["--version"]),
+      this.probeBinary(this.config.twitterCliBin, ["--help"]),
+      this.probeBinary(this.config.opencliBin, ["--version"]),
+    ]);
+
+    const syncSettings = this.getBookmarkSyncSettings();
+    const lastRun = this.jobs.listBookmarkSyncRuns(1)[0] ?? null;
+
+    return {
+      ok: memosReachable,
+      memos: {
+        reachable: memosReachable,
+        configured: this.memos.isConfigured(),
+        placeCount,
+        ...(memosError ? { error: memosError } : {}),
+      },
+      extractors: {
+        fxtwitter: { available: true, baseUrl: this.config.fxtwitterBaseUrl },
+        firecrawl: {
+          available: Boolean(this.config.firecrawlApiKey.trim()),
+          configured: Boolean(this.config.firecrawlApiKey.trim()),
+          baseUrl: this.config.firecrawlBaseUrl,
+        },
+        xApiV2: { available: xurlOk, bin: this.config.xurlBin },
+        twitterCli: { available: twitterCliOk, bin: this.config.twitterCliBin },
+        opencli: { available: opencliOk, bin: this.config.opencliBin },
+      },
+      aiAnalyzer: {
+        configured: this.analyzer.isConfigured(),
+        model: this.config.aiModel,
+      },
+      bookmarkSync: {
+        autoSyncEnabled: syncSettings.autoSyncEnabled,
+        intervalMinutes: syncSettings.intervalMinutes,
+        lastRun,
+      },
+    };
+  }
+}

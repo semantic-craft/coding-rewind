@@ -1,0 +1,763 @@
+import { createHash } from "node:crypto";
+import type {
+  ExtractedXPost,
+  ProjectCatalogEntry,
+  RewindClip,
+  RewindNote,
+} from "./types.js";
+
+const PLACE_TAG = "#rewind/place";
+const NOTE_MARKER = "<!-- rewind-note-v1 -->";
+const CONTEXT_MARKER = "<!-- rewind-context-v1 -->";
+const MAX_PLACE_SLUG_LENGTH = 28;
+const PLACE_REF_RE = /^(?:project|topic|person)\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const MEMO_ID_PATTERN = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?$/;
+export const VALID_COLORS = Object.freeze(["amber", "blue", "green", "purple", "rose"] as const);
+const VALID_COLOR_SET = new Set<string>(VALID_COLORS);
+const COLOR_TAG_PREFIX = "color/";
+const ROLE_TAG_PREFIX = "role/";
+const LINK_LINE_RE = /^> \*\*Link:\*\*[ \t]+(?:supports|contradicts|answers|supersedes|derives-from)[ \t]+`[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?`(?:[ \t]+·.*)?$/;
+
+export interface MemosBridgeOptions {
+  baseUrl: string;
+  token: string;
+  fetchFn?: typeof fetch;
+}
+
+export interface SaveXClipInput {
+  memoId: string;
+  verbatimBody: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  title?: string;
+  sessionTopic?: string;
+  contextSummary?: string;
+  keywords?: string[];
+  places?: string[];
+  tags?: string[];
+  color?: string | null;
+  analysisNote?: string;
+  analysisAuthor?: string;
+  ready?: boolean;
+}
+
+export interface UpdateClipInput {
+  addPlaces?: string[];
+  removePlaces?: string[];
+  addTags?: string[];
+  removeTags?: string[];
+  color?: string | null;
+  clearColor?: boolean;
+  archive?: boolean;
+  unarchive?: boolean;
+  title?: string;
+  contextSummary?: string;
+  keywords?: string[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function sanitizeHeaderLine(raw: string, fallback: string, maxLen: number): string {
+  const cleaned = raw
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/<!--|-->/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sliced = cleaned.slice(0, maxLen).trim();
+  return sliced || fallback;
+}
+
+function normalizeTagToken(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#+/, "").toLowerCase();
+  if (!cleaned || /[\s/]$/.test(cleaned) || /[\x00-\x1f\x7f\s]/.test(cleaned)) return null;
+  return `#${cleaned}`;
+}
+
+export function normalizePlaceRef(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#+/, "").toLowerCase();
+  if (!PLACE_REF_RE.test(cleaned)) return null;
+  const slug = cleaned.split("/", 2)[1] ?? "";
+  if (slug.length > MAX_PLACE_SLUG_LENGTH) return null;
+  return cleaned;
+}
+
+export function formatExtractedPostAsVerbatimMarkdown(post: ExtractedXPost): string {
+  const sections: string[] = [];
+
+  if (post.article) {
+    sections.push(`# ${post.article.title}\n\n${post.article.markdown}`.trim());
+    if (post.text && !post.article.markdown.includes(post.text.slice(0, 60))) {
+      sections.push(`> **Post Intro (@${post.authorHandle}):**\n> ${post.text.replace(/\n/g, "\n> ")}`);
+    }
+  } else if (post.thread.length > 1) {
+    const threadLines = post.thread.map((item, idx) => `### ${idx + 1}. @${item.authorHandle}\n\n${item.text}`);
+    sections.push(threadLines.join("\n\n---\n\n"));
+  } else {
+    sections.push(post.text || "(Empty post text)");
+  }
+
+  if (post.quotedPost) {
+    const q = post.quotedPost;
+    sections.push(
+      `> **Quoted @${q.authorHandle}** ([link](${q.url})):\n> ${q.text.replace(/\n/g, "\n> ")}`,
+    );
+  }
+
+  if (post.replies.length > 0) {
+    const replyMd = post.replies
+      .slice(0, 10)
+      .map((r) => `- **@${r.authorHandle}**: ${r.text.replace(/\n+/g, " ")}`)
+      .join("\n");
+    sections.push(`### Notable Replies\n\n${replyMd}`);
+  }
+
+  if (post.media.length > 0) {
+    const mediaMd = post.media
+      .map((m, i) => `- Media ${i + 1} (${m.type}): ${m.url}${m.altText ? ` — ${m.altText}` : ""}`)
+      .join("\n");
+    sections.push(`### Media\n\n${mediaMd}`);
+  }
+
+  if (post.expandedLinks.length > 0) {
+    const linkBlocks: string[] = [];
+    for (const link of post.expandedLinks) {
+      if (link.github) {
+        const gh = link.github;
+        const header = `- **GitHub: [${gh.fullName}](${link.resolvedUrl})** (★ ${gh.stars}${gh.language ? ` · ${gh.language}` : ""})`;
+        const desc = gh.description ? `\n  ${gh.description}` : "";
+        const readme = gh.readmeExcerpt
+          ? `\n\n  <details><summary>README excerpt</summary>\n\n  ${gh.readmeExcerpt.slice(0, 1200).replace(/\n/g, "\n  ")}\n\n  </details>`
+          : "";
+        linkBlocks.push(`${header}${desc}${readme}`);
+      } else if (link.summary) {
+        linkBlocks.push(`- **[${link.title || link.resolvedUrl}](${link.resolvedUrl})**\n  ${link.summary.slice(0, 800).replace(/\n+/g, " ")}`);
+      } else {
+        linkBlocks.push(`- ${link.resolvedUrl}`);
+      }
+    }
+    sections.push(`### Expanded Links\n\n${linkBlocks.join("\n\n")}`);
+  }
+
+  return sections.join("\n\n").trim();
+}
+
+export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().toISOString()): string {
+  const hasStructuredHeader = Boolean(
+    input.ready
+    || input.title?.trim()
+    || input.sessionTopic?.trim()
+    || input.contextSummary?.trim()
+    || (input.keywords && input.keywords.length > 0),
+  );
+
+  const tagTokens: string[] = [hasStructuredHeader ? "#rewind/ready" : "#rewind/pending", "#source/x"];
+  const seen = new Set(tagTokens.map((t) => t.toLowerCase()));
+
+  const addTag = (raw: string) => {
+    const norm = normalizeTagToken(raw);
+    if (!norm) return;
+    if (norm.startsWith("#rewind/") || norm.startsWith("#source/") || norm.startsWith(`#${COLOR_TAG_PREFIX}`)) return;
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      tagTokens.push(norm);
+    }
+  };
+
+  if (input.color && VALID_COLOR_SET.has(input.color.toLowerCase())) {
+    const colorTok = `#${COLOR_TAG_PREFIX}${input.color.toLowerCase()}`;
+    seen.add(colorTok);
+    tagTokens.push(colorTok);
+  }
+
+  addTag("x-inbox");
+  for (const place of input.places ?? []) {
+    const normPlace = normalizePlaceRef(place);
+    if (normPlace) addTag(normPlace);
+  }
+  for (const tag of input.tags ?? []) {
+    addTag(tag);
+  }
+
+  const safeTitle = sanitizeHeaderLine(input.sourceTitle, "X Post", 120);
+  const safeUrl = input.sourceUrl.trim();
+  const sourceLine = `> **Source:** [${safeTitle}](${safeUrl}) · ${nowIso}`;
+
+  const headerLines: string[] = [];
+  if (hasStructuredHeader) {
+    headerLines.push(`> **Title:** ${sanitizeHeaderLine(input.title ?? "", safeTitle, 120)}`);
+    headerLines.push(`> **Session:** ${sanitizeHeaderLine(input.sessionTopic ?? "", safeTitle, 160)}`);
+    headerLines.push(`> **Context:** ${sanitizeHeaderLine(input.contextSummary ?? "", "X 灵感转存片段。", 400)}`);
+    const kw = (input.keywords ?? [])
+      .map((k) => sanitizeHeaderLine(k, "", 40))
+      .filter(Boolean)
+      .join(", ")
+      .slice(0, 120)
+      .replace(/,\s*$/, "");
+    headerLines.push(`> **Keywords:** ${kw || "x, inspiration"}`);
+  }
+  headerLines.push(sourceLine);
+
+  return `${tagTokens.join(" ")}\n\n${headerLines.join("\n")}\n\n${input.verbatimBody}`;
+}
+
+export function buildNoteCommentContent(noteMarkdown: string, author: string, nowIso = new Date().toISOString()): string {
+  const safeAuthor = sanitizeHeaderLine(author, "X-Rewind", 60);
+  return `${NOTE_MARKER}\nCreated At: ${nowIso}\nAuthor: ${safeAuthor}\n\n${noteMarkdown.trim()}`;
+}
+
+export function parseNoteComment(rawComment: Record<string, unknown>): RewindNote | null {
+  const content = asString(rawComment.content);
+  if (!content.trimStart().startsWith(NOTE_MARKER)) return null;
+  if (content.trimStart().startsWith(CONTEXT_MARKER)) return null;
+  const afterMarker = content.trimStart().slice(NOTE_MARKER.length).replace(/^\r?\n/, "");
+  const lines = afterMarker.split(/\r?\n/);
+  let createdAt = asString(rawComment.createTime) || new Date().toISOString();
+  let author = "AI";
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx]!;
+    if (line.startsWith("Created At:")) {
+      createdAt = line.slice("Created At:".length).trim() || createdAt;
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("Author:")) {
+      author = line.slice("Author:".length).trim() || author;
+      idx += 1;
+      continue;
+    }
+    if (line.trim() === "") {
+      idx += 1;
+      break;
+    }
+    break;
+  }
+  const body = lines.slice(idx).join("\n").trim();
+  const name = asString(rawComment.name);
+  const id = name.includes("/") ? name.split("/").pop()! : name || "note";
+  return { id, author, content: body, createdAt };
+}
+
+export interface ParsedClipStructure {
+  status: "pending" | "ready" | "synthesized";
+  tagTokens: string[];
+  sourcePlatform: string;
+  color: string | null;
+  places: string[];
+  customTags: string[];
+  title: string;
+  sessionTopic: string;
+  contextSummary: string;
+  keywords: string[];
+  linkLines: string[];
+  sourceLine: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  verbatimBody: string;
+}
+
+export function parseClipMemoContent(content: string): ParsedClipStructure | null {
+  const nlIdx = content.indexOf("\n");
+  const firstLine = (nlIdx === -1 ? content : content.slice(0, nlIdx)).replace(/\r$/, "");
+  const rest = nlIdx === -1 ? "" : content.slice(nlIdx + 1);
+  const tokens = firstLine.split(/\s+/).filter(Boolean);
+  if (tokens.includes(PLACE_TAG)) return null;
+
+  let status: "pending" | "ready" | "synthesized" | null = null;
+  if (tokens.includes("#rewind/synthesized")) status = "synthesized";
+  else if (tokens.includes("#rewind/ready")) status = "ready";
+  else if (tokens.includes("#rewind/pending")) status = "pending";
+  if (!status) return null;
+
+  let sourcePlatform = "web";
+  let color: string | null = null;
+  const places: string[] = [];
+  const customTags: string[] = [];
+  for (const tok of tokens) {
+    const lower = tok.toLowerCase();
+    if (lower.startsWith("#source/")) {
+      sourcePlatform = tok.slice("#source/".length);
+    } else if (lower.startsWith(`#${COLOR_TAG_PREFIX}`)) {
+      const c = lower.slice(`#${COLOR_TAG_PREFIX}`.length);
+      if (VALID_COLOR_SET.has(c)) color = c;
+    } else if (lower.startsWith("#rewind/")) {
+      continue;
+    } else if (tok.startsWith("#")) {
+      const place = normalizePlaceRef(tok);
+      if (place) {
+        if (!places.includes(place)) places.push(place);
+      } else {
+        const clean = tok.slice(1);
+        if (clean && !customTags.includes(clean)) customTags.push(clean);
+      }
+    }
+  }
+
+  let cursor = rest.replace(/^(?:[ \t]*\r?\n)+/, "");
+  let title = "";
+  let sessionTopic = "";
+  let contextSummary = "";
+  let keywords: string[] = [];
+  const linkLines: string[] = [];
+  let sourceLine = "";
+  let matchedHeader = false;
+
+  while (cursor.length > 0) {
+    const lineEnd = cursor.indexOf("\n");
+    const rawLine = lineEnd === -1 ? cursor : cursor.slice(0, lineEnd);
+    const line = rawLine.replace(/\r$/, "");
+    const nextCursor = lineEnd === -1 ? "" : cursor.slice(lineEnd + 1);
+
+    if (line.startsWith("> **Title:**")) {
+      title = line.slice("> **Title:**".length).trim();
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else if (line.startsWith("> **Session:**")) {
+      sessionTopic = line.slice("> **Session:**".length).trim();
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else if (line.startsWith("> **Context:**")) {
+      contextSummary = line.slice("> **Context:**".length).trim();
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else if (line.startsWith("> **Keywords:**")) {
+      keywords = line
+        .slice("> **Keywords:**".length)
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean);
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else if (LINK_LINE_RE.test(line)) {
+      linkLines.push(line);
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else if (line.startsWith("> **Source:**")) {
+      sourceLine = line;
+      matchedHeader = true;
+      cursor = nextCursor;
+    } else {
+      break;
+    }
+  }
+
+  const verbatimBody = matchedHeader
+    ? cursor.replace(/^\r?\n/, "")
+    : rest.replace(/^\r?\n/, "");
+
+  let sourceTitle = "";
+  let sourceUrl = "";
+  const srcMatch = sourceLine.match(/^> \*\*Source:\*\*\s*\[([^\]]+)\]\(([^)]+)\)/);
+  if (srcMatch) {
+    sourceTitle = srcMatch[1]!.trim();
+    sourceUrl = srcMatch[2]!.trim();
+  }
+
+  return {
+    status,
+    tagTokens: tokens,
+    sourcePlatform,
+    color,
+    places,
+    customTags,
+    title: title || sourceTitle || "(Untitled)",
+    sessionTopic,
+    contextSummary,
+    keywords,
+    linkLines,
+    sourceLine,
+    sourceTitle,
+    sourceUrl,
+    verbatimBody,
+  };
+}
+
+/**
+ * Rewrites ONLY the first-line tags and header block while preserving `verbatimBody` byte-for-byte.
+ */
+export function rewriteClipMetadataPreservingBody(
+  originalContent: string,
+  patch: UpdateClipInput,
+): string {
+  const parsed = parseClipMemoContent(originalContent);
+  if (!parsed) {
+    throw new Error("Target memo is not a valid Coding Rewind clip");
+  }
+
+  let nextStatus = parsed.status;
+  if (patch.archive) nextStatus = "synthesized";
+  else if (patch.unarchive && nextStatus === "synthesized") nextStatus = "ready";
+
+  const nextColor = patch.clearColor
+    ? null
+    : patch.color !== undefined
+      ? (patch.color && VALID_COLOR_SET.has(patch.color.toLowerCase()) ? patch.color.toLowerCase() : null)
+      : parsed.color;
+
+  const placeSet = new Set(parsed.places);
+  for (const p of patch.removePlaces ?? []) {
+    const norm = normalizePlaceRef(p);
+    if (norm) placeSet.delete(norm);
+  }
+  for (const p of patch.addPlaces ?? []) {
+    const norm = normalizePlaceRef(p);
+    if (norm) placeSet.add(norm);
+  }
+
+  const tagSet = new Set(parsed.customTags);
+  for (const t of patch.removeTags ?? []) {
+    const clean = t.trim().replace(/^#+/, "").toLowerCase();
+    if (clean) tagSet.delete(clean);
+  }
+  for (const t of patch.addTags ?? []) {
+    const norm = normalizeTagToken(t);
+    if (
+      norm
+      && !norm.startsWith("#rewind/")
+      && !norm.startsWith("#source/")
+      && !norm.startsWith(`#${COLOR_TAG_PREFIX}`)
+      && !normalizePlaceRef(norm)
+    ) {
+      tagSet.add(norm.slice(1));
+    }
+  }
+
+  const outTokens: string[] = [`#rewind/${nextStatus}`, `#source/${parsed.sourcePlatform}`];
+  for (const tok of parsed.tagTokens) {
+    const lower = tok.toLowerCase();
+    if (lower === "#rewind/original" || lower === "#rewind/has-ctx" || lower.startsWith(`#${ROLE_TAG_PREFIX}`)) {
+      if (!outTokens.includes(tok)) outTokens.push(tok);
+    }
+  }
+  if (nextColor) outTokens.push(`#${COLOR_TAG_PREFIX}${nextColor}`);
+  for (const p of Array.from(placeSet).sort()) outTokens.push(`#${p}`);
+  for (const t of Array.from(tagSet)) outTokens.push(`#${t}`);
+
+  const nextTitle = patch.title !== undefined ? sanitizeHeaderLine(patch.title, parsed.title, 120) : parsed.title;
+  const nextContext = patch.contextSummary !== undefined
+    ? sanitizeHeaderLine(patch.contextSummary, parsed.contextSummary, 400)
+    : parsed.contextSummary;
+  const nextKeywords = patch.keywords !== undefined
+    ? patch.keywords.map((k) => sanitizeHeaderLine(k, "", 40)).filter(Boolean)
+    : parsed.keywords;
+
+  const headerLines: string[] = [];
+  if (nextStatus !== "pending" || parsed.sessionTopic || parsed.contextSummary || patch.title || patch.contextSummary) {
+    headerLines.push(`> **Title:** ${nextTitle}`);
+    headerLines.push(`> **Session:** ${parsed.sessionTopic || parsed.sourceTitle || "X"}`);
+    headerLines.push(`> **Context:** ${nextContext || "已保留原始片段供后续串联分析。"}`);
+    headerLines.push(`> **Keywords:** ${nextKeywords.join(", ") || "rewind"}`);
+  }
+  for (const link of parsed.linkLines) headerLines.push(link);
+  if (parsed.sourceLine) headerLines.push(parsed.sourceLine);
+
+  return `${outTokens.join(" ")}\n\n${headerLines.join("\n")}\n\n${parsed.verbatimBody}`;
+}
+
+export function parsePlaceMemo(content: string): ProjectCatalogEntry | null {
+  const nlIdx = content.indexOf("\n");
+  const firstLine = (nlIdx === -1 ? content : content.slice(0, nlIdx)).replace(/\r$/, "");
+  const rest = nlIdx === -1 ? "" : content.slice(nlIdx + 1);
+  const tokens = firstLine.split(/\s+/).filter(Boolean);
+  if (!tokens.includes(PLACE_TAG)) return null;
+
+  const refs = tokens
+    .filter((tok) => tok.startsWith("#"))
+    .map((tok) => normalizePlaceRef(tok))
+    .filter((ref): ref is string => ref !== null);
+  if (refs.length !== 1) return null;
+
+  const place = refs[0]!;
+  const [kindRaw, slug] = place.split("/", 2);
+  if (kindRaw !== "project" && kindRaw !== "topic" && kindRaw !== "person") return null;
+
+  const headers: Record<string, string> = {};
+  for (const line of rest.split(/\r?\n/)) {
+    if (!line.trim() && Object.keys(headers).length === 0) continue;
+    const m = line.match(/^> \*\*(Title|Aliases|Ref|Status):\*\*[ \t]*(.*?)[ \t]*$/);
+    if (!m) break;
+    headers[m[1]!] = m[2]!;
+  }
+  if ((headers.Status ?? "active").toLowerCase() === "archived") return null;
+
+  return {
+    place,
+    kind: kindRaw,
+    slug: slug!,
+    title: headers.Title || slug!,
+    aliases: (headers.Aliases ?? "")
+      .split(",")
+      .map((a) => a.trim())
+      .filter(Boolean),
+    ref: headers.Ref || undefined,
+  };
+}
+
+export class MemosBridge {
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: MemosBridgeOptions) {
+    this.baseUrl = options.baseUrl.trim().replace(/\/+$/, "").replace(/\/api(?:\/v1)?(?:\/memos)?$/i, "");
+    this.token = options.token.trim();
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  isConfigured(): boolean {
+    return Boolean(this.baseUrl && this.token);
+  }
+
+  private async requestJson(
+    method: string,
+    pathWithQuery: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.isConfigured()) {
+      throw new Error("Memos bridge is not configured (missing memosBaseUrl or memosToken)");
+    }
+    const url = `${this.baseUrl}${pathWithQuery}`;
+    const res = await this.fetchFn(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Memos HTTP ${res.status} on ${method} ${pathWithQuery}: ${text.slice(0, 240)}`);
+    }
+    const json = await res.json();
+    return isRecord(json) ? json : {};
+  }
+
+  private async listAllMemos(pageSize = 100, maxPages = 50): Promise<Record<string, unknown>[]> {
+    const all: Record<string, unknown>[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken = "";
+    for (let page = 0; page < maxPages; page++) {
+      const query = pageToken
+        ? `/api/memos?pageSize=${pageSize}&pageToken=${encodeURIComponent(pageToken)}`
+        : `/api/memos?pageSize=${pageSize}`;
+      const resp = await this.requestJson("GET", query);
+      const batch = Array.isArray(resp.memos) ? resp.memos : [];
+      for (const item of batch) {
+        if (isRecord(item)) all.push(item);
+      }
+      const next = asString(resp.nextPageToken);
+      if (!next) break;
+      if (seenTokens.has(next)) throw new Error("Repeated Memos nextPageToken");
+      seenTokens.add(next);
+      pageToken = next;
+    }
+    return all;
+  }
+
+  async listActivePlaces(): Promise<ProjectCatalogEntry[]> {
+    const memos = await this.listAllMemos(100, 30);
+    const byPlace = new Map<string, ProjectCatalogEntry>();
+    for (const m of memos) {
+      const parsed = parsePlaceMemo(asString(m.content));
+      if (parsed && !byPlace.has(parsed.place)) {
+        byPlace.set(parsed.place, parsed);
+      }
+    }
+    return Array.from(byPlace.values()).sort((a, b) => a.place.localeCompare(b.place));
+  }
+
+  async listNotes(serverId: string): Promise<RewindNote[]> {
+    const notes: RewindNote[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken = "";
+    for (let page = 0; page < 20; page++) {
+      const q = pageToken
+        ? `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50&pageToken=${encodeURIComponent(pageToken)}`
+        : `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50`;
+      const resp = await this.requestJson("GET", q);
+      const rawComments = Array.isArray(resp.memos)
+        ? resp.memos
+        : Array.isArray(resp.comments)
+          ? resp.comments
+          : [];
+      for (const c of rawComments) {
+        if (!isRecord(c)) continue;
+        const parsed = parseNoteComment(c);
+        if (parsed) notes.push(parsed);
+      }
+      const next = asString(resp.nextPageToken);
+      if (!next || seenTokens.has(next)) break;
+      seenTokens.add(next);
+      pageToken = next;
+    }
+    notes.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return notes;
+  }
+
+  private toClip(memo: Record<string, unknown>, notes: RewindNote[] = []): RewindClip | null {
+    const parsed = parseClipMemoContent(asString(memo.content));
+    if (!parsed) return null;
+    const name = asString(memo.name);
+    const serverId = name.includes("/") ? name.split("/").pop()! : name;
+    return {
+      id: serverId,
+      serverId,
+      status: parsed.status,
+      sourcePlatform: parsed.sourcePlatform,
+      title: parsed.title,
+      sessionTopic: parsed.sessionTopic,
+      contextSummary: parsed.contextSummary,
+      keywords: parsed.keywords,
+      places: parsed.places,
+      tags: parsed.customTags,
+      color: parsed.color,
+      sourceTitle: parsed.sourceTitle,
+      sourceUrl: parsed.sourceUrl,
+      verbatimBody: parsed.verbatimBody,
+      createdAt: asString(memo.createTime),
+      updatedAt: asString(memo.updateTime) || asString(memo.createTime),
+      notes,
+    };
+  }
+
+  async listClips(filters: {
+    source?: string;
+    place?: string;
+    unplaced?: boolean;
+    status?: "active" | "pending" | "ready" | "synthesized" | "all";
+    query?: string;
+    limit?: number;
+  } = {}): Promise<RewindClip[]> {
+    const memos = await this.listAllMemos(100, 40);
+    const wantStatus = filters.status ?? "active";
+    const wantPlace = filters.place ? normalizePlaceRef(filters.place) : null;
+    const wantSource = filters.source?.trim().toLowerCase();
+    const wantQuery = filters.query?.trim().toLowerCase();
+    const limit = Math.max(1, Math.min(filters.limit ?? 50, 200));
+
+    const clips: RewindClip[] = [];
+    for (const m of memos) {
+      const clip = this.toClip(m);
+      if (!clip) continue;
+      if (wantStatus === "active" && clip.status === "synthesized") continue;
+      if (wantStatus !== "active" && wantStatus !== "all" && clip.status !== wantStatus) continue;
+      if (wantSource && clip.sourcePlatform.toLowerCase() !== wantSource) continue;
+      if (wantPlace && !clip.places.includes(wantPlace)) continue;
+      if (filters.unplaced && clip.places.length > 0) continue;
+      if (wantQuery) {
+        const hay = `${clip.title}\n${clip.contextSummary}\n${clip.keywords.join(" ")}\n${clip.verbatimBody}`.toLowerCase();
+        if (!hay.includes(wantQuery)) continue;
+      }
+      clips.push(clip);
+    }
+
+    clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return clips.slice(0, limit);
+  }
+
+  async getClip(clipId: string): Promise<RewindClip> {
+    const cleanId = clipId.replace(/^memos\//, "").trim();
+    if (!MEMO_ID_PATTERN.test(cleanId)) {
+      throw new Error(`Invalid clip id: ${clipId}`);
+    }
+    const memo = await this.requestJson("GET", `/api/memos/${encodeURIComponent(cleanId)}`);
+    const notes = await this.listNotes(cleanId);
+    const clip = this.toClip(memo, notes);
+    if (!clip) {
+      throw new Error(`Memo ${cleanId} is not a Coding Rewind clip`);
+    }
+    return clip;
+  }
+
+  async saveXClip(input: SaveXClipInput): Promise<{ clip: RewindClip; created: boolean }> {
+    const memoId = input.memoId.trim();
+    if (!MEMO_ID_PATTERN.test(memoId)) {
+      throw new Error(`Invalid Coding Rewind memoId: ${memoId}`);
+    }
+    const nowIso = new Date().toISOString();
+    const content = buildClipMemoContent(input, nowIso);
+
+    let created = false;
+    let serverId = memoId;
+
+    try {
+      const existing = await this.requestJson("GET", `/api/memos/${encodeURIComponent(memoId)}`);
+      const existingName = asString(existing.name);
+      serverId = existingName.includes("/") ? existingName.split("/").pop()! : memoId;
+      if (input.places && input.places.length > 0) {
+        await this.updateClip(serverId, { addPlaces: input.places });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("HTTP 404")) {
+        throw err;
+      }
+      const createdMemo = await this.requestJson(
+        "POST",
+        `/api/memos?memoId=${encodeURIComponent(memoId)}`,
+        { content, visibility: "PRIVATE" },
+      );
+      const createdName = asString(createdMemo.name);
+      serverId = createdName.includes("/") ? createdName.split("/").pop()! : memoId;
+      created = true;
+    }
+
+    if (input.analysisNote?.trim()) {
+      await this.appendNote(serverId, input.analysisNote.trim(), input.analysisAuthor ?? "X-Rewind AI");
+    }
+
+    const clip = await this.getClip(serverId);
+    return { clip, created };
+  }
+
+  async updateClip(clipId: string, patch: UpdateClipInput): Promise<RewindClip> {
+    const cleanId = clipId.replace(/^memos\//, "").trim();
+    if (!MEMO_ID_PATTERN.test(cleanId)) {
+      throw new Error(`Invalid clip id: ${clipId}`);
+    }
+    const current = await this.requestJson("GET", `/api/memos/${encodeURIComponent(cleanId)}`);
+    const nextContent = rewriteClipMetadataPreservingBody(asString(current.content), patch);
+    await this.requestJson(
+      "PATCH",
+      `/api/memos/${encodeURIComponent(cleanId)}?updateMask=content`,
+      { content: nextContent },
+    );
+    return this.getClip(cleanId);
+  }
+
+  async appendNote(clipId: string, noteMarkdown: string, author = "X-Rewind"): Promise<RewindNote> {
+    const cleanId = clipId.replace(/^memos\//, "").trim();
+    if (!MEMO_ID_PATTERN.test(cleanId)) {
+      throw new Error(`Invalid clip id: ${clipId}`);
+    }
+    const trimmed = noteMarkdown.trim();
+    if (!trimmed) {
+      throw new Error("Note content must not be empty");
+    }
+    const nowIso = new Date().toISOString();
+    const digest = createHash("sha256").update(`${cleanId}\n${author}\n${trimmed}`).digest("hex").slice(0, 10);
+    const commentId = `n-${digest}-${Date.now().toString(36).slice(-6)}`;
+    const content = buildNoteCommentContent(trimmed, author, nowIso);
+    const created = await this.requestJson(
+      "POST",
+      `/api/memos/${encodeURIComponent(cleanId)}/comments?commentId=${encodeURIComponent(commentId)}`,
+      { content, visibility: "PRIVATE" },
+    );
+    return parseNoteComment(created) ?? {
+      id: commentId,
+      author,
+      content: trimmed,
+      createdAt: nowIso,
+    };
+  }
+}

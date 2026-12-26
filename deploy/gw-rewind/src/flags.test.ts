@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  getActiveKillSwitches,
+  isKillSwitchActive,
+  isRearviewEnabled,
+  isRewindIndexesEnabled,
+  KILL_SWITCH_NAMES,
+  type KillSwitchName,
+} from "./flags.js";
+
+function withEnv(
+  updates: Partial<Record<KillSwitchName, string | undefined>>,
+  run: () => void,
+): void {
+  const saved = new Map<KillSwitchName, string | undefined>();
+  for (const name of Object.keys(updates) as KillSwitchName[]) {
+    saved.set(name, process.env[name]);
+    const next = updates[name];
+    if (next === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = next;
+    }
+  }
+  try {
+    run();
+  } finally {
+    for (const [name, prev] of saved.entries()) {
+      if (prev === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = prev;
+      }
+    }
+  }
+}
+
+describe("flags kill-switch registry", () => {
+  it("registers the expected kill-switch names and defaults to inactive", () => {
+    assert.deepEqual(KILL_SWITCH_NAMES, [
+      "CODING_REWIND_NO_GW_REARVIEW",
+      "CODING_REWIND_NO_GW_INDEXES",
+    ]);
+
+    withEnv(
+      {
+        CODING_REWIND_NO_GW_REARVIEW: undefined,
+        CODING_REWIND_NO_GW_INDEXES: undefined,
+      },
+      () => {
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_REARVIEW"), false);
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_INDEXES"), false);
+        assert.equal(isRearviewEnabled(), true);
+        assert.equal(isRewindIndexesEnabled(), true);
+        assert.deepEqual(getActiveKillSwitches(), []);
+      },
+    );
+  });
+
+  it("reads process.env dynamically on every call without caching", () => {
+    withEnv(
+      {
+        CODING_REWIND_NO_GW_REARVIEW: undefined,
+        CODING_REWIND_NO_GW_INDEXES: undefined,
+      },
+      () => {
+        assert.equal(isRearviewEnabled(), true);
+        assert.equal(isRewindIndexesEnabled(), true);
+        assert.deepEqual(getActiveKillSwitches(), []);
+
+        process.env.CODING_REWIND_NO_GW_REARVIEW = "1";
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_REARVIEW"), true);
+        assert.equal(isRearviewEnabled(), false);
+        assert.equal(isRewindIndexesEnabled(), true);
+        assert.deepEqual(getActiveKillSwitches(), ["CODING_REWIND_NO_GW_REARVIEW"]);
+
+        process.env.CODING_REWIND_NO_GW_INDEXES = "1";
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_INDEXES"), true);
+        assert.equal(isRearviewEnabled(), false);
+        assert.equal(isRewindIndexesEnabled(), false);
+        assert.deepEqual(getActiveKillSwitches(), [
+          "CODING_REWIND_NO_GW_REARVIEW",
+          "CODING_REWIND_NO_GW_INDEXES",
+        ]);
+
+        delete process.env.CODING_REWIND_NO_GW_REARVIEW;
+        assert.equal(isRearviewEnabled(), true);
+        assert.equal(isRewindIndexesEnabled(), false);
+        assert.deepEqual(getActiveKillSwitches(), ["CODING_REWIND_NO_GW_INDEXES"]);
+
+        delete process.env.CODING_REWIND_NO_GW_INDEXES;
+        assert.equal(isRearviewEnabled(), true);
+        assert.equal(isRewindIndexesEnabled(), true);
+        assert.deepEqual(getActiveKillSwitches(), []);
+      },
+    );
+  });
+
+  it("treats non-'1' values as inactive", () => {
+    for (const value of ["0", "true", "TRUE", "yes", "", " 1", "1 ", "2"]) {
+      withEnv(
+        {
+          CODING_REWIND_NO_GW_REARVIEW: value,
+          CODING_REWIND_NO_GW_INDEXES: value,
+        },
+        () => {
+          assert.equal(
+            isKillSwitchActive("CODING_REWIND_NO_GW_REARVIEW"),
+            false,
+            `Expected CODING_REWIND_NO_GW_REARVIEW=${JSON.stringify(value)} to be inactive`,
+          );
+          assert.equal(
+            isKillSwitchActive("CODING_REWIND_NO_GW_INDEXES"),
+            false,
+            `Expected CODING_REWIND_NO_GW_INDEXES=${JSON.stringify(value)} to be inactive`,
+          );
+          assert.equal(isRearviewEnabled(), true);
+          assert.equal(isRewindIndexesEnabled(), true);
+          assert.deepEqual(getActiveKillSwitches(), []);
+        },
+      );
+    }
+  });
+});

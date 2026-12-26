@@ -188,11 +188,22 @@ class LintInvariantsTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            gw_bridge = root / "deploy/gw-rewind/src/x-rewind/memos-bridge.ts"
+            gw_bridge.write_text(
+                gw_bridge.read_text(encoding="utf-8").replace(
+                    f'const NOTE_MARKER = "{contract["noteMarker"]}";',
+                    'const NOTE_MARKER = "<!-- rewind-note-v2 -->";',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
             proc = run_linter(root)
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("FAIL: Sources/CodingRewindCore/Places.swift:", proc.stderr)
             self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
+            self.assertIn("FAIL: deploy/gw-rewind/src/x-rewind/memos-bridge.ts:", proc.stderr)
             self.assertIn("contracts/wire-contract.json", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
@@ -377,6 +388,7 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("FAIL: Sources/CodingRewindCore/KnowledgeGraph.swift:", proc.stderr)
             self.assertIn("FAIL: Sources/CodingRewindCore/MemosWireFormat.swift:", proc.stderr)
             self.assertIn("FAIL: deploy/vps/enricher/enricher.py:", proc.stderr)
+            self.assertIn("FAIL: deploy/gw-rewind/src/x-rewind/memos-bridge.ts:", proc.stderr)
             self.assertIn("FAIL: antigravity-pane/lib/cli-bridge.mjs:", proc.stderr)
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
             self.assertIn("contracts/wire-contract.json", proc.stderr)

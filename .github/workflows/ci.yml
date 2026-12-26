@@ -23,6 +23,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
       - name: Set up Node 22
         uses: actions/setup-node@v4
         with:
@@ -50,6 +55,14 @@ jobs:
             node --check "${js_file}"
           done < <(find antigravity-pane -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.js' \) -print0)
           node --test antigravity-pane/test/*.test.mjs
+
+      - name: Run gw-rewind gateway typecheck, build, and unit tests
+        run: |
+          pnpm --dir deploy/gw-rewind install
+          pnpm --dir deploy/gw-rewind run typecheck
+          pnpm --dir deploy/gw-rewind run build
+          pnpm --dir deploy/gw-rewind test
+          bash -n deploy/gw-rewind/bin/gw-rewind
 
       - name: Run local SQLite Memos E2E suite
         run: python3 -B -m unittest verification/e2e/test_real_memos_e2e.py -v

@@ -1,0 +1,841 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-SemanticCraft-NoClaude-1.0
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  if [[ "$TARGET" != /* ]]; then
+    SOURCE="$DIR/$TARGET"
+  else
+    SOURCE="$TARGET"
+  fi
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+REPO_DIR="$(cd -P "$SCRIPT_DIR/.." && pwd)"
+
+LAUNCHD_LABEL="dev.codingrewind.gw-rewind"
+DEFAULT_CONFIG_DIR="$HOME/.config/coding-rewind-gateway"
+DEFAULT_STATE_DIR="$HOME/.local/share/coding-rewind-gateway"
+DEFAULT_PORT="7677"
+
+gateway_config_dir() {
+  printf '%s' "${CODING_REWIND_GATEWAY_CONFIG_DIR:-$DEFAULT_CONFIG_DIR}"
+}
+
+gateway_state_dir() {
+  printf '%s' "${CODING_REWIND_GATEWAY_STATE_DIR:-$DEFAULT_STATE_DIR}"
+}
+
+read_config_field() {
+  local field="$1"
+  local cfg_path
+  cfg_path="$(gateway_config_dir)/config.jsonc"
+  if [ ! -f "$cfg_path" ]; then
+    return 0
+  fi
+  node -e '
+    const fs = require("node:fs");
+    const [cfgPath, field] = process.argv.slice(1);
+    try {
+      const text = fs.readFileSync(cfgPath, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*\/\/.*$/gm, "")
+        .replace(/,\s*([}\]])/g, (_, ch) => ch);
+      const data = JSON.parse(text);
+      if (field === "domain") {
+        const raw = data?.server?.publicBaseUrl;
+        if (typeof raw === "string") {
+          const host = new URL(raw).hostname;
+          if (host && host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "rewind.example.com") {
+            process.stdout.write(host);
+          }
+        }
+      } else if (field === "port") {
+        const p = data?.server?.port;
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+          process.stdout.write(String(p));
+        }
+      } else if (field === "stateDir") {
+        const s = data?.storage?.stateDir;
+        if (typeof s === "string" && s.trim()) {
+          const v = s.trim();
+          process.stdout.write(v.startsWith("~/") ? process.env.HOME + v.slice(1) : v);
+        }
+      }
+    } catch {}
+  ' "$cfg_path" "$field" 2>/dev/null || true
+}
+
+gateway_port() {
+  if [ -n "${CODING_REWIND_GW_PORT:-}" ]; then
+    printf '%s' "$CODING_REWIND_GW_PORT"
+    return 0
+  fi
+  local from_cfg
+  from_cfg="$(read_config_field port)"
+  printf '%s' "${from_cfg:-$DEFAULT_PORT}"
+}
+
+resolve_domain() {
+  if [ -n "${GW_REWIND_DOMAIN:-}" ]; then
+    printf '%s' "$GW_REWIND_DOMAIN"
+    return 0
+  fi
+  read_config_field domain
+}
+
+resolve_tailscale_ip() {
+  if [ -n "${GW_REWIND_TAILSCALE_IP:-}" ]; then
+    printf '%s' "$GW_REWIND_TAILSCALE_IP"
+    return 0
+  fi
+  local ts_bin=""
+  for candidate in /opt/homebrew/bin/tailscale /usr/local/bin/tailscale tailscale; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      ts_bin="$candidate"
+      break
+    fi
+  done
+  if [ -n "$ts_bin" ]; then
+    "$ts_bin" ip -4 2>/dev/null | head -n 1 | tr -d '[:space:]' || true
+  fi
+}
+
+validate_hostname() {
+  local host="${1:-}"
+  [[ "$host" =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$ ]]
+}
+
+validate_ipv4() {
+  local ip="${1:-}"
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]
+}
+
+validate_port() {
+  local port="${1:-}"
+  [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]
+}
+
+ensure_built() {
+  if [ ! -f "$REPO_DIR/dist/cli.js" ]; then
+    printf 'Building gw-rewind...\n' >&2
+    (cd "$REPO_DIR" && pnpm build >&2)
+  fi
+}
+
+run_node_cli() {
+  ensure_built
+  exec node --import "$REPO_DIR/bin/silence-sqlite-warning.js" "$REPO_DIR/dist/cli.js" "$@"
+}
+
+print_help() {
+  cat <<'EOF'
+gw-rewind — Coding Rewind Standalone OAuth 2.1 MCP & Mobile Gateway
+
+Usage:
+  gw-rewind serve                                   Start the gateway HTTP server
+  gw-rewind init [--public-url <url>]               Initialize config.jsonc and auth.json
+  gw-rewind config [show | set <key> <value>]       Inspect or update local config.jsonc
+  gw-rewind pair [--name <name>] [--json]           Generate a 5-minute single-use iOS pairing code
+  gw-rewind devices                                 List paired mobile devices
+  gw-rewind revoke <device-id>                      Revoke a paired mobile device
+  gw-rewind rearview [stats|show|freeze] [--json] [--limit N]
+                                                    Inspect Rearview trajectory ledger
+  gw-rewind version                                 Show package version
+
+Operations:
+  gw-rewind install [--keep-config]
+      Build runtime snapshot (pnpm deploy --prod + atomic swap), install LaunchAgent
+      dev.codingrewind.gw-rewind, and verify http://127.0.0.1:<port>/healthz
+  gw-rewind uninstall
+      Unload and remove LaunchAgent dev.codingrewind.gw-rewind (preserves config and SQLite state)
+  gw-rewind deploy-caddy
+      Deploy /etc/caddy/sites.d/coding-rewind-gateway.caddy to $GW_REWIND_CADDY_HOST with
+      validation and automatic rollback
+      Required env: GW_REWIND_CADDY_HOST, GW_REWIND_DOMAIN (or config.jsonc), GW_REWIND_TAILSCALE_IP
+  gw-rewind doctor [--json]
+      Verify DNS, public HTTPS surface (PRM=200, /healthz=404, /web=404), Tailnet /healthz &
+      /rearview/stats, local wildcard-bind guard, and active CODING_REWIND_NO_GW_* kill switches
+      Env: GW_REWIND_DOMAIN, GW_REWIND_TAILSCALE_IP, GW_REWIND_EXPECTED_DNS_IP (optional)
+EOF
+}
+
+render_config_template() {
+  local template="$1"
+  local out_path="$2"
+  local domain="$3"
+  local tailscale_ip="$4"
+  local trusted_proxies="$5"
+  local port="$6"
+  local state_dir="$7"
+  local config_dir="$8"
+
+  node -e '
+    const fs = require("node:fs");
+    const [template, outPath, domain, tsIp, trustedCsv, portStr, stateDir, configDir] = process.argv.slice(1);
+    const raw = fs.readFileSync(template, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/,\s*([}\]])/g, (_, ch) => ch);
+    const cfg = JSON.parse(raw);
+    cfg.server.port = Number(portStr);
+    if (domain) {
+      cfg.server.publicBaseUrl = "https://" + domain;
+      cfg.server.allowedHosts = Array.from(new Set([domain, ...cfg.server.allowedHosts.filter((h) => h !== "rewind.example.com")]));
+    }
+    if (tsIp) {
+      cfg.server.allowedHosts = Array.from(new Set([...cfg.server.allowedHosts, tsIp]));
+      cfg.server.allowedPeerIps = Array.from(new Set([...cfg.server.allowedPeerIps, tsIp]));
+    }
+    const proxies = trustedCsv.split(",").map((s) => s.trim()).filter(Boolean);
+    if (proxies.length > 0) {
+      cfg.server.trustProxy = Array.from(new Set(["loopback", ...proxies]));
+      cfg.server.allowedPeerIps = Array.from(new Set([...cfg.server.allowedPeerIps, ...proxies]));
+    }
+    cfg.storage.stateDir = stateDir;
+    cfg.xRewind.reposCatalogPath = configDir + "/REPOS.md";
+    cfg.xRewind.nowCatalogPath = configDir + "/NOW.md";
+    fs.writeFileSync(outPath, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  ' "$template" "$out_path" "$domain" "$tailscale_ip" "$trusted_proxies" "$port" "$state_dir" "$config_dir"
+}
+
+publish_runtime() (
+  local state_dir="$1" node_bin="$2"
+  local stage="$state_dir/runtime.stage.$$" runtime="$state_dir/runtime"
+  mkdir "$stage"
+  trap 'rm -rf "$stage"' EXIT
+  cd "$REPO_DIR"
+  pnpm --config.inject-workspace-packages=true --config.prefer-symlinked-executables=true \
+    --filter @coding-rewind/gw-rewind --fail-if-no-match deploy --prod "$stage"
+  rm -f "$stage/node_modules/.modules.yaml"
+
+  "$node_bin" -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = fs.realpathSync(process.argv[1]);
+    for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (!entry.isSymbolicLink()) continue;
+      const link = path.join(entry.parentPath, entry.name);
+      if (path.isAbsolute(fs.readlinkSync(link)) || !fs.realpathSync(link).startsWith(root + path.sep)) {
+        throw new Error("Non-portable runtime link: " + link);
+      }
+    }
+  ' "$stage"
+  (cd "$stage" && "$node_bin" --no-global-search-paths --import ./bin/silence-sqlite-warning.js dist/cli.js version >/dev/null)
+
+  if [ ! -e "$runtime" ]; then
+    mv "$stage" "$runtime"
+    exit 0
+  fi
+  # macOS renamex_np(RENAME_SWAP) exchanges two nonempty directories atomically.
+  /usr/bin/python3 -I - "$runtime" "$stage" <<'PYTHON'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+RENAME_SWAP = 0x00000002
+if libc.renamex_np(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), RENAME_SWAP):
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err))
+PYTHON
+  trap - EXIT
+  rm -rf "$runtime.prev"
+  mv "$stage" "$runtime.prev"
+)
+
+render_launchd_plist() {
+  local plist_path="$1" label="$2" state_dir="$3" node_bin="$4" config_dir="$5"
+  "$node_bin" -e '
+    const fs = require("node:fs");
+    const [template, out, label, state, node, home, config] = process.argv.slice(1);
+    const escape = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const values = {
+      LAUNCHD_LABEL: label,
+      STATE_DIR: state,
+      RUNTIME_DIR: state + "/runtime",
+      NODE_BIN: node,
+      HOME_DIR: home,
+      CONFIG_DIR: config,
+      LOG_DIR: state + "/logs",
+    };
+    const rendered = fs.readFileSync(template, "utf8").replace(/\{\{([A-Z_]+)\}\}/g, (_, key) => escape(values[key] ?? ""));
+    fs.writeFileSync(out, rendered, { mode: 0o644 });
+  ' "$REPO_DIR/deploy/${LAUNCHD_LABEL}.plist.template" \
+    "$plist_path" "$label" "$state_dir" "$node_bin" "$HOME" "$config_dir"
+}
+
+cmd_install() {
+  local keep_config="false"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --keep-config) keep_config="true" ;;
+      *)
+        printf 'Error: unknown option "%s" for install.\n' "$1" >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  (cd "$REPO_DIR" && pnpm build)
+
+  local node_bin
+  node_bin="$(command -v node || true)"
+  if [ -z "$node_bin" ]; then
+    printf 'Error: node binary not found in PATH.\n' >&2
+    exit 1
+  fi
+
+  local config_dir state_dir log_dir launch_agents_dir plist_path template_config target_config auth_path port
+  config_dir="$(gateway_config_dir)"
+  state_dir="$(read_config_field stateDir)"
+  state_dir="${state_dir:-$(gateway_state_dir)}"
+  log_dir="$state_dir/logs"
+  launch_agents_dir="$HOME/Library/LaunchAgents"
+  plist_path="$launch_agents_dir/${LAUNCHD_LABEL}.plist"
+  template_config="$REPO_DIR/deploy/config.example.jsonc"
+  target_config="$config_dir/config.jsonc"
+  auth_path="$config_dir/auth.json"
+  port="$(gateway_port)"
+
+  if ! validate_port "$port"; then
+    printf 'Error: invalid port "%s".\n' "$port" >&2
+    exit 1
+  fi
+
+  if [ ! -f "$template_config" ]; then
+    printf 'Error: missing config template: %s\n' "$template_config" >&2
+    exit 1
+  fi
+
+  mkdir -p "$config_dir" "$state_dir" "$log_dir" "$launch_agents_dir"
+  chmod 700 "$config_dir" "$state_dir"
+
+  if [ "$keep_config" = "true" ] && [ -f "$target_config" ]; then
+    printf 'Preserving existing config: %s\n' "$target_config"
+  else
+    local domain ts_ip trusted_proxies
+    domain="${GW_REWIND_DOMAIN:-}"
+    ts_ip="$(resolve_tailscale_ip)"
+    trusted_proxies="${GW_REWIND_TRUSTED_PROXY_IPS:-}"
+    render_config_template "$template_config" "$target_config" "$domain" "$ts_ip" "$trusted_proxies" "$port" "$state_dir" "$config_dir"
+    chmod 600 "$target_config"
+    printf 'Installed gateway config: %s\n' "$target_config"
+  fi
+
+  if [ -f "$auth_path" ]; then
+    chmod 600 "$auth_path"
+    "$node_bin" -e '
+      const fs = require("node:fs");
+      const raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      if (typeof raw.ownerToken !== "string" || raw.ownerToken.trim().length < 16) {
+        process.exit(1);
+      }
+    ' "$auth_path" || {
+      printf 'Error: existing %s does not contain a valid ownerToken (>= 16 chars).\n' "$auth_path" >&2
+      exit 1
+    }
+    printf 'Preserved existing ownerToken in %s (0600)\n' "$auth_path"
+  else
+    (
+      umask 077
+      "$node_bin" -e '
+        const crypto = require("node:crypto");
+        const fs = require("node:fs");
+        const token = crypto.randomBytes(32).toString("hex");
+        fs.writeFileSync(process.argv[1], JSON.stringify({ ownerToken: token }, null, 2) + "\n", { mode: 0o600 });
+      ' "$auth_path"
+    )
+    chmod 600 "$auth_path"
+    printf 'Generated random 32-byte hex ownerToken in %s (0600)\n' "$auth_path"
+  fi
+
+  publish_runtime "$state_dir" "$node_bin"
+  render_launchd_plist "$plist_path" "$LAUNCHD_LABEL" "$state_dir" "$node_bin" "$config_dir"
+
+  local uid
+  uid="$(id -u)"
+  launchctl bootout "gui/${uid}/${LAUNCHD_LABEL}" 2>/dev/null || true
+  local unload_wait=0
+  while launchctl print "gui/${uid}/${LAUNCHD_LABEL}" >/dev/null 2>&1 && [ "$unload_wait" -lt 20 ]; do
+    sleep 0.25
+    unload_wait=$((unload_wait + 1))
+  done
+  launchctl bootstrap "gui/${uid}" "$plist_path"
+  launchctl kickstart -k "gui/${uid}/${LAUNCHD_LABEL}"
+
+  printf 'Waiting for http://127.0.0.1:%s/healthz ...\n' "$port"
+  local attempt=0
+  local max_attempts=35
+  local health_json=""
+  while [ "$attempt" -lt "$max_attempts" ]; do
+    health_json="$(curl -fsS --max-time 2 "http://127.0.0.1:${port}/healthz" 2>/dev/null || true)"
+    if [ -n "$health_json" ] && "$node_bin" -e '
+      const data = JSON.parse(process.argv[1]);
+      process.exit(data && data.ok === true ? 0 : 1);
+    ' "$health_json" 2>/dev/null; then
+      printf 'PASS: gw-rewind is healthy -> %s\n' "$health_json"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+  done
+
+  printf 'FAIL: http://127.0.0.1:%s/healthz did not become healthy within %ss.\n' "$port" "$max_attempts" >&2
+  printf 'Inspect logs: %s/stderr.log\n' "$log_dir" >&2
+  exit 1
+}
+
+cmd_uninstall() {
+  if [ "$#" -gt 0 ]; then
+    printf 'Error: uninstall accepts no arguments.\n' >&2
+    exit 1
+  fi
+  local uid plist_path
+  uid="$(id -u)"
+  plist_path="$HOME/Library/LaunchAgents/${LAUNCHD_LABEL}.plist"
+  launchctl bootout "gui/${uid}/${LAUNCHD_LABEL}" 2>/dev/null || true
+  if [ -f "$plist_path" ]; then
+    rm -f "$plist_path"
+    printf 'Removed LaunchAgent: %s\n' "$plist_path"
+  else
+    printf 'LaunchAgent already absent: %s\n' "$plist_path"
+  fi
+}
+
+cmd_deploy_caddy() (
+  local local_caddy="$REPO_DIR/deploy/Caddyfile.example"
+  if [ ! -f "$local_caddy" ]; then
+    printf 'Error: missing Caddy template: %s\n' "$local_caddy" >&2
+    exit 1
+  fi
+
+  local caddy_host domain ts_ip port
+  caddy_host="${GW_REWIND_CADDY_HOST:-}"
+  domain="$(resolve_domain)"
+  ts_ip="$(resolve_tailscale_ip)"
+  port="$(gateway_port)"
+
+  if [ -z "$caddy_host" ]; then
+    printf 'Error: GW_REWIND_CADDY_HOST is required (SSH host running Caddy).\n' >&2
+    exit 1
+  fi
+  if [ -z "$domain" ] || ! validate_hostname "$domain"; then
+    printf 'Error: GW_REWIND_DOMAIN is required (or set server.publicBaseUrl in config.jsonc), got "%s".\n' "$domain" >&2
+    exit 1
+  fi
+  if [ -z "$ts_ip" ] || ! validate_ipv4 "$ts_ip"; then
+    printf 'Error: GW_REWIND_TAILSCALE_IP is required (valid IPv4 address), got "%s".\n' "$ts_ip" >&2
+    exit 1
+  fi
+  if ! validate_port "$port"; then
+    printf 'Error: invalid gateway port "%s".\n' "$port" >&2
+    exit 1
+  fi
+
+  local ts rendered remote_tmp
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  rendered="$(mktemp)"
+  trap 'rm -f "$rendered"' EXIT
+
+  sed -e "s/rewind\\.example\\.com/${domain}/g" \
+      -e "s/127\\.0\\.0\\.1:7677/${ts_ip}:${port}/g" \
+      "$local_caddy" >"$rendered"
+
+  remote_tmp="$(ssh -o ConnectTimeout=45 -- "$caddy_host" "mktemp")"
+  printf 'Uploading rendered Caddy config (%s -> %s:%s) to %s ...\n' "$domain" "$ts_ip" "$port" "$caddy_host"
+  scp -q -o ConnectTimeout=45 -- "$rendered" "${caddy_host}:${remote_tmp}"
+
+  ssh -o ConnectTimeout=45 -- "$caddy_host" "bash -s -- '$ts' '$remote_tmp'" <<'REMOTE_EOF'
+set -euo pipefail
+TS="$1"
+TMP_SRC="$2"
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+  SUDO="sudo"
+fi
+CADDYFILE="/etc/caddy/Caddyfile"
+SITES_DIR="/etc/caddy/sites.d"
+TARGET="${SITES_DIR}/coding-rewind-gateway.caddy"
+BAK_SITE="${TARGET}.bak.${TS}"
+BAK_MAIN="${CADDYFILE}.bak.${TS}"
+IMPORT_LINE="import /etc/caddy/sites.d/*.caddy"
+MODIFIED_MAIN="false"
+HAD_PREV_SITE="false"
+
+rollback() {
+  echo "Rolling back Caddy configuration..." >&2
+  if [ "$HAD_PREV_SITE" = "true" ] && [ -f "$BAK_SITE" ]; then
+    $SUDO cp -a "$BAK_SITE" "$TARGET"
+  else
+    $SUDO rm -f "$TARGET"
+  fi
+  if [ "$MODIFIED_MAIN" = "true" ] && [ -f "$BAK_MAIN" ]; then
+    $SUDO cp -a "$BAK_MAIN" "$CADDYFILE"
+  fi
+  rm -f "$TMP_SRC"
+}
+
+$SUDO mkdir -p "$SITES_DIR"
+
+if [ -f "$TARGET" ]; then
+  $SUDO cp -a "$TARGET" "$BAK_SITE"
+  HAD_PREV_SITE="true"
+fi
+
+if ! $SUDO grep -Fqx "$IMPORT_LINE" "$CADDYFILE"; then
+  $SUDO cp -a "$CADDYFILE" "$BAK_MAIN"
+  printf '\n%s\n' "$IMPORT_LINE" | $SUDO tee -a "$CADDYFILE" >/dev/null
+  MODIFIED_MAIN="true"
+fi
+
+$SUDO mv "$TMP_SRC" "$TARGET"
+$SUDO chmod 644 "$TARGET"
+
+if ! $SUDO caddy validate --config "$CADDYFILE"; then
+  rollback
+  exit 1
+fi
+
+if ! $SUDO systemctl reload caddy; then
+  rollback
+  exit 1
+fi
+
+echo "PASS: Caddy validated and reloaded cleanly."
+REMOTE_EOF
+)
+
+cmd_doctor() {
+  local json_mode="false"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json_mode="true" ;;
+      *)
+        printf 'Error: unknown option "%s" for doctor.\n' "$1" >&2
+        exit 1
+        ;;
+    esac
+    shift
+  done
+
+  local domain ts_ip expected_dns_ip port
+  domain="$(resolve_domain)"
+  ts_ip="$(resolve_tailscale_ip)"
+  expected_dns_ip="${GW_REWIND_EXPECTED_DNS_IP:-}"
+  port="$(gateway_port)"
+
+  if [ -z "$domain" ] || ! validate_hostname "$domain"; then
+    printf 'Error: GW_REWIND_DOMAIN is required (or configure server.publicBaseUrl in %s/config.jsonc).\n' "$(gateway_config_dir)" >&2
+    exit 1
+  fi
+  if [ -z "$ts_ip" ] || ! validate_ipv4 "$ts_ip"; then
+    printf 'Error: GW_REWIND_TAILSCALE_IP is required (or run on a host with Tailscale active).\n' >&2
+    exit 1
+  fi
+  if [ -n "$expected_dns_ip" ] && ! validate_ipv4 "$expected_dns_ip"; then
+    printf 'Error: GW_REWIND_EXPECTED_DNS_IP must be a valid IPv4 address.\n' >&2
+    exit 1
+  fi
+  if ! validate_port "$port"; then
+    printf 'Error: invalid gateway port "%s".\n' "$port" >&2
+    exit 1
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  mkdir -p "$tmp_dir/rearview"
+  trap 'rm -rf "${tmp_dir:-}"' RETURN
+
+  local pids=()
+
+  # 1. DNS A-record check
+  (
+    local doh_json resolved
+    doh_json="$(curl -fsS --max-time 4 "https://dns.alidns.com/resolve?name=${domain}&type=A" 2>/dev/null || true)"
+    resolved="$(node -e '
+      try {
+        const d = JSON.parse(process.argv[1] || "{}");
+        const ans = Array.isArray(d.Answer) ? d.Answer.find((a) => a.type === 1 && typeof a.data === "string") : null;
+        process.stdout.write(ans ? ans.data.trim() : "");
+      } catch {}
+    ' "$doh_json" 2>/dev/null || true)"
+    if [ -n "$expected_dns_ip" ]; then
+      if [ "$resolved" = "$expected_dns_ip" ]; then
+        printf 'PASS\tdns\t%s -> %s\t\n' "$domain" "$resolved" >"$tmp_dir/01-dns"
+      else
+        printf 'FAIL\tdns\t%s -> "%s" (want %s)\tUpdate DNS A record for %s to %s\n' \
+          "$domain" "${resolved:-empty}" "$expected_dns_ip" "$domain" "$expected_dns_ip" >"$tmp_dir/01-dns"
+      fi
+    elif [ -n "$resolved" ]; then
+      printf 'PASS\tdns\t%s -> %s (set GW_REWIND_EXPECTED_DNS_IP to pin)\t\n' "$domain" "$resolved" >"$tmp_dir/01-dns"
+    else
+      printf 'FAIL\tdns\t%s did not resolve to an A record\tConfigure DNS A record for %s\n' "$domain" "$domain" >"$tmp_dir/01-dns"
+    fi
+  ) &
+  pids+=("$!")
+
+  # 2. Public HTTPS exposure surface (PRM=200, /healthz=404, /web=404)
+  (
+    local prm_code hz_code web_code
+    prm_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 4 "https://${domain}/.well-known/oauth-protected-resource/mcp" 2>/dev/null || printf '000')"
+    hz_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 4 "https://${domain}/healthz" 2>/dev/null || printf '000')"
+    web_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 4 "https://${domain}/web" 2>/dev/null || printf '000')"
+    if [ "$prm_code" = "200" ] && [ "$hz_code" = "404" ] && [ "$web_code" = "404" ]; then
+      printf 'PASS\thttps:surface\tprm=%s /healthz=%s /web=%s\t\n' "$prm_code" "$hz_code" "$web_code" >"$tmp_dir/02-https"
+    else
+      printf 'FAIL\thttps:surface\tprm=%s /healthz=%s /web=%s (want 200/404/404)\tRun gw-rewind deploy-caddy and verify gateway is running\n' \
+        "$prm_code" "$hz_code" "$web_code" >"$tmp_dir/02-https"
+    fi
+  ) &
+  pids+=("$!")
+
+  # 3. Tailnet /healthz
+  (
+    local body parsed st detail
+    body="$(curl -fsS --max-time 4 "http://${ts_ip}:${port}/healthz" 2>/dev/null || true)"
+    if [ -n "$body" ]; then
+      parsed="$(node -e '
+        try {
+          const d = JSON.parse(process.argv[1]);
+          if (d && d.ok === true && d.sqliteIntegrity === "ok") {
+            console.log("PASS\tsqlite=" + d.sqliteIntegrity + " clients=" + d.oauthClients + " refresh=" + d.oauthRefreshTokens);
+          } else {
+            console.log("FAIL\tinvalid health payload: " + process.argv[1].slice(0, 120));
+          }
+        } catch {
+          console.log("FAIL\tnon-JSON response");
+        }
+      ' "$body")"
+      st="${parsed%%	*}"
+      detail="${parsed#*	}"
+      if [ "$st" = "PASS" ]; then
+        printf 'PASS\ttailnet:healthz\t%s (%s:%s)\t\n' "$detail" "$ts_ip" "$port" >"$tmp_dir/03-healthz"
+      else
+        printf 'FAIL\ttailnet:healthz\t%s (%s:%s)\tRestart gw-rewind via install --keep-config or inspect stderr.log\n' \
+          "$detail" "$ts_ip" "$port" >"$tmp_dir/03-healthz"
+      fi
+    else
+      printf 'FAIL\ttailnet:healthz\tunreachable at http://%s:%s/healthz\tVerify gw-rewind service and Tailscale connectivity\n' \
+        "$ts_ip" "$port" >"$tmp_dir/03-healthz"
+    fi
+  ) &
+  pids+=("$!")
+
+  # 4. Tailnet /rearview/stats
+  (
+    local rv_body rv_out rv_st rv_detail
+    rv_body="$(curl -fsS --max-time 4 "http://${ts_ip}:${port}/rearview/stats" 2>/dev/null || true)"
+    if [ -n "$rv_body" ]; then
+      rv_out="$(node -e '
+        const fs = require("node:fs");
+        try {
+          const d = JSON.parse(process.argv[1]);
+          const valid = d && typeof d === "object" && !Array.isArray(d)
+            && typeof d.total === "number"
+            && d.by_mark && typeof d.by_mark === "object"
+            && typeof d.by_mark["?"] === "number"
+            && typeof d.by_mark["!"] === "number"
+            && typeof d.unresolved_rate === "number"
+            && Array.isArray(d.active_kill_switches);
+          if (!valid) {
+            console.log("WARN\tinvalid /rearview/stats payload");
+            process.exit(0);
+          }
+          fs.writeFileSync(process.argv[2], JSON.stringify(d));
+          const ratePct = (d.unresolved_rate * 100).toFixed(1) + "%";
+          const ks = d.active_kill_switches.map((s) => String(s).replace(/[\t\r\n]/g, "")).join(",");
+          console.log(
+            "PASS\ttotal=" + d.total
+            + " ?=" + d.by_mark["?"]
+            + " !=" + d.by_mark["!"]
+            + " rate=" + ratePct
+            + " ks=[" + ks + "]"
+          );
+        } catch {
+          console.log("WARN\tnon-JSON /rearview/stats response");
+        }
+      ' "$rv_body" "$tmp_dir/rearview/gw-rewind.json")"
+      rv_st="${rv_out%%	*}"
+      rv_detail="${rv_out#*	}"
+      if [ "$rv_st" = "PASS" ]; then
+        printf 'PASS\ttailnet:rearview\t%s\t\n' "$rv_detail" >"$tmp_dir/04-rearview"
+      else
+        printf 'WARN\ttailnet:rearview\t%s (%s:%s)\tRestart gw-rewind with Rearview enabled\n' \
+          "$rv_detail" "$ts_ip" "$port" >"$tmp_dir/04-rearview"
+      fi
+    else
+      printf 'WARN\ttailnet:rearview\tunreachable at http://%s:%s/rearview/stats\tVerify gw-rewind service is up\n' \
+        "$ts_ip" "$port" >"$tmp_dir/04-rearview"
+    fi
+  ) &
+  pids+=("$!")
+
+  # 5. Local wildcard-bind check
+  (
+    local listeners
+    listeners="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
+    if grep -Eq "(^|[[:space:]])(0\\.0\\.0\\.0|\\*|\\[::\\]):${port}([[:space:]]|$)" <<<"$listeners"; then
+      printf 'FAIL\tbind:local\twildcard listener detected on :%s\tSet server.allowWildcardBind=false and bindTailscale=true\n' "$port" >"$tmp_dir/05-bind"
+    else
+      printf 'PASS\tbind:local\tno wildcard listener on :%s\t\n' "$port" >"$tmp_dir/05-bind"
+    fi
+  ) &
+  pids+=("$!")
+
+  local pid
+  for pid in "${pids[@]}"; do
+    wait "$pid" || true
+  done
+
+  if [ "$json_mode" = "true" ]; then
+    local json_rc=0
+    node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [tmpDir] = process.argv.slice(1);
+      const entries = fs.readdirSync(tmpDir, { withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => e.name)
+        .sort();
+      const checks = [];
+      const summary = { pass: 0, fail: 0, warn: 0 };
+      for (const name of entries) {
+        const line = fs.readFileSync(path.join(tmpDir, name), "utf8").replace(/\r?\n$/, "");
+        const [state = "", check = "", detail = "", hint = ""] = line.split("\t");
+        checks.push({ state, check, detail, hint });
+        if (state === "PASS") summary.pass += 1;
+        else if (state === "WARN") summary.warn += 1;
+        else summary.fail += 1;
+      }
+      const killSwitches = new Set();
+      for (const [k, v] of Object.entries(process.env)) {
+        if (k.startsWith("CODING_REWIND_NO_GW_") && v === "1") killSwitches.add(k);
+      }
+      let rearview = null;
+      const rvPath = path.join(tmpDir, "rearview", "gw-rewind.json");
+      if (fs.existsSync(rvPath)) {
+        try {
+          rearview = JSON.parse(fs.readFileSync(rvPath, "utf8"));
+          if (Array.isArray(rearview.active_kill_switches)) {
+            for (const ks of rearview.active_kill_switches) {
+              if (typeof ks === "string") killSwitches.add(ks);
+            }
+          }
+        } catch {}
+      }
+      console.log(JSON.stringify({
+        checks,
+        summary,
+        rearview,
+        active_kill_switches: Array.from(killSwitches).sort(),
+      }, null, 2));
+      process.exit(summary.fail > 0 ? 1 : 0);
+    ' "$tmp_dir" || json_rc=$?
+    return "$json_rc"
+  fi
+
+  local pass_count=0
+  local fail_count=0
+  local warn_count=0
+  local hints=()
+
+  printf '%-6s %-22s %s\n' "STATE" "CHECK" "DETAIL"
+  printf '%-6s %-22s %s\n' "-----" "---------------------" "----------------------------------------------"
+
+  local row_file
+  for row_file in "$tmp_dir"/*; do
+    [ -f "$row_file" ] || continue
+    local state check detail hint
+    IFS=$'\t' read -r state check detail hint <"$row_file"
+    printf '%-6s %-22s %s\n' "$state" "$check" "$detail"
+    if [ "$state" = "PASS" ]; then
+      pass_count=$((pass_count + 1))
+    elif [ "$state" = "WARN" ]; then
+      warn_count=$((warn_count + 1))
+      if [ -n "${hint:-}" ]; then
+        hints+=("  - [${check}] ${hint}")
+      fi
+    else
+      fail_count=$((fail_count + 1))
+      if [ -n "${hint:-}" ]; then
+        hints+=("  - [${check}] ${hint}")
+      fi
+    fi
+  done
+
+  local active_ks
+  active_ks="$(node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [rvPath] = process.argv.slice(1);
+    const ks = new Set();
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.startsWith("CODING_REWIND_NO_GW_") && v === "1") ks.add(k);
+    }
+    if (fs.existsSync(rvPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(rvPath, "utf8"));
+        if (Array.isArray(parsed.active_kill_switches)) {
+          for (const s of parsed.active_kill_switches) {
+            if (typeof s === "string") ks.add(s);
+          }
+        }
+      } catch {}
+    }
+    process.stdout.write(Array.from(ks).sort().join(", "));
+  ' "$tmp_dir/rearview/gw-rewind.json")"
+
+  if [ "$warn_count" -gt 0 ]; then
+    printf '\nSummary: %d PASS, %d FAIL, %d WARN\n' "$pass_count" "$fail_count" "$warn_count"
+  else
+    printf '\nSummary: %d PASS, %d FAIL\n' "$pass_count" "$fail_count"
+  fi
+  printf 'Active kill switches: %s\n' "${active_ks:-none}"
+  if [ "${#hints[@]}" -gt 0 ]; then
+    printf 'Fix hints:\n'
+    local h
+    for h in "${hints[@]}"; do
+      printf '%s\n' "$h"
+    done
+  fi
+  if [ "$fail_count" -gt 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  case "$cmd" in
+    serve|start|init|config|pair|devices|revoke|rearview|version|--version|-v)
+      run_node_cli "$cmd" "$@"
+      ;;
+    install)
+      cmd_install "$@"
+      ;;
+    uninstall)
+      cmd_uninstall "$@"
+      ;;
+    deploy-caddy)
+      cmd_deploy_caddy "$@"
+      ;;
+    doctor)
+      cmd_doctor "$@"
+      ;;
+    help|--help|-h)
+      print_help
+      ;;
+    *)
+      printf 'Unknown command: %s\n\n' "$cmd" >&2
+      print_help >&2
+      exit 1
+      ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

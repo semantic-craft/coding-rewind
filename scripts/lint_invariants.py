@@ -440,6 +440,7 @@ def check_wire_contract_parity(root: Path) -> list[str]:
         "swift_places": "Sources/CodingRewindCore/Places.swift",
         "swift_ctx": "Sources/CodingRewindCore/ContextCommentWireFormat.swift",
         "python": "deploy/vps/enricher/enricher.py",
+        "gw_rewind": "deploy/gw-rewind/src/x-rewind/memos-bridge.ts",
         "js": "extensions/web-clipper/memos_payload.mjs",
         "pane_cli_bridge": "antigravity-pane/lib/cli-bridge.mjs",
         "pane_helpers": "antigravity-pane/lib/pane-assets/pane-helpers.js",
@@ -500,6 +501,15 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 f"update {tier_files['js']} to use '{api_path}' per contracts/wire-contract.json",
             )
         )
+    if f"{api_path}?" not in texts["gw_rewind"] or f"{api_path}/" not in texts["gw_rewind"]:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                1,
+                f"gw-rewind memos-bridge does not use contract apiPath '{api_path}'",
+                f"update {tier_files['gw_rewind']} to use '{api_path}' per contracts/wire-contract.json",
+            )
+        )
 
     swift_ctx_m = re.search(r'public static let contextCommentMarker\s*=\s*"([^"]+)"', texts["swift_wire"])
     if swift_ctx_m is None or swift_ctx_m.group(1) != context_marker:
@@ -543,6 +553,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 f"update context marker in {tier_files['js']} to '{context_marker}' per contracts/wire-contract.json",
             )
         )
+    gw_ctx_m = re.search(r'^const\s+CONTEXT_MARKER\s*=\s*"([^"]+)"', texts["gw_rewind"], flags=re.MULTILINE)
+    if gw_ctx_m is None or gw_ctx_m.group(1) != context_marker:
+        found = gw_ctx_m.group(1) if gw_ctx_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "CONTEXT_MARKER"),
+                f"wire contract drift for contextMarker (expected '{context_marker}', found '{found}')",
+                f"update CONTEXT_MARKER in {tier_files['gw_rewind']} to '{context_marker}' per contracts/wire-contract.json",
+            )
+        )
 
     swift_note_m = re.search(r'public static let noteCommentMarker\s*=\s*"([^"]+)"', texts["swift_wire"])
     if swift_note_m is None or swift_note_m.group(1) != note_marker:
@@ -554,6 +575,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 line,
                 f"wire contract drift for noteMarker (expected '{note_marker}', found '{found}')",
                 f"update noteCommentMarker in {tier_files['swift_wire']} to '{note_marker}' per contracts/wire-contract.json",
+            )
+        )
+    gw_note_m = re.search(r'^const\s+NOTE_MARKER\s*=\s*"([^"]+)"', texts["gw_rewind"], flags=re.MULTILINE)
+    if gw_note_m is None or gw_note_m.group(1) != note_marker:
+        found = gw_note_m.group(1) if gw_note_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "NOTE_MARKER"),
+                f"wire contract drift for noteMarker (expected '{note_marker}', found '{found}')",
+                f"update NOTE_MARKER in {tier_files['gw_rewind']} to '{note_marker}' per contracts/wire-contract.json",
             )
         )
 
@@ -581,6 +613,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 f"update PLACE_TAG in {tier_files['python']} to '{place_tag}' per contracts/wire-contract.json",
             )
         )
+    gw_place_tag_m = re.search(r'^const\s+PLACE_TAG\s*=\s*"([^"]+)"', texts["gw_rewind"], flags=re.MULTILINE)
+    if gw_place_tag_m is None or gw_place_tag_m.group(1) != place_tag:
+        found = gw_place_tag_m.group(1) if gw_place_tag_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "PLACE_TAG"),
+                f"wire contract drift for placeTag (expected '{place_tag}', found '{found}')",
+                f"update PLACE_TAG in {tier_files['gw_rewind']} to '{place_tag}' per contracts/wire-contract.json",
+            )
+        )
 
     swift_slug_m = re.search(r"public static let maxLength\s*=\s*(\d+)", texts["swift_places"])
     if swift_slug_m is None or int(swift_slug_m.group(1)) != max_slug_len:
@@ -604,6 +647,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 line,
                 f"wire contract drift for maxPlaceSlugLength (expected {max_slug_len}, found {found})",
                 f"update MAX_PLACE_SLUG_LENGTH in {tier_files['python']} to {max_slug_len} per contracts/wire-contract.json",
+            )
+        )
+    gw_slug_m = re.search(r"^const\s+MAX_PLACE_SLUG_LENGTH\s*=\s*(\d+)", texts["gw_rewind"], flags=re.MULTILINE)
+    if gw_slug_m is None or int(gw_slug_m.group(1)) != max_slug_len:
+        found = gw_slug_m.group(1) if gw_slug_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "MAX_PLACE_SLUG_LENGTH"),
+                f"wire contract drift for maxPlaceSlugLength (expected {max_slug_len}, found {found})",
+                f"update MAX_PLACE_SLUG_LENGTH in {tier_files['gw_rewind']} to {max_slug_len} per contracts/wire-contract.json",
             )
         )
 
@@ -630,6 +684,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 line,
                 f"wire contract drift for memoIdPattern (expected '{memo_id_pattern}', found '{found}')",
                 f"update CLIP_ID_PATTERN in {tier_files['js']} to /{memo_id_pattern}/ per contracts/wire-contract.json",
+            )
+        )
+    gw_pattern_m = re.search(r"export const MEMO_ID_PATTERN\s*=\s*/([^/]+)/;", texts["gw_rewind"])
+    if gw_pattern_m is None or gw_pattern_m.group(1) != memo_id_pattern:
+        found = gw_pattern_m.group(1) if gw_pattern_m else "missing"
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "MEMO_ID_PATTERN"),
+                f"wire contract drift for memoIdPattern (expected '{memo_id_pattern}', found '{found}')",
+                f"update MEMO_ID_PATTERN in {tier_files['gw_rewind']} to /{memo_id_pattern}/ per contracts/wire-contract.json",
             )
         )
     mid_len_m = re.search(r"\{0,(\d+)\}", memo_id_pattern)
@@ -666,6 +731,15 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                     f"ensure {tier_files['python']} handles '{tag}' per contracts/wire-contract.json",
                 )
             )
+        if f'"{tag}"' not in texts["gw_rewind"]:
+            errors.append(
+                fmt_fail(
+                    tier_files["gw_rewind"],
+                    1,
+                    f"wire contract drift for statusTags (missing '{tag}')",
+                    f"ensure {tier_files['gw_rewind']} handles '{tag}' per contracts/wire-contract.json",
+                )
+            )
     if status_tags and status_tags[0] not in texts["js"]:
         errors.append(
             fmt_fail(
@@ -676,7 +750,7 @@ def check_wire_contract_parity(root: Path) -> list[str]:
             )
         )
 
-    for tier_key in ("swift_wire", "python", "js"):
+    for tier_key in ("swift_wire", "python", "js", "gw_rewind"):
         if has_ctx_tag not in texts[tier_key]:
             errors.append(
                 fmt_fail(
@@ -707,6 +781,17 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 _line_of_substr(texts["python"], "_PLACE_REF_RE"),
                 f"wire contract drift for placeKinds (expected {place_kinds}, found {py_kinds})",
                 f"update _PLACE_REF_RE in {tier_files['python']} to match contracts/wire-contract.json",
+            )
+        )
+    gw_kinds_m = re.search(r"const\s+PLACE_REF_RE\s*=\s*/\^\(\?:([a-z|]+)\)\\/", texts["gw_rewind"])
+    gw_kinds = gw_kinds_m.group(1).split("|") if gw_kinds_m else []
+    if gw_kinds != place_kinds:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "PLACE_REF_RE"),
+                f"wire contract drift for placeKinds (expected {place_kinds}, found {gw_kinds})",
+                f"update PLACE_REF_RE in {tier_files['gw_rewind']} to match contracts/wire-contract.json",
             )
         )
 
@@ -771,6 +856,7 @@ def check_wire_contract_parity(root: Path) -> list[str]:
         ("pane_helpers", "COLOR_ORDER"),
         ("pane_core", "COLOR_ORDER"),
         ("js", "VALID_COLORS"),
+        ("gw_rewind", "VALID_COLORS"),
     )
     for tier_key, ident in pane_color_checks:
         found_colors = _extract_js_string_array(texts[tier_key], ident)
@@ -790,6 +876,24 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 _line_of_substr(texts["js"], "VALID_COLORS"),
                 f"wire contract drift for colorTagPrefix (missing '{color_tag_prefix}')",
                 f"use '{color_tag_prefix}' in {tier_files['js']} per contracts/wire-contract.json",
+            )
+        )
+    if f'"{color_tag_prefix}"' not in texts["gw_rewind"]:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "COLOR_TAG_PREFIX"),
+                f"wire contract drift for colorTagPrefix (missing '{color_tag_prefix}')",
+                f"use '{color_tag_prefix}' in {tier_files['gw_rewind']} per contracts/wire-contract.json",
+            )
+        )
+    if f'"{role_tag_prefix}"' not in texts["gw_rewind"]:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "ROLE_TAG_PREFIX"),
+                f"wire contract drift for roleTagPrefix (missing '{role_tag_prefix}')",
+                f"use '{role_tag_prefix}' in {tier_files['gw_rewind']} per contracts/wire-contract.json",
             )
         )
 
@@ -926,6 +1030,29 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 _line_of_substr(texts["python"], "_LINK_LINE_RE"),
                 f"wire contract drift for linkKinds (expected {link_kinds}, found {py_link_kinds})",
                 f"update _LINK_LINE_RE link kinds in {tier_files['python']} to match contracts/wire-contract.json",
+            )
+        )
+
+    gw_link_re_m = re.search(r"^const\s+LINK_LINE_RE\s*=\s*/(.+)/;", texts["gw_rewind"], flags=re.MULTILINE)
+    gw_link_expr = gw_link_re_m.group(1) if gw_link_re_m else ""
+    if f"^{escaped_link_prefix}" not in gw_link_expr:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "LINK_LINE_RE"),
+                f"wire contract drift for linkLinePrefix in LINK_LINE_RE (expected '^{escaped_link_prefix}')",
+                f"update LINK_LINE_RE prefix in {tier_files['gw_rewind']} to match contracts/wire-contract.json",
+            )
+        )
+    gw_link_kinds_m = re.search(r"\(\?:([a-z-]+(?:\|[a-z-]+)*)\)", gw_link_expr)
+    gw_link_kinds = gw_link_kinds_m.group(1).split("|") if gw_link_kinds_m else []
+    if gw_link_kinds != link_kinds:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "LINK_LINE_RE"),
+                f"wire contract drift for linkKinds (expected {link_kinds}, found {gw_link_kinds})",
+                f"update LINK_LINE_RE link kinds in {tier_files['gw_rewind']} to match contracts/wire-contract.json",
             )
         )
 

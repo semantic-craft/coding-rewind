@@ -21,3 +21,8 @@ DerivedData/
 dist/
 .scratch/
 .test-data/
+
+# gw-rewind Node/TypeScript 依赖与构建产物
+deploy/gw-rewind/node_modules/
+deploy/gw-rewind/dist/
+*.tsbuildinfo

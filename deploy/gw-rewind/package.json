@@ -1,0 +1,48 @@
+{
+  "name": "@coding-rewind/gw-rewind",
+  "version": "1.0.0",
+  "description": "Standalone OAuth 2.1 MCP and Mobile REST gateway for Coding Rewind X extraction and archiving.",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "main": "dist/server.js",
+  "engines": {
+    "node": ">=22.19 <27"
+  },
+  "bin": {
+    "gw-rewind": "bin/gw-rewind"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "deploy",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "pnpm clean && tsc -p tsconfig.build.json",
+    "start": "node --import ./bin/silence-sqlite-warning.js dist/cli.js serve",
+    "test": "tsx --import ./bin/silence-sqlite-warning.js --test --test-concurrency=1 \"src/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "keywords": [
+    "coding-rewind",
+    "mcp",
+    "model-context-protocol",
+    "oauth",
+    "memos"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "express": "^5.2.1",
+    "jsonc-parser": "^3.3.1",
+    "semver": "^7.8.4",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.9.1",
+    "@types/semver": "^7.7.1",
+    "tsx": "^4.22.3",
+    "typescript": "^6.0.3"
+  }
+}

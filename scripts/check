@@ -79,6 +79,9 @@ errors: list[str] = []
 for rel in files:
     if rel == "scripts/check":
         continue
+    rel_parts = set(pathlib.Path(rel).parts)
+    if "node_modules" in rel_parts or "dist" in rel_parts:
+        continue
     fpath = root / rel
     if not fpath.is_file():
         continue
@@ -242,8 +245,17 @@ if [[ "${MACOS_ONLY}" -eq 0 ]]; then
   else
     echo "==> Antigravity pane unit tests (skipped: not present in this checkout)"
   fi
+
+  if [[ -d "${REPO_ROOT}/deploy/gw-rewind" ]] && { [[ -d "${REPO_ROOT}/deploy/gw-rewind/node_modules" ]] || [[ "${CODING_REWIND_REQUIRE_GW_REWIND:-0}" == "1" ]]; }; then
+    echo "==> gw-rewind gateway typecheck, build & unit tests"
+    pnpm --dir "${REPO_ROOT}/deploy/gw-rewind" run typecheck
+    pnpm --dir "${REPO_ROOT}/deploy/gw-rewind" run build
+    pnpm --dir "${REPO_ROOT}/deploy/gw-rewind" test
+  else
+    echo "==> gw-rewind gateway unit tests (skipped: deploy/gw-rewind/node_modules not present)"
+  fi
 else
-  echo "==> [3-5/7] Linux-verified enricher/clipper/DSH/pane suites (skipped: --macos-only)"
+  echo "==> [3-5/7] Linux-verified enricher/clipper/DSH/pane/gw-rewind suites (skipped: --macos-only)"
 fi
 
 if [[ -f "${REPO_ROOT}/verification/e2e/test_real_memos_e2e.py" ]]; then
@@ -268,6 +280,9 @@ for sh_file in "${REPO_ROOT}"/scripts/*.sh; do
   [[ -e "${sh_file}" ]] || continue
   bash -n "${sh_file}"
 done
+if [[ -f "${REPO_ROOT}/deploy/gw-rewind/bin/gw-rewind" ]]; then
+  bash -n "${REPO_ROOT}/deploy/gw-rewind/bin/gw-rewind"
+fi
 
 "${REPO_ROOT}/scripts/test-bundle-signing.sh"
 

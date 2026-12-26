@@ -1,0 +1,24 @@
+export const KILL_SWITCH_NAMES = [
+  "CODING_REWIND_NO_GW_REARVIEW",
+  "CODING_REWIND_NO_GW_INDEXES",
+] as const;
+
+export type KillSwitchName = (typeof KILL_SWITCH_NAMES)[number];
+
+/** Dynamically reads the kill-switch env var on every call (never cached). */
+export function isKillSwitchActive(name: KillSwitchName): boolean {
+  return process.env[name] === "1";
+}
+
+/** Dynamically enumerates all currently active registered kill switches. */
+export function getActiveKillSwitches(): KillSwitchName[] {
+  return KILL_SWITCH_NAMES.filter((name) => isKillSwitchActive(name));
+}
+
+export function isRearviewEnabled(): boolean {
+  return !isKillSwitchActive("CODING_REWIND_NO_GW_REARVIEW");
+}
+
+export function isRewindIndexesEnabled(): boolean {
+  return !isKillSwitchActive("CODING_REWIND_NO_GW_INDEXES");
+}
