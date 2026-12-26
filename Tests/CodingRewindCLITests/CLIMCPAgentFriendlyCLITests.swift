@@ -347,7 +347,7 @@ struct CLIMCPAgentFriendlyCLITests {
         #expect(losslessSnippets.first?["verbatimTruncated"] == nil)
     }
 
-    @Test("MCP 2025-06-18 emits structuredContent, openWorldHint on all 11 tools, dataTrust, max_excerpt_chars, 1.5 MiB soft cap, lossless get_snippet, and read_only cache preservation")
+    @Test("MCP 2025-06-18 emits structuredContent, openWorldHint on all 12 tools, dataTrust, max_excerpt_chars, 1.5 MiB soft cap, lossless get_snippet, and read_only cache preservation")
     func mcp2025StructuredContentBudgetTrustAndReadOnlyCachePreservation() async throws {
         let now = SnippetCLIFixtures.fixedNow
         let largeVerbatim = String(repeating: "Line of captured research data.\n", count: 2200)
@@ -392,7 +392,7 @@ struct CLIMCPAgentFriendlyCLITests {
             Issue.record("Expected tools array")
             return
         }
-        #expect(tools.count == 11)
+        #expect(tools.count == 12)
         for tool in tools {
             guard case .object(let tObj) = tool,
                   case .string(let name) = tObj["name"],

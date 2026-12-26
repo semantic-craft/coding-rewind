@@ -33,6 +33,7 @@ WIRE_CONTRACT = _load_wire_contract()
 MEMO_ID_RE = re.compile(WIRE_CONTRACT["memoIdPattern"])
 API_PATH = WIRE_CONTRACT["apiPath"]
 LEGACY_API_PATH = WIRE_CONTRACT["forbiddenLegacyApiPath"]
+VALID_MEMO_STATES = frozenset({"NORMAL", "ARCHIVED"})
 
 
 def _utc_now_iso() -> str:
@@ -44,6 +45,7 @@ def _memo_row_to_dict(row: sqlite3.Row) -> dict:
         "name": f"memos/{row['id']}",
         "content": row["content"],
         "visibility": row["visibility"],
+        "state": row["state"],
         "createTime": row["create_time"],
         "updateTime": row["update_time"],
     }
@@ -88,6 +90,7 @@ class SQLiteMemosStore:
                     id TEXT NOT NULL UNIQUE,
                     content TEXT NOT NULL,
                     visibility TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'NORMAL',
                     create_time TEXT NOT NULL,
                     update_time TEXT NOT NULL
                 );
@@ -114,6 +117,14 @@ class SQLiteMemosStore:
                 CREATE INDEX IF NOT EXISTS idx_attachments_memo_id ON attachments(memo_id, seq);
                 """
             )
+            memo_columns = {
+                str(row["name"])
+                for row in self._conn.execute("PRAGMA table_info(memos)").fetchall()
+            }
+            if "state" not in memo_columns:
+                self._conn.execute(
+                    "ALTER TABLE memos ADD COLUMN state TEXT NOT NULL DEFAULT 'NORMAL'"
+                )
             self._conn.commit()
 
     def close(self) -> None:
@@ -144,13 +155,16 @@ class SQLiteMemosStore:
             row = self._conn.execute("SELECT * FROM memos WHERE id = ?", (resolved_id,)).fetchone()
             return 200, _memo_row_to_dict(row)
 
-    def list_memos(self, page_size: int = 50, offset: int = 0) -> dict:
+    def list_memos(self, page_size: int = 50, offset: int = 0, state: str | None = None) -> dict:
         clamped_size = max(1, min(page_size, 1000))
         safe_offset = max(0, offset)
+        resolved_state = "NORMAL" if state is None else state
+        if resolved_state not in VALID_MEMO_STATES:
+            raise ValueError(f"invalid state: {resolved_state}")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM memos ORDER BY create_time DESC, seq DESC LIMIT ? OFFSET ?",
-                (clamped_size + 1, safe_offset),
+                "SELECT * FROM memos WHERE state = ? ORDER BY create_time DESC, seq DESC LIMIT ? OFFSET ?",
+                (resolved_state, clamped_size + 1, safe_offset),
             ).fetchall()
         has_more = len(rows) > clamped_size
         page_rows = rows[:clamped_size]
@@ -164,12 +178,32 @@ class SQLiteMemosStore:
             row = self._conn.execute("SELECT * FROM memos WHERE id = ?", (memo_id,)).fetchone()
         return _memo_row_to_dict(row) if row is not None else None
 
-    def patch_memo(self, memo_id: str, content: str) -> dict | None:
+    def patch_memo(
+        self,
+        memo_id: str,
+        content: str | None = None,
+        state: str | None = None,
+    ) -> dict | None:
+        if content is None and state is None:
+            raise ValueError("at least one of content or state is required")
+        if state is not None and state not in VALID_MEMO_STATES:
+            raise ValueError(f"invalid state: {state}")
+        assignments: list[str] = []
+        params: list[object] = []
+        if content is not None:
+            assignments.append("content = ?")
+            params.append(content)
+        if state is not None:
+            assignments.append("state = ?")
+            params.append(state)
         now_iso = _utc_now_iso()
+        assignments.append("update_time = ?")
+        params.append(now_iso)
+        params.append(memo_id)
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE memos SET content = ?, update_time = ? WHERE id = ?",
-                (content, now_iso, memo_id),
+                f"UPDATE memos SET {', '.join(assignments)} WHERE id = ?",
+                params,
             )
             self._conn.commit()
             if cur.rowcount == 0:
@@ -367,7 +401,15 @@ def _make_handler(store: SQLiteMemosStore, token: str):
                 if pag is None:
                     self._send_json(400, {"code": 3, "message": "invalid pagination parameters"})
                     return
-                self._send_json(200, store.list_memos(page_size=pag[0], offset=pag[1]))
+                state_values = parse_qs(parsed.query, keep_blank_values=True).get("state")
+                if state_values is None:
+                    state = "NORMAL"
+                else:
+                    state = state_values[0].strip()
+                    if state not in VALID_MEMO_STATES:
+                        self._send_json(400, {"code": 3, "message": f"invalid state: {state}"})
+                        return
+                self._send_json(200, store.list_memos(page_size=pag[0], offset=pag[1], state=state))
                 return
             parts = path.strip("/").split("/")
             if len(parts) == 3 and parts[:2] == ["api", "memos"]:
@@ -476,14 +518,30 @@ def _make_handler(store: SQLiteMemosStore, token: str):
                     for item in raw.split(",")
                     if item.strip()
                 ]
-                if mask_values and "content" not in mask_values:
-                    self._send_json(400, {"code": 3, "message": "updateMask must include content"})
+                mask_set = set(mask_values)
+                update_content = (not mask_set) or ("content" in mask_set)
+                update_state = "state" in mask_set
+                if mask_set and not (update_content or update_state):
+                    self._send_json(400, {"code": 3, "message": "updateMask must include content or state"})
                     return
                 body = self._read_json_body()
-                if body is None or "content" not in body:
-                    self._send_json(400, {"code": 3, "message": "content is required"})
+                if body is None:
+                    self._send_json(400, {"code": 3, "message": "invalid JSON body"})
                     return
-                updated = store.patch_memo(unquote(parts[2]), str(body["content"]))
+                new_content: str | None = None
+                if update_content:
+                    if "content" not in body:
+                        self._send_json(400, {"code": 3, "message": "content is required"})
+                        return
+                    new_content = str(body["content"])
+                new_state: str | None = None
+                if update_state:
+                    raw_state = body.get("state")
+                    if not isinstance(raw_state, str) or raw_state not in VALID_MEMO_STATES:
+                        self._send_json(400, {"code": 3, "message": "state must be NORMAL or ARCHIVED"})
+                        return
+                    new_state = raw_state
+                updated = store.patch_memo(unquote(parts[2]), content=new_content, state=new_state)
                 if updated is None:
                     self._send_json(404, {"code": 5, "message": "memo not found"})
                 else:

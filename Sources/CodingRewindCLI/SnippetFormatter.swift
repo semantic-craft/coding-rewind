@@ -484,6 +484,118 @@ public enum SnippetFormatter {
         return "\(header)\n\n" + lines.joined(separator: "\n")
     }
 
+    public static func formatSleepReportMarkdown(_ report: MemorySleepReport) -> String {
+        let s = report.summary
+        var lines: [String] = [
+            "# Coding Rewind Sleep Triage (READ-ONLY)",
+            "- Mode: READ-ONLY (no memos modified; pass `--apply` to archive duplicates)",
+            "- Parameters: olderThanHours=\(formatNumber(report.olderThanHours)), threshold=\(String(format: "%.2f", report.similarityThreshold)), maxClusterSize=\(report.maxClusterSize)",
+            "- Summary: scanned=\(s.scannedTotal), eligible=\(s.eligibleCount), exactClusters=\(s.exactClusterCount), approxClusters=\(s.approxClusterCount), duplicateCandidates=\(s.duplicateCandidateCount), hubCapped=\(s.hubCappedClusterCount), disabled=\(s.disabled), pruningUsed=\(s.pruningUsed)"
+        ]
+        if let dataTrust = report.dataTrust, !dataTrust.isEmpty {
+            lines.append("- Source: \(dataTrust)")
+        }
+        if s.disabled {
+            lines.append("")
+            lines.append("Sleep triage is disabled via `\(MemorySleepEngine.disableTriageEnvironmentKey)=1`.")
+            return lines.joined(separator: "\n")
+        }
+        guard !report.clusters.isEmpty else {
+            lines.append("")
+            lines.append("No duplicate clusters found.")
+            return lines.joined(separator: "\n")
+        }
+        for cluster in report.clusters {
+            let capNote = cluster.hubCapped ? ", hubCapped" : ""
+            lines.append("")
+            lines.append("## [\(cluster.id)] \(cluster.layer.rawValue) (\(cluster.memberCount) members\(capNote))")
+            let anchorLabel = cluster.anchor.title.flatMap { $0.isEmpty ? nil : $0 } ?? cluster.anchor.sourcePlatform
+            lines.append("- Anchor: `\(cluster.anchor.id)` (`\(cluster.anchor.memoName)`) — \(anchorLabel)")
+            for dup in cluster.duplicates {
+                let dupLabel = dup.title.flatMap { $0.isEmpty ? nil : $0 } ?? dup.sourcePlatform
+                lines.append("- Duplicate: `\(dup.id)` (`\(dup.memoName)`) — \(dupLabel) (similarity: \(String(format: "%.3f", dup.similarity)))")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func formatSleepApplyMarkdown(_ result: MemorySleepApplyResult) -> String {
+        var lines: [String] = [
+            "# Coding Rewind Sleep Apply",
+            "- Batch ID: \(result.batchID ?? "none")",
+            "- Archived: \(result.archivedMemoNames.count)",
+            "- Failed: \(result.failed.count)"
+        ]
+        if let batchID = result.batchID {
+            lines.append("- Undo: `coding-rewind sleep --undo \(batchID)`")
+        }
+        if !result.archivedMemoNames.isEmpty {
+            lines.append("")
+            lines.append("## Archived Memos")
+            for name in result.archivedMemoNames {
+                lines.append("- `\(name)`")
+            }
+        }
+        if !result.failed.isEmpty {
+            lines.append("")
+            lines.append("## Failures")
+            for failure in result.failed {
+                lines.append("- `\(failure.memoName)`: \(failure.reason)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func formatSleepUndoMarkdown(_ result: MemorySleepUndoResult) -> String {
+        var lines: [String] = [
+            "# Coding Rewind Sleep Undo",
+            "- Batch ID: \(result.batchID)",
+            "- Already restored: \(result.alreadyRestored)",
+            "- Restored: \(result.restoredMemoNames.count)",
+            "- Failed: \(result.failed.count)"
+        ]
+        if !result.restoredMemoNames.isEmpty {
+            lines.append("")
+            lines.append("## Restored Memos")
+            for name in result.restoredMemoNames {
+                lines.append("- `\(name)`")
+            }
+        }
+        if !result.failed.isEmpty {
+            lines.append("")
+            lines.append("## Failures")
+            for failure in result.failed {
+                lines.append("- `\(failure.memoName)`: \(failure.reason)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func formatSleepBatchesMarkdown(_ batches: [MemorySleepBatchRecord]) -> String {
+        let header = "# Coding Rewind Sleep Batches (\(batches.count))"
+        guard !batches.isEmpty else {
+            return "\(header)\n\nNo recorded sleep triage batches."
+        }
+        let lines = batches.map { batch -> String in
+            let created = MemosWireFormat.formatISO8601UTC(batch.createdAt)
+            let status: String
+            if let undoneAt = batch.undoneAt {
+                status = "undone at \(MemosWireFormat.formatISO8601UTC(undoneAt))"
+            } else {
+                status = "active (undo: `coding-rewind sleep --undo \(batch.batchID)`)"
+            }
+            return "- `\(batch.batchID)` · created \(created) · memos: \(batch.memoNames.count) · clusters: \(batch.clusterCount) · olderThanHours=\(formatNumber(batch.olderThanHours)) · threshold=\(String(format: "%.2f", batch.similarityThreshold)) · \(status)"
+        }
+        return "\(header)\n\n" + lines.joined(separator: "\n")
+    }
+
+    private static func formatNumber(_ value: Double) -> String {
+        if value.rounded() == value {
+            return String(Int(value))
+        }
+        return String(format: "%.2f", value)
+    }
+
     private static func describeResolution(_ mode: SnippetResolutionMode) -> String {
         switch mode {
         case .online:
