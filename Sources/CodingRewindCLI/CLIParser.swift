@@ -1503,6 +1503,9 @@ public enum CLIParser {
             }
             return .sleep(action: .batches, dataDir: parsed.dataDir, json: parsed.json)
         }
+        if sawApply && includeArchived {
+            throw CLIValidationError("Option '--include-archived' cannot be combined with '--apply'.")
+        }
 
         let config = MemorySleepConfig(
             olderThanHours: olderThanHours ?? 72,

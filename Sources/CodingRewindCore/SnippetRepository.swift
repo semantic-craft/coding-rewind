@@ -1788,6 +1788,11 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             )
         }
         try config.validate()
+        guard !config.includeArchived else {
+            throw RewindError.invalidMetadataUpdate(
+                "Cannot combine includeArchived with apply; only NORMAL memos may be archived into an undoable batch."
+            )
+        }
         guard let request = provider.request() else {
             throw RewindError.missingCredentials
         }

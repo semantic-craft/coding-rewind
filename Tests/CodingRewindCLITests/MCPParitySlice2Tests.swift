@@ -36,7 +36,7 @@ struct MCPParitySlice2Tests {
         #expect(Set(names) == [
             "list_snippets", "search_snippets", "get_snippet", "archive_snippet", "create_snippet",
             "update_snippet_metadata", "append_snippet_note", "list_places", "upsert_place",
-            "apply_knowledge_graph", "list_knowledge_tensions"
+            "apply_knowledge_graph", "list_knowledge_tensions", "triage_duplicates"
         ])
         let blocked = try await call(readonly, "upsert_place", #"{"kind":"project","slug":"swift","title":"Swift"}"#)
         #expect(blocked.0)

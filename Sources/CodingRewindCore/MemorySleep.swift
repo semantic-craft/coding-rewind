@@ -31,8 +31,10 @@ public struct MemorySleepConfig: Codable, Equatable, Sendable {
         guard similarityThreshold.isFinite, similarityThreshold >= 0.50, similarityThreshold <= 1.0 else {
             throw RewindError.invalidMetadataUpdate("similarityThreshold must be between 0.50 and 1.0.")
         }
-        guard maxClusterSize >= 2 else {
-            throw RewindError.invalidMetadataUpdate("maxClusterSize must be >= 2.")
+        guard maxClusterSize >= 2, maxClusterSize <= MemorySleepEngine.defaultMaxClusterSize else {
+            throw RewindError.invalidMetadataUpdate(
+                "maxClusterSize must be between 2 and \(MemorySleepEngine.defaultMaxClusterSize)."
+            )
         }
     }
 }
@@ -406,10 +408,8 @@ public enum MemorySleepEngine {
 
         // Layer 1: O(N) exact normalized body / bare URL fingerprint grouping.
         var bucketsByFingerprint: [String: [Int]] = [:]
-        var fingerprints = [String?](repeating: nil, count: eligible.count)
         for idx in eligible.indices {
             if let key = exactFingerprint(for: eligible[idx]) {
-                fingerprints[idx] = key
                 bucketsByFingerprint[key, default: []].append(idx)
             }
         }
