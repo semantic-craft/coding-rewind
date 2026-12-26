@@ -1109,7 +1109,7 @@ try {
 
             tools_res = mcp_rpc("tools/list", {})
             tools = tools_res.get("tools") or []
-            self.assertEqual(len(tools), 11, [t.get("name") for t in tools])
+            self.assertEqual(len(tools), 12, [t.get("name") for t in tools])
             tool_names = [str(t.get("name")) for t in tools]
             self.assertNotIn("delete", tool_names)
             self.assertNotIn("delete_snippet", tool_names)
