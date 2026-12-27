@@ -1,3 +1,4 @@
+/// <reference lib="es2024.string" />
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
@@ -1094,6 +1095,419 @@ describe("x-rewind media-fetcher describeFetchedImages", () => {
       assert.equal(resEmpty.visionError, "invalid_json");
       assert.equal(resEmpty.images.length, 2);
       assert.equal(resEmpty.items.length, 2);
+    });
+  });
+
+  it("validates aiBaseUrl strictly (zero calls on unsafe/malformed URLs), preserves query strings, allows explicit loopback, and rejects 3xx redirects", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      const metaHost = [169, 254, 169, 254].join(".");
+      const cgnatHost = [100, 64, 0, 1].join(".");
+      const invalidBaseUrls = [
+        "http://api.openai.com/v1",
+        `http://${metaHost}/latest/meta-data/`,
+        `https://${metaHost}/v1`,
+        `https://${cgnatHost}/v1`,
+        "https://10.0.0.5/v1",
+        "https://node.example.ts.net/v1",
+        "https://printer.local/v1",
+        "https://llm.internal/v1",
+        "https://sub.localhost/v1",
+        "https://[::ffff:169.254.169.254]/v1",
+        "file:///etc/passwd",
+        "https://u:p@api.openai.com/v1",
+        "not-a-valid-url",
+      ];
+
+      let blockedCalls = 0;
+      const neverCalledFetch: typeof fetch = async () => {
+        blockedCalls += 1;
+        return new Response("unexpected", { status: 200 });
+      };
+
+      for (const badBaseUrl of invalidBaseUrls) {
+        const res = await describeFetchedImages(sampleImages, sampleItems, {
+          aiBaseUrl: badBaseUrl,
+          aiApiKey: "sk-secret",
+          aiModel: "qwen3.8-flash",
+          fetchFn: neverCalledFetch,
+        });
+        assert.equal(res.visionStatus, "failed", `Expected failed for ${badBaseUrl}`);
+        assert.equal(res.visionError, "invalid_base_url", `Expected invalid_base_url for ${badBaseUrl}`);
+        assert.equal(res.images.length, 2);
+        assert.equal(res.items.length, 2);
+      }
+      assert.equal(blockedCalls, 0);
+
+      // Query string preservation, trailing slash normalization, hash stripping, and explicit loopback
+      const seenRequests: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+      const okFetch: typeof fetch = async (input, init) => {
+        seenRequests.push({ url: String(input), redirect: init?.redirect });
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    images: [{ index: 0, visual_summary: "OK summary", visible_text: "OK text" }],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const validCases: Array<[string, string]> = [
+        [
+          "https://api.example.com/v1?api-version=2025",
+          "https://api.example.com/v1/chat/completions?api-version=2025",
+        ],
+        [
+          "https://api.example.com/v1/?api-version=2025#frag",
+          "https://api.example.com/v1/chat/completions?api-version=2025",
+        ],
+        [
+          "https://api.example.com",
+          "https://api.example.com/chat/completions",
+        ],
+        [
+          "http://127.0.0.1:8080/v1",
+          "http://127.0.0.1:8080/v1/chat/completions",
+        ],
+        [
+          "http://localhost:8080/v1",
+          "http://localhost:8080/v1/chat/completions",
+        ],
+        [
+          "http://[::1]:8080/v1",
+          "http://[::1]:8080/v1/chat/completions",
+        ],
+        [
+          "https://127.0.0.1:8443/v1",
+          "https://127.0.0.1:8443/v1/chat/completions",
+        ],
+      ];
+
+      for (const [inputUrl, expectedEndpoint] of validCases) {
+        seenRequests.length = 0;
+        const res = await describeFetchedImages([sampleImages[0]!], [sampleItems[0]!], {
+          aiBaseUrl: inputUrl,
+          aiApiKey: "sk-secret",
+          aiModel: "gpt-4o",
+          fetchFn: okFetch,
+        });
+        assert.equal(res.visionStatus, "ok", `Expected ok for ${inputUrl}`);
+        assert.equal(seenRequests.length, 1);
+        assert.equal(seenRequests[0]!.url, expectedEndpoint);
+        assert.equal(seenRequests[0]!.redirect, "manual");
+      }
+
+      // 3xx redirect must not be followed (redirect: "manual") and must cancel body + fail soft
+      let redirectCalls = 0;
+      let redirectBodyCanceled = false;
+      let capturedRedirectOption: RequestRedirect | undefined;
+      const redirectRes = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://api.example.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async (_input, init) => {
+          redirectCalls += 1;
+          capturedRedirectOption = init?.redirect;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(Buffer.from("redirecting"));
+              controller.close();
+            },
+            cancel() {
+              redirectBodyCanceled = true;
+            },
+          });
+          return new Response(body, {
+            status: 302,
+            headers: { location: "https://attacker.example/steal" },
+          });
+        },
+      });
+      assert.equal(redirectCalls, 1);
+      assert.equal(capturedRedirectOption, "manual");
+      assert.equal(redirectBodyCanceled, true);
+      assert.equal(redirectRes.visionStatus, "failed");
+      assert.equal(redirectRes.visionError, "http_302");
+      assert.equal(redirectRes.images.length, 2);
+      assert.equal(redirectRes.items.length, 2);
+    });
+  });
+
+  it("parses valid outer JSON cleanly when visible_text contains fenced JSON or empty-brace code blocks", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      const trickyVisibleText = 'Example:\n```json {"a": 1} ```\nEmpty:\n``` {} ```\nDone';
+      const directRes = await describeFetchedImages([sampleImages[0]!], [sampleItems[0]!], {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      images: [
+                        {
+                          index: 0,
+                          visual_summary: "Screenshot with markdown code blocks.",
+                          visible_text: trickyVisibleText,
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      });
+      assert.equal(directRes.visionStatus, "ok");
+      assert.equal(directRes.items[0]!.visualSummary, "Screenshot with markdown code blocks.");
+      assert.equal(directRes.items[0]!.visibleText, trickyVisibleText);
+
+      // Prose-wrapped JSON whose inner string contains a malformed fenced block must fall back to outer trimmed {...}
+      const proseRes = await describeFetchedImages([sampleImages[0]!], [sampleItems[0]!], {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content:
+                      "Here is the transcription:\n"
+                      + JSON.stringify({
+                        images: [
+                          {
+                            index: 0,
+                            visual_summary: "Prose-wrapped code screenshot.",
+                            visible_text: "```json {not valid json} ```",
+                          },
+                        ],
+                      })
+                      + "\nThanks!",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      });
+      assert.equal(proseRes.visionStatus, "ok");
+      assert.equal(proseRes.items[0]!.visualSummary, "Prose-wrapped code screenshot.");
+      assert.equal(proseRes.items[0]!.visibleText, "```json {not valid json} ```");
+    });
+  });
+
+  it("neutralizes UTF-16 lone surrogates in short strings and at truncation boundaries so outputs always satisfy isWellFormed()", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      const cases: Array<{ label: string; visualSummary: string; visibleText: string }> = [
+        {
+          label: "short string with lone high and low surrogates",
+          visualSummary: "Hi \uD83D lone \uDC00 end",
+          visibleText: "Line1 \uD800\nLine2 \uDFFF",
+        },
+        {
+          label: "double lone high surrogates at truncation boundary",
+          visualSummary: `${"A".repeat(597)}\uD83D\uD83DZZZ`,
+          visibleText: `${"B".repeat(2497)}\uD83D\uD83DZZZ`,
+        },
+        {
+          label: "lone high surrogate + space at truncation boundary",
+          visualSummary: `${"A".repeat(597)}\uD83D ZZZ`,
+          visibleText: `${"B".repeat(2497)}\uD83D ZZZ`,
+        },
+        {
+          label: "truncated valid emoji surrogate pair at boundary",
+          visualSummary: `${"A".repeat(598)}\uD83D\uDE00Z`,
+          visibleText: `${"B".repeat(2498)}\uD83D\uDE00Z`,
+        },
+      ];
+
+      for (const tc of cases) {
+        const res = await describeFetchedImages([sampleImages[0]!], [sampleItems[0]!], {
+          aiBaseUrl: "https://api.openai.com/v1",
+          aiApiKey: "sk-secret",
+          aiModel: "gpt-4o",
+          fetchFn: async () =>
+            new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        images: [
+                          {
+                            index: 0,
+                            visual_summary: tc.visualSummary,
+                            visible_text: tc.visibleText,
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+        });
+        assert.equal(res.visionStatus, "ok", tc.label);
+        const summary = res.items[0]!.visualSummary;
+        const text = res.items[0]!.visibleText;
+        assert.ok(summary !== undefined && summary.length <= 600, `${tc.label}: summary length`);
+        assert.ok(text !== undefined && text.length <= 2500, `${tc.label}: text length`);
+        assert.equal(summary.isWellFormed(), true, `${tc.label}: summary must be well-formed`);
+        assert.equal(text.isWellFormed(), true, `${tc.label}: text must be well-formed`);
+      }
+    });
+  });
+
+  it("caps 2xx vision JSON response body at 512 KiB via upfront Content-Length and streaming", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      // 1. Upfront Content-Length exceeds 512 KiB
+      let upfrontPulled = false;
+      let upfrontCanceled = false;
+      const upfrontRes = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async () => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                upfrontPulled = true;
+                controller.close();
+              },
+              cancel() {
+                upfrontCanceled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "Content-Length": String(512 * 1024 + 1),
+            },
+          });
+        },
+      });
+      assert.equal(upfrontPulled, false);
+      assert.equal(upfrontCanceled, true);
+      assert.equal(upfrontRes.visionStatus, "failed");
+      assert.equal(upfrontRes.visionError, "response_too_large");
+      assert.equal(upfrontRes.images.length, 2);
+      assert.equal(upfrontRes.items.length, 2);
+
+      // 2. Streaming response without Content-Length exceeds 512 KiB
+      let streamCanceled = false;
+      let chunksDelivered = 0;
+      const chunk = Buffer.alloc(200 * 1024, 0x61); // 200 KiB per chunk; 3rd pushes to 600 KiB > 512 KiB
+      const streamRes = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async () => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                chunksDelivered += 1;
+                if (chunksDelivered <= 5) {
+                  controller.enqueue(chunk);
+                } else {
+                  controller.close();
+                }
+              },
+              cancel() {
+                streamCanceled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      });
+      assert.equal(streamCanceled, true);
+      assert.equal(chunksDelivered, 3);
+      assert.equal(streamRes.visionStatus, "failed");
+      assert.equal(streamRes.visionError, "response_too_large");
+      assert.equal(streamRes.images.length, 2);
+      assert.equal(streamRes.items.length, 2);
+    });
+  });
+
+  it("handles non-array images, duplicate/float/negative indices, and missing fields safely", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      // 1. Non-array `images` fails soft as invalid_json
+      for (const badPayload of [
+        { images: "not-an-array" },
+        { images: { 0: { index: 0, visual_summary: "obj" } } },
+        { images: [{ index: 0, visual_summary: "   ", visible_text: 42 }] },
+      ]) {
+        const res = await describeFetchedImages(sampleImages, sampleItems, {
+          aiBaseUrl: "https://api.openai.com/v1",
+          aiApiKey: "sk-secret",
+          aiModel: "gpt-4o",
+          fetchFn: async () =>
+            new Response(
+              JSON.stringify({
+                choices: [{ message: { content: JSON.stringify(badPayload) } }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+        });
+        assert.equal(res.visionStatus, "failed");
+        assert.equal(res.visionError, "invalid_json");
+        assert.equal(res.images.length, 2);
+        assert.equal(res.items.length, 2);
+      }
+
+      // 2. Duplicate, float, negative, string indices are ignored while valid partial-field entries populate cleanly
+      const mixedRes = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "gpt-4o",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      images: [
+                        { index: -1, visual_summary: "negative", visible_text: "negative" },
+                        { index: 0.5, visual_summary: "float", visible_text: "float" },
+                        { index: "0", visual_summary: "string index", visible_text: "string index" },
+                        { index: 0, visual_summary: "First entry wins" },
+                        { index: 0, visual_summary: "Duplicate ignored", visible_text: "Duplicate text" },
+                        { index: 1, visible_text: "Only visible text present" },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      });
+      assert.equal(mixedRes.visionStatus, "ok");
+      assert.equal(mixedRes.items[0]!.visualSummary, "First entry wins");
+      assert.equal(mixedRes.items[0]!.visibleText, undefined);
+      assert.equal(mixedRes.items[1]!.visualSummary, undefined);
+      assert.equal(mixedRes.items[1]!.visibleText, "Only visible text present");
     });
   });
 });

@@ -1,7 +1,8 @@
+/// <reference lib="es2024.string" />
 import { posix } from "node:path";
 import { isGwImagesEnabled, isGwImageVisionEnabled } from "../flags.js";
 import type { ExtractedXPost } from "./types.js";
-import { assertSafePublicUrl } from "./url-normalizer.js";
+import { assertSafePublicUrl, isPrivateOrReservedIp } from "./url-normalizer.js";
 
 const DEFAULT_MAX_IMAGES = 4;
 const MAX_IMAGES_HARD_CAP = 4;
@@ -13,10 +14,12 @@ const DEFAULT_TOTAL_TIMEOUT_MS = 15_000;
 const MAX_REDIRECT_HOPS = 3;
 
 const DEFAULT_VISION_TIMEOUT_MS = 12_000;
+const MAX_VISION_RESPONSE_BYTES = 512 * 1024;
 const VISION_MAX_TOKENS = 1800;
 const VISION_VISUAL_SUMMARY_MAX_CHARS = 600;
 const VISION_VISIBLE_TEXT_MAX_CHARS = 2500;
 const QWEN_NON_THINKING_PREFIXES = ["qwen3", "qwen-flash", "qwen-plus", "qwen-turbo"];
+const EXPLICIT_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 const IMAGE_VISION_SYSTEM_PROMPT = [
   "You are an objective visual layout and text transcription engine.",
@@ -330,12 +333,9 @@ function matchesImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
 async function readBoundedResponseBody(
   res: Response,
   effectiveLimit: number,
-  maxBytesPerImage: number,
+  oversizeReason: (bytes: number) => string,
   signal: AbortSignal,
 ): Promise<{ ok: true; buffer: Buffer } | { ok: false; reason: string }> {
-  const oversizeReason = (bytes: number) =>
-    bytes > maxBytesPerImage ? "image_too_large" : "total_byte_budget_exceeded";
-
   if (!res.body) {
     if (signal.aborted) {
       return { ok: false, reason: "timeout" };
@@ -471,7 +471,7 @@ async function fetchSingleImage(
     const bodyResult = await readBoundedResponseBody(
       response,
       effectiveLimit,
-      maxBytesPerImage,
+      (bytes) => (bytes > maxBytesPerImage ? "image_too_large" : "total_byte_budget_exceeded"),
       controller.signal,
     );
     if (!bodyResult.ok) {
@@ -672,30 +672,91 @@ function extractVisionCompletionText(respJson: unknown): string | null {
   return null;
 }
 
-function parseVisionJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
+function isPrivateOrReservedVisionHost(host: string): boolean {
+  if (isPrivateOrReservedIp(host)) return true;
+  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1]!, 16);
+    const lo = parseInt(mappedHex[2]!, 16);
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    return isPrivateOrReservedIp(ipv4);
+  }
+  if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
+  return false;
+}
+
+export function resolveVisionEndpoint(rawBaseUrl: string): string | null {
+  const trimmed = rawBaseUrl.trim();
   if (!trimmed) return null;
-  const fenced = trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i);
-  const candidate = fenced ? fenced[1]! : trimmed;
+  let parsed: URL;
   try {
-    const parsed = JSON.parse(candidate);
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return null;
+
+  const isLoopback = EXPLICIT_LOOPBACK_HOSTS.has(host);
+  if (parsed.protocol === "http:") {
+    if (!isLoopback) return null;
+  } else if (parsed.protocol === "https:") {
+    if (!isLoopback) {
+      const hostNoTrailingDot = host.replace(/\.+$/, "");
+      if (
+        !hostNoTrailingDot
+        || hostNoTrailingDot === "localhost"
+        || hostNoTrailingDot.endsWith(".localhost")
+        || hostNoTrailingDot.endsWith(".local")
+        || hostNoTrailingDot.endsWith(".internal")
+        || hostNoTrailingDot.endsWith(".ts.net")
+        || isPrivateOrReservedVisionHost(host)
+      ) {
+        return null;
+      }
+    }
+  } else {
+    return null;
+  }
+
+  parsed.hash = "";
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = `${cleanPath}/chat/completions`;
+  return parsed.toString();
+}
+
+function tryParseJsonRecord(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(text);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
   } catch {
-    // fall through to outermost-brace slice
+    // ignore invalid JSON
   }
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
+  return null;
+}
+
+function parseVisionJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const direct = tryParseJsonRecord(trimmed);
+  if (direct) return direct;
+
+  const fenced = trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i);
+  if (fenced) {
+    const fromFence = tryParseJsonRecord(fenced[1]!);
+    if (fromFence) return fromFence;
+  }
+
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
   if (start !== -1 && end > start) {
-    try {
-      const parsed = JSON.parse(candidate.slice(start, end + 1));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
+    return tryParseJsonRecord(trimmed.slice(start, end + 1));
   }
   return null;
 }
@@ -707,6 +768,7 @@ function sanitizeVisionString(
 ): string | undefined {
   if (typeof raw !== "string") return undefined;
   const normalized = raw
+    .toWellFormed()
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .replace(/\r\n?/g, "\n");
   const cleaned = collapseWhitespace ? normalized.replace(/\s+/g, " ").trim() : normalized.trim();
@@ -750,6 +812,16 @@ export async function describeFetchedImages(
     };
   }
 
+  const endpoint = resolveVisionEndpoint(aiBaseUrl);
+  if (!endpoint) {
+    return {
+      images: preservedImages,
+      items: enrichedItems,
+      visionStatus: "failed",
+      visionError: "invalid_base_url",
+    };
+  }
+
   const rawTimeout = options.timeoutMs ?? DEFAULT_VISION_TIMEOUT_MS;
   const timeoutMs = Number.isFinite(rawTimeout)
     ? Math.max(1, Math.trunc(rawTimeout))
@@ -783,11 +855,10 @@ export async function describeFetchedImages(
       { role: "user", content: userContent },
     ],
   };
-  if (isDashscopeHost(aiBaseUrl) && supportsDisableThinking(aiModel)) {
+  if (isDashscopeHost(endpoint) && supportsDisableThinking(aiModel)) {
     reqBody.enable_thinking = false;
   }
 
-  const endpoint = `${aiBaseUrl.replace(/\/+$/, "")}/chat/completions`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
   timer.unref?.();
@@ -795,6 +866,7 @@ export async function describeFetchedImages(
   try {
     const res = await fetchFn(endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: {
         Authorization: `Bearer ${aiApiKey}`,
         "Content-Type": "application/json",
@@ -813,7 +885,36 @@ export async function describeFetchedImages(
       };
     }
 
-    const rawResponseText = await res.text();
+    const contentLengthHeader = res.headers.get("content-length");
+    if (contentLengthHeader !== null && contentLengthHeader.trim() !== "") {
+      const declaredBytes = Number(contentLengthHeader.trim());
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_VISION_RESPONSE_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        return {
+          images: preservedImages,
+          items: enrichedItems,
+          visionStatus: "failed",
+          visionError: "response_too_large",
+        };
+      }
+    }
+
+    const bodyResult = await readBoundedResponseBody(
+      res,
+      MAX_VISION_RESPONSE_BYTES,
+      () => "response_too_large",
+      controller.signal,
+    );
+    if (!bodyResult.ok) {
+      return {
+        images: preservedImages,
+        items: enrichedItems,
+        visionStatus: "failed",
+        visionError: bodyResult.reason,
+      };
+    }
+
+    const rawResponseText = bodyResult.buffer.toString("utf8");
     let respJson: unknown;
     try {
       respJson = JSON.parse(rawResponseText);

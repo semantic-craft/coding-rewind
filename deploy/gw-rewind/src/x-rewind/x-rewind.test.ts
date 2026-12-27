@@ -1494,4 +1494,163 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("reports vision_status='skipped' with zero AI calls when AI is configured but include_images=false, max_images=0, or CODING_REWIND_NO_GW_IMAGES=1", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-vision-skip-"));
+    const prevImgKill = process.env.CODING_REWIND_NO_GW_IMAGES;
+    const prevVisionKill = process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+    delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+    try {
+      let imageFetchCalls = 0;
+      let visionCalls = 0;
+      const mockFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/i/status/")) {
+          return jsonResponse({
+            code: 200,
+            tweet: {
+              id: "888444",
+              url: "https://x.com/skipuser/status/888444",
+              text: "Post with image for AI-configured skip path check",
+              author: { screen_name: "skipuser", name: "Skip User" },
+              media: {
+                photos: [
+                  {
+                    url: "https://pbs.twimg.com/media/skipcheck.png?name=orig",
+                    altText: "Skip check",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/2/thread/")) {
+          return jsonResponse({ code: 200, thread: [] });
+        }
+        if (url.hostname === "pbs.twimg.com") {
+          imageFetchCalls += 1;
+          return new Response(SAMPLE_PNG, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        if (url.hostname === "dashscope.aliyuncs.com") {
+          visionCalls += 1;
+          return new Response("should not be called", { status: 500 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const service = new XRewindService(
+        {
+          enabled: true,
+          memosBaseUrl: "http://127.0.0.1:5230",
+          memosToken: "t",
+          xurlBin: "/nonexistent/xurl",
+          twitterCliBin: "/nonexistent/twitter",
+          opencliBin: "/nonexistent/opencli",
+          fxtwitterBaseUrl: "https://api.fxtwitter.com",
+          firecrawlBaseUrl: "https://api.firecrawl.dev",
+          firecrawlApiKey: "",
+          jinaBaseUrl: "",
+          githubToken: "",
+          aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          aiApiKey: "sk-configured-vision-key",
+          aiModel: "qwen3.8-flash",
+          reposCatalogPath: join(dir, "REPOS.md"),
+          nowCatalogPath: "",
+          bookmarkAutoSyncDefault: false,
+          bookmarkSyncIntervalMinutes: 30,
+          bookmarkMaxPerRun: 50,
+        },
+        dir,
+        {
+          fetchFn: mockFetch,
+          execFileFn: async () => {
+            throw new Error("no cli");
+          },
+        },
+      );
+
+      try {
+        const resIncludeFalse = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/skipuser/status/888444",
+          include_images: false,
+        });
+        assert.equal(resIncludeFalse.isError, undefined);
+        assert.equal(resIncludeFalse.content.length, 1);
+        const bodyIncludeFalse = JSON.parse(
+          (resIncludeFalse.content[0] as { type: "text"; text: string }).text,
+        ) as {
+          attached_images: {
+            count: number;
+            disabledByKillSwitch: boolean;
+            vision_status: string;
+            vision_model?: string;
+            vision_error?: string;
+          };
+        };
+        assert.equal(bodyIncludeFalse.attached_images.count, 0);
+        assert.equal(bodyIncludeFalse.attached_images.disabledByKillSwitch, false);
+        assert.equal(bodyIncludeFalse.attached_images.vision_status, "skipped");
+        assert.equal(bodyIncludeFalse.attached_images.vision_model, undefined);
+        assert.equal(bodyIncludeFalse.attached_images.vision_error, undefined);
+
+        const resMaxZero = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/skipuser/status/888444",
+          max_images: 0,
+        });
+        assert.equal(resMaxZero.isError, undefined);
+        assert.equal(resMaxZero.content.length, 1);
+        const bodyMaxZero = JSON.parse(
+          (resMaxZero.content[0] as { type: "text"; text: string }).text,
+        ) as {
+          attached_images: {
+            count: number;
+            disabledByKillSwitch: boolean;
+            vision_status: string;
+            vision_model?: string;
+            vision_error?: string;
+          };
+        };
+        assert.equal(bodyMaxZero.attached_images.count, 0);
+        assert.equal(bodyMaxZero.attached_images.disabledByKillSwitch, false);
+        assert.equal(bodyMaxZero.attached_images.vision_status, "skipped");
+        assert.equal(bodyMaxZero.attached_images.vision_model, undefined);
+        assert.equal(bodyMaxZero.attached_images.vision_error, undefined);
+
+        process.env.CODING_REWIND_NO_GW_IMAGES = "1";
+        const resKillSwitch = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/skipuser/status/888444",
+        });
+        assert.equal(resKillSwitch.isError, undefined);
+        assert.equal(resKillSwitch.content.length, 1);
+        const bodyKillSwitch = JSON.parse(
+          (resKillSwitch.content[0] as { type: "text"; text: string }).text,
+        ) as {
+          attached_images: {
+            count: number;
+            disabledByKillSwitch: boolean;
+            vision_status: string;
+            vision_model?: string;
+            vision_error?: string;
+          };
+        };
+        assert.equal(bodyKillSwitch.attached_images.count, 0);
+        assert.equal(bodyKillSwitch.attached_images.disabledByKillSwitch, true);
+        assert.equal(bodyKillSwitch.attached_images.vision_status, "skipped");
+        assert.equal(bodyKillSwitch.attached_images.vision_model, undefined);
+        assert.equal(bodyKillSwitch.attached_images.vision_error, undefined);
+
+        assert.equal(imageFetchCalls, 0);
+        assert.equal(visionCalls, 0);
+      } finally {
+        service.close();
+      }
+    } finally {
+      if (prevImgKill === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
+      else process.env.CODING_REWIND_NO_GW_IMAGES = prevImgKill;
+      if (prevVisionKill === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+      else process.env.CODING_REWIND_NO_GW_IMAGE_VISION = prevVisionKill;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
