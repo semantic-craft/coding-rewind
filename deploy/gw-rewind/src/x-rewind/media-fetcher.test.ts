@@ -162,6 +162,16 @@ describe("x-rewind media-fetcher", () => {
       normalizeXImageFetchUrl("https://ton.twimg.com/media/Abc123.jpg?name=orig"),
       "https://ton.twimg.com/media/Abc123.jpg?name=orig",
     );
+    // Crafted traversal, non-default port, and userinfo URLs must not be rewritten
+    for (const crafted of [
+      "https://pbs.twimg.com/media/..%2fprofile_images/123/a.jpg",
+      "https://pbs.twimg.com/media/%2e%2e%2fprofile_images/123/a.jpg",
+      "https://pbs.twimg.com/media/..%5cprofile_images/123/a.jpg",
+      "https://pbs.twimg.com:8443/media/port.jpg",
+      "https://user@pbs.twimg.com/media/cred.jpg",
+    ]) {
+      assert.equal(normalizeXImageFetchUrl(crafted), crafted);
+    }
   });
 
   it("enforces strict HTTPS X CDN allowlist and rejects avatars, banners, emoji, and non-CDN hosts with zero network calls", async () => {
@@ -519,6 +529,220 @@ describe("x-rewind media-fetcher", () => {
       assert.equal(disabledAgain.disabledByKillSwitch, true);
       assert.equal(disabledAgain.images.length, 0);
       assert.equal(calls, 1);
+    });
+  });
+
+  it("rejects forged high-bit GIF and WebP magic-byte payloads", async () => {
+    await withImagesKillSwitch(undefined, async () => {
+      const forgedGif89 = Buffer.from([0xc7, 0xc9, 0xc6, 0xb8, 0xb9, 0xe1, 0x01, 0x00, 0x01, 0x00]);
+      const forgedGif87 = Buffer.from([0xc7, 0xc9, 0xc6, 0xb8, 0xb7, 0xe1, 0x01, 0x00, 0x01, 0x00]);
+      const forgedWebp = Buffer.from([0xd2, 0xc9, 0xc6, 0xc6, 0, 0, 0, 0, 0xd7, 0xc5, 0xc2, 0xd0]);
+
+      const routes: Record<string, { bytes: Buffer; contentType: string }> = {
+        "https://pbs.twimg.com/media/forged_gif89?name=large": { bytes: forgedGif89, contentType: "image/gif" },
+        "https://pbs.twimg.com/media/forged_gif87?name=large": { bytes: forgedGif87, contentType: "image/gif" },
+        "https://pbs.twimg.com/media/forged_webp?name=large": { bytes: forgedWebp, contentType: "image/webp" },
+      };
+
+      const mockFetch: typeof fetch = async (input) => {
+        const entry = routes[String(input)];
+        assert.ok(entry, `Unexpected URL: ${String(input)}`);
+        return new Response(new Uint8Array(entry.bytes), {
+          status: 200,
+          headers: { "Content-Type": entry.contentType },
+        });
+      };
+
+      const res = await fetchPostImages(
+        makePost({
+          media: [
+            { type: "photo", url: "https://pbs.twimg.com/media/forged_gif89" },
+            { type: "photo", url: "https://pbs.twimg.com/media/forged_gif87" },
+            { type: "photo", url: "https://pbs.twimg.com/media/forged_webp" },
+          ],
+        }),
+        { fetchFn: mockFetch },
+      );
+
+      assert.equal(res.images.length, 0);
+      assert.equal(res.skipped.length, 3);
+      assert.deepEqual(
+        res.skipped.map((s) => s.reason),
+        ["magic_bytes_mismatch", "magic_bytes_mismatch", "magic_bytes_mismatch"],
+      );
+    });
+  });
+
+  it("blocks pbs.twimg.com path traversal/encoding bypasses, non-default ports, userinfo, and trailing-dot hosts on initial URLs and redirects", async () => {
+    await withImagesKillSwitch(undefined, async () => {
+      const pathBypasses = [
+        "https://pbs.twimg.com//profile_images/123/a.jpg",
+        "https://pbs.twimg.com/%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/..%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/%2e%2e%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/..%5cprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/%252e%252e%252fprofile_images/123/a.jpg",
+      ];
+
+      let initialCalls = 0;
+      const initialMockFetch: typeof fetch = async () => {
+        initialCalls += 1;
+        return new Response(PNG_BYTES, { status: 200, headers: { "Content-Type": "image/png" } });
+      };
+
+      const initialRes = await fetchPostImages(
+        makePost({
+          media: [
+            ...pathBypasses.map((url) => ({ type: "photo" as const, url })),
+            { type: "photo", url: "https://pbs.twimg.com/media/%E0%A4%A.jpg" },
+            { type: "photo", url: "https://pbs.twimg.com:8443/media/port.jpg" },
+            { type: "photo", url: "https://user@pbs.twimg.com/media/cred.jpg" },
+            { type: "photo", url: "https://pbs.twimg.com./media/dot.jpg" },
+          ],
+        }),
+        { fetchFn: initialMockFetch },
+      );
+
+      assert.equal(initialCalls, 0);
+      assert.equal(initialRes.images.length, 0);
+      assert.equal(initialRes.skipped.length, 10);
+      assert.deepEqual(
+        initialRes.skipped.map((s) => s.reason),
+        [
+          "blocked_avatar_or_emoji_path",
+          "blocked_avatar_or_emoji_path",
+          "blocked_avatar_or_emoji_path",
+          "blocked_avatar_or_emoji_path",
+          "blocked_avatar_or_emoji_path",
+          "blocked_avatar_or_emoji_path",
+          "blocked_malformed_path",
+          "blocked_non_default_port",
+          "blocked_url_credentials",
+          "blocked_non_cdn_host",
+        ],
+      );
+
+      // Verify all 5 path bypass variants are also blocked as redirect Location targets
+      const redirectTargets: Record<string, string> = {
+        "https://pbs.twimg.com/media/r1.png?name=large": "https://pbs.twimg.com//profile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/r2.png?name=large": "https://pbs.twimg.com/%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/r3.png?name=large": "https://pbs.twimg.com/media/..%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/r4.png?name=large": "https://pbs.twimg.com/media/%2e%2e%2fprofile_images/123/a.jpg",
+        "https://pbs.twimg.com/media/r5.png?name=large": "https://pbs.twimg.com/media/..%5cprofile_images/123/a.jpg",
+      };
+      const redirectSeen: string[] = [];
+      const redirectMockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        redirectSeen.push(url);
+        const location = redirectTargets[url];
+        if (location) {
+          return new Response(null, { status: 302, headers: { location } });
+        }
+        return new Response(PNG_BYTES, { status: 200, headers: { "Content-Type": "image/png" } });
+      };
+
+      const redirectRes = await fetchPostImages(
+        makePost({
+          media: [
+            { type: "photo", url: "https://pbs.twimg.com/media/r1.png" },
+            { type: "photo", url: "https://pbs.twimg.com/media/r2.png" },
+            { type: "photo", url: "https://pbs.twimg.com/media/r3.png" },
+            { type: "photo", url: "https://pbs.twimg.com/media/r4.png" },
+            { type: "photo", url: "https://pbs.twimg.com/media/r5.png" },
+          ],
+        }),
+        { fetchFn: redirectMockFetch },
+      );
+
+      assert.equal(redirectRes.images.length, 0);
+      assert.equal(redirectRes.skipped.length, 5);
+      assert.deepEqual(
+        redirectRes.skipped.map((s) => s.reason),
+        [
+          "redirect_blocked_avatar_or_emoji_path",
+          "redirect_blocked_avatar_or_emoji_path",
+          "redirect_blocked_avatar_or_emoji_path",
+          "redirect_blocked_avatar_or_emoji_path",
+          "redirect_blocked_avatar_or_emoji_path",
+        ],
+      );
+      assert.ok(!redirectSeen.some((u) => u.includes("profile_images")));
+    });
+  });
+
+  it("bounds total network attempts and total timeout budget so many broken links stop early", async () => {
+    await withImagesKillSwitch(undefined, async () => {
+      let attemptCalls = 0;
+      const brokenFetch: typeof fetch = async () => {
+        attemptCalls += 1;
+        return new Response("upstream error", { status: 500 });
+      };
+
+      const thirtyBroken = makePost({
+        media: Array.from({ length: 30 }, (_, idx) => ({
+          type: "photo" as const,
+          url: `https://pbs.twimg.com/media/broken_${idx}.png`,
+        })),
+      });
+
+      const resDefault = await fetchPostImages(thirtyBroken, { fetchFn: brokenFetch });
+      assert.equal(attemptCalls, 8);
+      assert.equal(resDefault.images.length, 0);
+      assert.equal(resDefault.skipped.length, 30);
+      assert.equal(resDefault.skipped.filter((s) => s.reason === "http_500").length, 8);
+      assert.equal(resDefault.skipped.filter((s) => s.reason === "max_attempts_limit").length, 22);
+
+      let smallCapCalls = 0;
+      const resMaxTwo = await fetchPostImages(thirtyBroken, {
+        maxImages: 2,
+        fetchFn: async () => {
+          smallCapCalls += 1;
+          return new Response("upstream error", { status: 500 });
+        },
+      });
+      assert.equal(smallCapCalls, 4);
+      assert.equal(resMaxTwo.skipped.filter((s) => s.reason === "http_500").length, 4);
+      assert.equal(resMaxTwo.skipped.filter((s) => s.reason === "max_attempts_limit").length, 26);
+
+      // Total timeout budget cuts off remaining candidates without stalling
+      let slowCalls = 0;
+      const slowFetch: typeof fetch = async (_input, init) => {
+        slowCalls += 1;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 250);
+          timer.unref?.();
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+        return new Response(PNG_BYTES, { status: 200, headers: { "Content-Type": "image/png" } });
+      };
+
+      const fiveSlow = makePost({
+        media: Array.from({ length: 5 }, (_, idx) => ({
+          type: "photo" as const,
+          url: `https://pbs.twimg.com/media/slow_${idx}.png`,
+        })),
+      });
+      const resTimeout = await fetchPostImages(fiveSlow, {
+        timeoutMs: 5_000,
+        totalTimeoutMs: 40,
+        fetchFn: slowFetch,
+      });
+      assert.equal(slowCalls, 1);
+      assert.equal(resTimeout.images.length, 0);
+      assert.equal(resTimeout.skipped.length, 5);
+      assert.equal(resTimeout.skipped[0]!.reason, "timeout");
+      assert.deepEqual(
+        resTimeout.skipped.slice(1).map((s) => s.reason),
+        [
+          "total_timeout_exceeded",
+          "total_timeout_exceeded",
+          "total_timeout_exceeded",
+          "total_timeout_exceeded",
+        ],
+      );
     });
   });
 });

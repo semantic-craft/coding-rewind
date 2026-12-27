@@ -1,13 +1,21 @@
+import { posix } from "node:path";
 import { isGwImagesEnabled } from "../flags.js";
 import type { ExtractedXPost } from "./types.js";
 import { assertSafePublicUrl } from "./url-normalizer.js";
 
 const DEFAULT_MAX_IMAGES = 4;
 const MAX_IMAGES_HARD_CAP = 4;
+const MAX_ATTEMPTS_HARD_CAP = 8;
 const DEFAULT_MAX_BYTES_PER_IMAGE = 2 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 8_000;
+const DEFAULT_TOTAL_TIMEOUT_MS = 15_000;
 const MAX_REDIRECT_HOPS = 3;
+
+const GIF87A_MAGIC = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]); // "GIF87a"
+const GIF89A_MAGIC = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]); // "GIF89a"
+const RIFF_MAGIC = Buffer.from([0x52, 0x49, 0x46, 0x46]); // "RIFF"
+const WEBP_MAGIC = Buffer.from([0x57, 0x45, 0x42, 0x50]); // "WEBP"
 
 const ALLOWED_X_IMAGE_HOSTS = new Set([
   "pbs.twimg.com",
@@ -62,9 +70,11 @@ export interface SkippedPostImageItem {
 
 export interface FetchPostImagesOptions {
   maxImages?: number;
+  maxAttempts?: number;
   maxBytesPerImage?: number;
   maxTotalBytes?: number;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
   fetchFn?: typeof fetch;
 }
 
@@ -85,6 +95,45 @@ function isObviousVideoStreamUrl(rawUrl: string): boolean {
   }
 }
 
+const normalizePbsPath = (p: string): string => {
+  const normalized = posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, "/");
+  return normalized.startsWith("/") ? normalized : `/${normalized}`;
+};
+
+const TRAVERSAL_SEGMENT_RE = /(?:^|\/)\.\.(?:\/|$)/;
+
+function collectNormalizedPbsPaths(
+  pathname: string,
+): { ok: true; paths: string[]; hasTraversal: boolean } | { ok: false } {
+  const paths: string[] = [];
+  let current = pathname;
+  let hasTraversal = TRAVERSAL_SEGMENT_RE.test(current.replace(/\\/g, "/"));
+  paths.push(normalizePbsPath(current));
+  for (let pass = 0; pass < 2; pass++) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return { ok: false };
+    }
+    if (decoded === current) break;
+    current = decoded;
+    if (TRAVERSAL_SEGMENT_RE.test(current.replace(/\\/g, "/"))) {
+      hasTraversal = true;
+    }
+    paths.push(normalizePbsPath(current));
+  }
+  return { ok: true, paths, hasTraversal };
+}
+
+function isRejectedPbsPath(normalizedPath: string): boolean {
+  const lower = normalizedPath.toLowerCase();
+  return (
+    REJECTED_PBS_EXACT_PATHS.has(lower)
+    || REJECTED_PBS_PATH_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
+}
+
 export function normalizeXImageFetchUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   let parsed: URL;
@@ -93,11 +142,26 @@ export function normalizeXImageFetchUrl(rawUrl: string): string {
   } catch {
     return trimmed;
   }
-  if (parsed.hostname.toLowerCase() === "pbs.twimg.com" && parsed.pathname.startsWith("/media/")) {
-    const name = parsed.searchParams.get("name")?.trim().toLowerCase();
-    if (!name || name === "orig" || name === "4096x4096") {
-      parsed.searchParams.set("name", "large");
-      return parsed.toString();
+  if (
+    parsed.protocol === "https:"
+    && !parsed.username
+    && !parsed.password
+    && parsed.port === ""
+    && parsed.hostname.toLowerCase() === "pbs.twimg.com"
+  ) {
+    const normalizedPaths = collectNormalizedPbsPaths(parsed.pathname);
+    if (
+      normalizedPaths.ok
+      && !normalizedPaths.hasTraversal
+      && parsed.pathname.startsWith("/media/")
+      && normalizedPaths.paths.every((p) => p.startsWith("/media/"))
+      && !normalizedPaths.paths.some(isRejectedPbsPath)
+    ) {
+      const name = parsed.searchParams.get("name")?.trim().toLowerCase();
+      if (!name || name === "orig" || name === "4096x4096") {
+        parsed.searchParams.set("name", "large");
+        return parsed.toString();
+      }
     }
   }
   return trimmed;
@@ -166,20 +230,12 @@ function validateAllowedXImageUrl(rawUrl: string): { ok: true; url: URL } | { ok
     return { ok: false, reason: "blocked_non_cdn_host" };
   }
   if (host === "pbs.twimg.com") {
-    const rawPath = parsed.pathname.toLowerCase();
-    let decodedPath: string;
-    try {
-      decodedPath = decodeURIComponent(parsed.pathname).toLowerCase();
-    } catch {
+    const normalizedPaths = collectNormalizedPbsPaths(parsed.pathname);
+    if (!normalizedPaths.ok) {
       return { ok: false, reason: "blocked_malformed_path" };
     }
-    for (const candidatePath of [rawPath, decodedPath]) {
-      if (
-        REJECTED_PBS_EXACT_PATHS.has(candidatePath)
-        || REJECTED_PBS_PATH_PREFIXES.some((prefix) => candidatePath.startsWith(prefix))
-      ) {
-        return { ok: false, reason: "blocked_avatar_or_emoji_path" };
-      }
+    if (normalizedPaths.paths.some(isRejectedPbsPath)) {
+      return { ok: false, reason: "blocked_avatar_or_emoji_path" };
     }
   }
   return { ok: true, url: parsed };
@@ -211,14 +267,14 @@ function matchesImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
       );
     case "image/gif": {
       if (buffer.length < 6) return false;
-      const sig = buffer.subarray(0, 6).toString("ascii");
-      return sig === "GIF87a" || sig === "GIF89a";
+      const head = buffer.subarray(0, 6);
+      return head.equals(GIF87A_MAGIC) || head.equals(GIF89A_MAGIC);
     }
     case "image/webp":
       return (
         buffer.length >= 12
-        && buffer.subarray(0, 4).toString("ascii") === "RIFF"
-        && buffer.subarray(8, 12).toString("ascii") === "WEBP"
+        && buffer.subarray(0, 4).equals(RIFF_MAGIC)
+        && buffer.subarray(8, 12).equals(WEBP_MAGIC)
       );
     default:
       return false;
@@ -270,8 +326,24 @@ async function readBoundedResponseBody(
   return { ok: true, buffer: Buffer.concat(chunks, received) };
 }
 
-async function fetchSingleImage(
+function prepareInitialImageUrl(
   sourceUrl: string,
+): { ok: true; url: string } | { ok: false; reason: string } {
+  const initialCheck = validateAllowedXImageUrl(sourceUrl);
+  if (!initialCheck.ok) {
+    return initialCheck;
+  }
+
+  const normalizedUrl = normalizeXImageFetchUrl(initialCheck.url.toString());
+  const normalizedCheck = validateAllowedXImageUrl(normalizedUrl);
+  if (!normalizedCheck.ok) {
+    return normalizedCheck;
+  }
+  return { ok: true, url: normalizedCheck.url.toString() };
+}
+
+async function fetchSingleImage(
+  initialUrl: string,
   fetchFn: typeof fetch,
   maxBytesPerImage: number,
   remainingTotalBytes: number,
@@ -280,17 +352,7 @@ async function fetchSingleImage(
   | { ok: true; fetchedUrl: string; mimeType: string; buffer: Buffer }
   | { ok: false; reason: string }
 > {
-  const initialCheck = validateAllowedXImageUrl(sourceUrl);
-  if (!initialCheck.ok) {
-    return initialCheck;
-  }
-
-  let currentUrl = normalizeXImageFetchUrl(initialCheck.url.toString());
-  const normalizedCheck = validateAllowedXImageUrl(currentUrl);
-  if (!normalizedCheck.ok) {
-    return normalizedCheck;
-  }
-  currentUrl = normalizedCheck.url.toString();
+  let currentUrl = initialUrl;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
@@ -433,6 +495,15 @@ export async function fetchPostImages(
   const timeoutMs = Number.isFinite(rawTimeout)
     ? Math.max(1, Math.trunc(rawTimeout))
     : DEFAULT_TIMEOUT_MS;
+  const defaultMaxAttempts = Math.min(MAX_ATTEMPTS_HARD_CAP, Math.max(maxImages * 2, maxImages));
+  const rawMaxAttempts = options.maxAttempts ?? defaultMaxAttempts;
+  const maxAttempts = Number.isFinite(rawMaxAttempts)
+    ? Math.max(0, Math.min(MAX_ATTEMPTS_HARD_CAP, Math.trunc(rawMaxAttempts)))
+    : defaultMaxAttempts;
+  const rawTotalTimeout = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
+  const totalTimeoutMs = Number.isFinite(rawTotalTimeout)
+    ? Math.max(1, Math.trunc(rawTotalTimeout))
+    : DEFAULT_TOTAL_TIMEOUT_MS;
   const fetchFn = options.fetchFn ?? fetch;
 
   const candidates = collectPostImageCandidates(post);
@@ -440,6 +511,9 @@ export async function fetchPostImages(
   const items: FetchedPostImageItem[] = [];
   const skipped: SkippedPostImageItem[] = [];
   let totalBytes = 0;
+  let attempts = 0;
+  const deadlineMs = performance.now() + totalTimeoutMs;
+  let totalTimeoutExhausted = false;
 
   for (const candidate of candidates) {
     if (images.length >= maxImages) {
@@ -453,14 +527,37 @@ export async function fetchPostImages(
       continue;
     }
 
+    const prepared = prepareInitialImageUrl(candidate.sourceUrl);
+    if (!prepared.ok) {
+      skipped.push({ sourceUrl: candidate.sourceUrl, reason: prepared.reason });
+      continue;
+    }
+
+    if (attempts >= maxAttempts) {
+      skipped.push({ sourceUrl: candidate.sourceUrl, reason: "max_attempts_limit" });
+      continue;
+    }
+
+    const remainingBudgetMs = Math.floor(deadlineMs - performance.now());
+    if (totalTimeoutExhausted || remainingBudgetMs <= 0) {
+      skipped.push({ sourceUrl: candidate.sourceUrl, reason: "total_timeout_exceeded" });
+      continue;
+    }
+
+    attempts += 1;
+    const boundedByTotalBudget = remainingBudgetMs <= timeoutMs;
+    const effectiveTimeoutMs = Math.min(timeoutMs, remainingBudgetMs);
     const result = await fetchSingleImage(
-      candidate.sourceUrl,
+      prepared.url,
       fetchFn,
       maxBytesPerImage,
       remainingTotalBytes,
-      timeoutMs,
+      effectiveTimeoutMs,
     );
     if (!result.ok) {
+      if (boundedByTotalBudget && result.reason === "timeout") {
+        totalTimeoutExhausted = true;
+      }
       skipped.push({ sourceUrl: candidate.sourceUrl, reason: result.reason });
       continue;
     }

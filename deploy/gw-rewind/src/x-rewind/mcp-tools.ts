@@ -156,11 +156,11 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
     {
       name: "rewind_save_x_clip",
       description:
-        "Idempotently archive an extracted X post into Coding Rewind (Memos) with 100% verbatim post text, matched project place tags, and a separate AI relevance analysis note.",
+        "Archive an extracted X post into Coding Rewind (Memos) with 100% verbatim post text (deduplicated by post URL), matched project place tags, and a separate AI relevance analysis note (appended as a comment on repeat calls).",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: false,
         openWorldHint: false,
       },
       inputSchema: {

@@ -802,7 +802,7 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
     assert.deepEqual(byName.get("rewind_save_x_clip")?.annotations, {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     });
     assert.deepEqual(byName.get("rewind_update_clip")?.annotations, {
@@ -1130,7 +1130,7 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
         assert.deepEqual(listedByName.get("rewind_save_x_clip")?.annotations, {
           readOnlyHint: false,
           destructiveHint: false,
-          idempotentHint: true,
+          idempotentHint: false,
           openWorldHint: false,
         });
         assert.deepEqual(listedByName.get("rewind_update_clip")?.annotations, {
