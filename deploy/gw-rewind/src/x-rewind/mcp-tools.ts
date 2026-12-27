@@ -3,15 +3,27 @@ import { formatExtractedPostAsVerbatimMarkdown } from "./memos-bridge.js";
 import type { XRewindService } from "./service.js";
 import type { PreferredBackend } from "./types.js";
 
+export interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface ExposedMcpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations: McpToolAnnotations;
 }
+
+export type McpToolContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
 
 export interface McpToolCallResult {
   [key: string]: unknown;
-  content: Array<{ type: "text"; text: string }>;
+  content: McpToolContentBlock[];
   isError?: boolean;
 }
 
@@ -28,10 +40,10 @@ export function xRewindServerInstructions(): string {
   return [
     "This connector bridges X (Twitter) content extraction and Coding Rewind (Memos) inspiration archiving.",
     "When the user pastes an X/Twitter URL:",
-    "1) Call `x_fetch_post` to extract the complete post, thread, quote, X Article, and expanded GitHub/web links.",
+    "1) Call `x_fetch_post` to extract the complete post, thread, quote, X Article, and expanded GitHub/web links. Post/article images are attached as MCP image blocks (when enabled) so you can inspect screenshots directly.",
     "2) Call `rewind_list_projects` to inspect the user's active engineering repos, writing projects, and `#topic/new-project-ideas`.",
     "3) Give the user a sharp relevance assessment: what the post contributes, which existing projects it could improve (and how), or whether it merits a new project idea.",
-    "4) When saving, call `rewind_save_x_clip` with 100% verbatim extracted post markdown in `verbatim_content` and put your project relevance analysis in `analysis_note` (saved as a separate Coding Rewind note comment).",
+    "4) When saving, call `rewind_save_x_clip` with 100% verbatim extracted post markdown in `verbatim_content` (never copy base64 image data into `verbatim_content`) and put your project relevance analysis in `analysis_note` (saved as a separate Coding Rewind note comment).",
     "Never invent post text when extraction fails; surface the error clearly. Physical delete is intentionally unavailable via MCP.",
   ].join("\n\n");
 }
@@ -41,7 +53,13 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
     {
       name: "x_fetch_post",
       description:
-        "Extract an X (Twitter) post, thread, X Article, quote tweet, and expanded GitHub/web links using tiered backends (FxTwitter -> Firecrawl -> Official X API v2 -> Local read-only CLI).",
+        "Extract an X (Twitter) post, thread, X Article, quote tweet, expanded GitHub/web links, and (by default) post/article images as MCP image blocks using tiered backends (FxTwitter -> Firecrawl -> Official X API v2 -> Local read-only CLI).",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -61,6 +79,16 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
             type: "boolean",
             description: "Expand t.co URLs and fetch GitHub README / web summaries (default true).",
           },
+          include_images: {
+            type: "boolean",
+            description: "Attach post/article images as MCP image blocks for visual inspection (default true).",
+          },
+          max_images: {
+            type: "integer",
+            minimum: 0,
+            maximum: 4,
+            description: "Max post/article images to attach when include_images is true (0-4, default 4).",
+          },
           prefer_backend: {
             type: "string",
             enum: ["auto", "fxtwitter", "firecrawl", "x_api_v2", "local_cli"],
@@ -74,6 +102,12 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
       name: "x_sync_bookmarks",
       description:
         "Incrementally fetch the owner's newest X/Twitter bookmarks (official X API v2 first, or local CLI for bookmark folders) and optionally archive them to Coding Rewind.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -103,6 +137,12 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
       name: "rewind_list_projects",
       description:
         "Return the user's active Coding Rewind Places (#project/*, #topic/*, #person/*) merged with engineering repository briefs from REPOS.md for project relevance matching.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -117,6 +157,12 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
       name: "rewind_save_x_clip",
       description:
         "Idempotently archive an extracted X post into Coding Rewind (Memos) with 100% verbatim post text, matched project place tags, and a separate AI relevance analysis note.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -160,6 +206,12 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
       name: "rewind_list_inbox",
       description:
         "List or search saved Coding Rewind clips (defaults to active X posts) to review prior captures and project triage status.",
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -180,6 +232,12 @@ export function xRewindToolDefinitions(): ExposedMcpTool[] {
       name: "rewind_update_clip",
       description:
         "Update project place tags, color, archive state, or append a follow-up analysis note on an existing Coding Rewind clip without altering its verbatim body.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       inputSchema: {
         type: "object",
         properties: {
@@ -255,10 +313,35 @@ export async function callXRewindTool(
         expandLinks: boolArg(args, "expand_links") ?? true,
         preferBackend,
       });
-      return jsonText({
-        post,
-        verbatim_markdown: formatExtractedPostAsVerbatimMarkdown(post),
-      });
+      const includeImages = boolArg(args, "include_images") ?? true;
+      const rawMaxImages = numArg(args, "max_images") ?? 4;
+      const maxImages = Math.max(0, Math.min(4, Math.trunc(rawMaxImages)));
+      const fetched =
+        includeImages && maxImages > 0
+          ? await service.fetchPostImages(post, { maxImages })
+          : { images: [], items: [], skipped: [], disabledByKillSwitch: false };
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                post,
+                verbatim_markdown: formatExtractedPostAsVerbatimMarkdown(post),
+                attached_images: {
+                  count: fetched.images.length,
+                  items: fetched.items,
+                  skipped: fetched.skipped,
+                  disabledByKillSwitch: fetched.disabledByKillSwitch,
+                },
+              },
+              null,
+              2,
+            ),
+          },
+          ...fetched.images,
+        ],
+      };
     }
 
     if (name === "x_sync_bookmarks") {

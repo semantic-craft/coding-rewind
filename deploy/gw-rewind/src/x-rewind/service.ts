@@ -10,6 +10,7 @@ import {
 } from "./extractors.js";
 import { XRewindJobStore, type PendingIngest } from "./job-store.js";
 import { expandExternalLinks } from "./link-expander.js";
+import { fetchPostImages, type FetchPostImagesResult } from "./media-fetcher.js";
 import {
   formatExtractedPostAsVerbatimMarkdown,
   MemosBridge,
@@ -205,6 +206,16 @@ export class XRewindService {
       });
     }
     return post;
+  }
+
+  async fetchPostImages(
+    post: ExtractedXPost,
+    options?: { maxImages?: number },
+  ): Promise<FetchPostImagesResult> {
+    return fetchPostImages(post, {
+      ...options,
+      fetchFn: this.fetchFn,
+    });
   }
 
   async listProjects(forceRefresh = false): Promise<ProjectCatalogEntry[]> {

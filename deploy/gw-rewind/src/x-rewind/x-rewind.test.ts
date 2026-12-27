@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { defaultGwRewindConfig } from "../config-schema.js";
 import type { ServerConfig } from "../config.js";
+import { SingleUserOAuthProvider } from "../oauth-provider.js";
 import { createServer } from "../server.js";
 import {
   assertReadOnlyLocalCliArgs,
@@ -19,12 +20,19 @@ import {
 } from "./extractors.js";
 import { expandExternalLinks, wrapUntrustedContent } from "./link-expander.js";
 import {
+  callXRewindTool,
+  xRewindServerInstructions,
+  xRewindToolDefinitions,
+} from "./mcp-tools.js";
+import {
   buildClipMemoContent,
+  formatExtractedPostAsVerbatimMarkdown,
   MemosBridge,
   parseClipMemoContent,
   rewriteClipMetadataPreservingBody,
 } from "./memos-bridge.js";
 import { RelevanceAnalyzer } from "./relevance-analyzer.js";
+import { XRewindService } from "./service.js";
 import {
   assertSafePublicUrl,
   deriveMemoIdForXPost,
@@ -739,6 +747,440 @@ describe("x-rewind memos wire format & full server integration", () => {
         await running.close();
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+async function parseMcpRpcResponse(res: Response): Promise<Record<string, unknown>> {
+  const ct = res.headers.get("content-type") ?? "";
+  const raw = await res.text();
+  if (ct.includes("application/json")) {
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
+  const dataLines = raw
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice("data:".length).trim())
+    .filter(Boolean);
+  assert.ok(dataLines.length > 0, `Expected SSE data line in MCP response: ${raw}`);
+  return JSON.parse(dataLines[dataLines.length - 1]!) as Record<string, unknown>;
+}
+
+describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
+  const SAMPLE_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+
+  it("declares explicit MCP ToolAnnotations on all 6 tools and x_fetch_post image schema params", () => {
+    const tools = xRewindToolDefinitions();
+    assert.equal(tools.length, 6);
+    const byName = new Map(tools.map((t) => [t.name, t]));
+
+    assert.deepEqual(byName.get("x_fetch_post")?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    });
+    assert.deepEqual(byName.get("rewind_list_projects")?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(byName.get("rewind_list_inbox")?.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(byName.get("x_sync_bookmarks")?.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    });
+    assert.deepEqual(byName.get("rewind_save_x_clip")?.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(byName.get("rewind_update_clip")?.annotations, {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+
+    const fetchSchema = byName.get("x_fetch_post")?.inputSchema as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    assert.equal(fetchSchema.properties?.include_images?.type, "boolean");
+    assert.equal(fetchSchema.properties?.max_images?.type, "integer");
+    assert.equal(fetchSchema.properties?.max_images?.minimum, 0);
+    assert.equal(fetchSchema.properties?.max_images?.maximum, 4);
+
+    const instructions = xRewindServerInstructions();
+    assert.match(instructions, /image/i);
+    assert.match(instructions, /base64/i);
+  });
+
+  it("controls image attachment via include_images, max_images, and CODING_REWIND_NO_GW_IMAGES while keeping verbatim_markdown untouched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-img-"));
+    const prevKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    try {
+      let imageFetchCalls = 0;
+      const mockFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/i/status/")) {
+          return jsonResponse({
+            code: 200,
+            tweet: {
+              id: "555111",
+              url: "https://x.com/visualdev/status/555111",
+              text: "Look at this latency benchmark chart",
+              author: { screen_name: "visualdev", name: "Visual Dev" },
+              media: {
+                photos: [
+                  {
+                    url: "https://pbs.twimg.com/media/bench1.png?name=orig",
+                    altText: "Latency chart",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/2/thread/")) {
+          return jsonResponse({ code: 200, thread: [] });
+        }
+        if (url.hostname === "pbs.twimg.com") {
+          imageFetchCalls += 1;
+          assert.equal(url.searchParams.get("name"), "large");
+          return new Response(SAMPLE_PNG, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const service = new XRewindService(
+        {
+          enabled: true,
+          memosBaseUrl: "http://127.0.0.1:5230",
+          memosToken: "t",
+          xurlBin: "/nonexistent/xurl",
+          twitterCliBin: "/nonexistent/twitter",
+          opencliBin: "/nonexistent/opencli",
+          fxtwitterBaseUrl: "https://api.fxtwitter.com",
+          firecrawlBaseUrl: "https://api.firecrawl.dev",
+          firecrawlApiKey: "",
+          jinaBaseUrl: "",
+          githubToken: "",
+          aiBaseUrl: "",
+          aiApiKey: "",
+          aiModel: "test",
+          reposCatalogPath: join(dir, "REPOS.md"),
+          nowCatalogPath: "",
+          bookmarkAutoSyncDefault: false,
+          bookmarkSyncIntervalMinutes: 30,
+          bookmarkMaxPerRun: 50,
+        },
+        dir,
+        {
+          fetchFn: mockFetch,
+          execFileFn: async () => {
+            throw new Error("no cli");
+          },
+        },
+      );
+
+      try {
+        const resDefault = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/visualdev/status/555111",
+        });
+        assert.equal(resDefault.isError, undefined);
+        assert.equal(resDefault.content.length, 2);
+        assert.equal(resDefault.content[0]!.type, "text");
+        assert.equal(resDefault.content[1]!.type, "image");
+        const imgBlock = resDefault.content[1] as { type: "image"; data: string; mimeType: string };
+        assert.equal(imgBlock.mimeType, "image/png");
+        assert.equal(imgBlock.data, SAMPLE_PNG.toString("base64"));
+
+        const payloadDefault = JSON.parse(
+          (resDefault.content[0] as { type: "text"; text: string }).text,
+        ) as {
+          post: Parameters<typeof formatExtractedPostAsVerbatimMarkdown>[0];
+          verbatim_markdown: string;
+          attached_images: {
+            count: number;
+            items: Array<{ sourceUrl: string; fetchedUrl: string; mimeType: string; bytes: number; altText?: string }>;
+            skipped: Array<{ sourceUrl: string; reason: string }>;
+            disabledByKillSwitch: boolean;
+          };
+        };
+        assert.equal(
+          payloadDefault.verbatim_markdown,
+          formatExtractedPostAsVerbatimMarkdown(payloadDefault.post),
+        );
+        assert.equal(payloadDefault.verbatim_markdown.includes(SAMPLE_PNG.toString("base64")), false);
+        assert.equal(payloadDefault.attached_images.count, 1);
+        assert.equal(payloadDefault.attached_images.disabledByKillSwitch, false);
+        assert.equal(payloadDefault.attached_images.items[0]!.altText, "Latency chart");
+        assert.equal(imageFetchCalls, 1);
+
+        const resDisabledArg = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/visualdev/status/555111",
+          include_images: false,
+        });
+        assert.equal(resDisabledArg.content.length, 1);
+        assert.equal(imageFetchCalls, 1);
+
+        const resZeroMax = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/visualdev/status/555111",
+          max_images: 0,
+        });
+        assert.equal(resZeroMax.content.length, 1);
+        assert.equal(imageFetchCalls, 1);
+
+        process.env.CODING_REWIND_NO_GW_IMAGES = "1";
+        const resKillSwitch = await callXRewindTool(service, "x_fetch_post", {
+          url: "https://x.com/visualdev/status/555111",
+        });
+        assert.equal(resKillSwitch.content.length, 1);
+        assert.equal(imageFetchCalls, 1);
+        const payloadKilled = JSON.parse(
+          (resKillSwitch.content[0] as { type: "text"; text: string }).text,
+        ) as { attached_images: { count: number; disabledByKillSwitch: boolean } };
+        assert.equal(payloadKilled.attached_images.count, 0);
+        assert.equal(payloadKilled.attached_images.disabledByKillSwitch, true);
+      } finally {
+        service.close();
+      }
+    } finally {
+      if (prevKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
+      else process.env.CODING_REWIND_NO_GW_IMAGES = prevKillSwitch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes ToolAnnotations via HTTP /mcp tools/list and returns text + image blocks on tools/call x_fetch_post", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-wire-"));
+    const prevKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    try {
+      const fetchedImageUrls: string[] = [];
+      const mockFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/i/status/")) {
+          return jsonResponse({
+            code: 200,
+            tweet: {
+              id: "888222",
+              url: "https://x.com/wireuser/status/888222",
+              text: "Wire test post with screenshot",
+              author: { screen_name: "wireuser", name: "Wire User" },
+              media: {
+                photos: [
+                  {
+                    url: "https://pbs.twimg.com/media/wiretest.png?name=orig",
+                    altText: "Wire screenshot",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/2/thread/")) {
+          return jsonResponse({ code: 200, thread: [] });
+        }
+        if (url.hostname === "pbs.twimg.com") {
+          fetchedImageUrls.push(url.toString());
+          return new Response(SAMPLE_PNG, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const defaults = defaultGwRewindConfig();
+      const serverConfig: ServerConfig = {
+        configDir: dir,
+        stateDir: dir,
+        host: "127.0.0.1",
+        port: 0,
+        listenPort: 0,
+        bindTailscale: false,
+        alsoBindLoopback: true,
+        bindRetrySeconds: 0,
+        allowWildcardBind: false,
+        allowedPeerIps: ["127.0.0.1", "::1"],
+        oauth: {
+          ownerToken: "0123456789abcdef0123456789abcdef",
+          accessTokenTtlSeconds: 3600,
+          refreshTokenTtlSeconds: 86_400,
+          rotateRefreshTokens: false,
+          refreshTokenGraceSeconds: 300,
+          scopes: ["coding-rewind"],
+          allowedResourceUrls: [],
+          allowedRedirectHosts: ["127.0.0.1"],
+        },
+        allowedHosts: ["*"],
+        publicBaseUrl: "http://127.0.0.1:0",
+        logging: { ...defaults.logging, level: "silent", trustProxy: false },
+        xRewind: {
+          enabled: true,
+          memosBaseUrl: "http://127.0.0.1:5230",
+          memosToken: "test-memos-token",
+          xurlBin: "/nonexistent/xurl",
+          twitterCliBin: "/nonexistent/twitter",
+          opencliBin: "/nonexistent/opencli",
+          fxtwitterBaseUrl: "https://api.fxtwitter.com",
+          firecrawlBaseUrl: "https://api.firecrawl.dev",
+          firecrawlApiKey: "",
+          jinaBaseUrl: "",
+          githubToken: "",
+          aiBaseUrl: "",
+          aiApiKey: "",
+          aiModel: "test",
+          reposCatalogPath: join(dir, "REPOS.md"),
+          nowCatalogPath: "",
+          bookmarkAutoSyncDefault: false,
+          bookmarkSyncIntervalMinutes: 30,
+          bookmarkMaxPerRun: 50,
+        },
+      };
+
+      const running = await createServer(serverConfig, {
+        xRewindDeps: {
+          fetchFn: mockFetch,
+          execFileFn: async () => {
+            throw new Error("no cli");
+          },
+        },
+      });
+      const httpServer = createHttpServer(running.app);
+      await new Promise<void>((r) => httpServer.listen(0, "127.0.0.1", r));
+      const port = (httpServer.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        const mcpUrl = new URL("/mcp", serverConfig.publicBaseUrl);
+        const seedProvider = new SingleUserOAuthProvider(serverConfig.oauth, mcpUrl, dir);
+        const oauthClient = await seedProvider.clientsStore.registerClient!({
+          redirect_uris: ["http://127.0.0.1/callback"],
+          client_name: "MCP Wire Test",
+        });
+        seedProvider["codes"].set("mcp-wire-code", {
+          clientId: oauthClient.client_id,
+          params: {
+            redirectUri: "http://127.0.0.1/callback",
+            codeChallenge: "challenge",
+            scopes: ["coding-rewind"],
+            resource: mcpUrl,
+          },
+          expiresAtMs: Date.now() + 60_000,
+        });
+        const tokens = await seedProvider.exchangeAuthorizationCode(
+          oauthClient,
+          "mcp-wire-code",
+          undefined,
+          "http://127.0.0.1/callback",
+          mcpUrl,
+        );
+        seedProvider.close();
+
+        const mcpHeaders = {
+          Authorization: `Bearer ${tokens.access_token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        };
+
+        const listRes = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        });
+        assert.equal(listRes.status, 200);
+        const listRpc = await parseMcpRpcResponse(listRes);
+        const listedTools = (listRpc.result as { tools: Array<{ name: string; annotations?: Record<string, boolean> }> }).tools;
+        assert.equal(listedTools.length, 6);
+        const listedByName = new Map(listedTools.map((t) => [t.name, t]));
+        assert.deepEqual(listedByName.get("x_fetch_post")?.annotations, {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        });
+        assert.deepEqual(listedByName.get("rewind_list_projects")?.annotations, {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+        assert.deepEqual(listedByName.get("rewind_list_inbox")?.annotations, {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+        assert.deepEqual(listedByName.get("x_sync_bookmarks")?.annotations, {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        });
+        assert.deepEqual(listedByName.get("rewind_save_x_clip")?.annotations, {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+        assert.deepEqual(listedByName.get("rewind_update_clip")?.annotations, {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        });
+
+        const callRes = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "x_fetch_post",
+              arguments: { url: "https://x.com/wireuser/status/888222" },
+            },
+          }),
+        });
+        assert.equal(callRes.status, 200);
+        const callRpc = await parseMcpRpcResponse(callRes);
+        const callResult = callRpc.result as {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+          isError?: boolean;
+        };
+        assert.equal(callResult.isError, undefined);
+        assert.equal(callResult.content.length, 2);
+        assert.equal(callResult.content[0]!.type, "text");
+        assert.equal(callResult.content[1]!.type, "image");
+        assert.equal(callResult.content[1]!.mimeType, "image/png");
+        assert.equal(callResult.content[1]!.data, SAMPLE_PNG.toString("base64"));
+
+        const textBody = JSON.parse(callResult.content[0]!.text!) as {
+          verbatim_markdown: string;
+          attached_images: { count: number; disabledByKillSwitch: boolean };
+        };
+        assert.equal(textBody.attached_images.count, 1);
+        assert.equal(textBody.attached_images.disabledByKillSwitch, false);
+        assert.equal(textBody.verbatim_markdown.includes(SAMPLE_PNG.toString("base64")), false);
+        assert.deepEqual(fetchedImageUrls, ["https://pbs.twimg.com/media/wiretest.png?name=large"]);
+      } finally {
+        await new Promise<void>((r) => httpServer.close(() => r()));
+        await running.close();
+      }
+    } finally {
+      if (prevKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
+      else process.env.CODING_REWIND_NO_GW_IMAGES = prevKillSwitch;
       rmSync(dir, { recursive: true, force: true });
     }
   });
