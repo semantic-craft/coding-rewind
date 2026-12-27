@@ -6,6 +6,8 @@ import type {
   RewindNote,
 } from "./types.js";
 
+const MAX_MEMOS_PAGES = 10_000;
+const MAX_COMMENT_PAGES = 1_000;
 const PLACE_TAG = "#rewind/place";
 const NOTE_MARKER = "<!-- rewind-note-v1 -->";
 const CONTEXT_MARKER = "<!-- rewind-context-v1 -->";
@@ -522,11 +524,11 @@ export class MemosBridge {
     return Boolean(this.baseUrl && this.token);
   }
 
-  private async requestJson(
+  private async requestRawJson(
     method: string,
     pathWithQuery: string,
     body?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<unknown> {
     if (!this.isConfigured()) {
       throw new Error("Memos bridge is not configured (missing memosBaseUrl or memosToken)");
     }
@@ -553,42 +555,57 @@ export class MemosBridge {
       const text = await res.text().catch(() => "");
       throw new Error(`Memos HTTP ${res.status} on ${method} ${pathWithQuery}: ${text.slice(0, 240)}`);
     }
-    const json = await res.json().catch((error: unknown) => {
+    return res.json().catch((error: unknown) => {
       if (method === "GET") throw new TemporaryMemosReadError();
       throw error;
     });
+  }
+
+  private async requestJson(
+    method: string,
+    pathWithQuery: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const json = await this.requestRawJson(method, pathWithQuery, body);
     return isRecord(json) ? json : {};
   }
 
-  private async listAllMemos(pageSize = 100, maxPages = 50): Promise<Record<string, unknown>[]> {
-    const all: Record<string, unknown>[] = [];
+  private async *listPages(commentParent?: string) {
+    const path = commentParent === undefined
+      ? "/api/memos?pageSize=100"
+      : `/api/memos/${encodeURIComponent(commentParent)}/comments?pageSize=50`;
     const seenTokens = new Set<string>();
     let pageToken = "";
+    const maxPages = commentParent === undefined ? MAX_MEMOS_PAGES : MAX_COMMENT_PAGES;
     for (let page = 0; page < maxPages; page++) {
-      const query = pageToken
-        ? `/api/memos?pageSize=${pageSize}&pageToken=${encodeURIComponent(pageToken)}`
-        : `/api/memos?pageSize=${pageSize}`;
-      const resp = await this.requestJson("GET", query);
-      const batch = Array.isArray(resp.memos) ? resp.memos : [];
-      for (const item of batch) {
-        if (isRecord(item)) all.push(item);
-      }
-      const next = asString(resp.nextPageToken);
-      if (!next) break;
+      const query = pageToken ? `${path}&pageToken=${encodeURIComponent(pageToken)}` : path;
+      const resp = await this.requestRawJson("GET", query);
+      if (!isRecord(resp)) throw new Error("Invalid Memos page");
+      const items = commentParent !== undefined && !Array.isArray(resp.memos)
+        ? resp.comments ?? resp.memos
+        : resp.memos;
+      if (items != null && !Array.isArray(items)) throw new Error("Invalid Memos page");
+      yield (items ?? []).filter(isRecord);
+
+      const next = resp.nextPageToken;
+      if (next == null || next === "") return;
+      if (typeof next !== "string") throw new Error("Invalid Memos nextPageToken");
       if (seenTokens.has(next)) throw new Error("Repeated Memos nextPageToken");
       seenTokens.add(next);
       pageToken = next;
     }
-    return all;
+    // A peer can keep issuing fresh cursors forever. Never publish a partial scan.
+    throw new Error("Memos pagination limit exceeded");
   }
 
   async listActivePlaces(): Promise<ProjectCatalogEntry[]> {
-    const memos = await this.listAllMemos(100, 30);
     const byPlace = new Map<string, ProjectCatalogEntry>();
-    for (const m of memos) {
-      const parsed = parsePlaceMemo(asString(m.content));
-      if (parsed && !byPlace.has(parsed.place)) {
-        byPlace.set(parsed.place, parsed);
+    for await (const page of this.listPages()) {
+      for (const memo of page) {
+        const parsed = parsePlaceMemo(asString(memo.content));
+        if (parsed && !byPlace.has(parsed.place)) {
+          byPlace.set(parsed.place, parsed);
+        }
       }
     }
     return Array.from(byPlace.values()).sort((a, b) => a.place.localeCompare(b.place));
@@ -596,29 +613,17 @@ export class MemosBridge {
 
   async listNotes(serverId: string): Promise<RewindNote[]> {
     const notes: RewindNote[] = [];
-    const seenTokens = new Set<string>();
-    let pageToken = "";
-    for (let page = 0; ; page++) {
-      if (page >= 1000) throw new Error("Too many Memos comment pages to confirm the receipt.");
-      const q = pageToken
-        ? `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50&pageToken=${encodeURIComponent(pageToken)}`
-        : `/api/memos/${encodeURIComponent(serverId)}/comments?pageSize=50`;
-      const resp = await this.requestJson("GET", q);
-      const rawComments = Array.isArray(resp.memos)
-        ? resp.memos
-        : Array.isArray(resp.comments)
-          ? resp.comments
-          : [];
-      for (const c of rawComments) {
-        if (!isRecord(c)) continue;
-        const parsed = parseNoteComment(c);
-        if (parsed) notes.push(parsed);
+    const seenIds = new Set<string>();
+    for await (const page of this.listPages(serverId)) {
+      for (const comment of page) {
+        const note = parseNoteComment(comment);
+        if (!note) continue;
+        if (asString(comment.name)) {
+          if (seenIds.has(note.id)) continue;
+          seenIds.add(note.id);
+        }
+        notes.push(note);
       }
-      const next = asString(resp.nextPageToken);
-      if (!next) break;
-      if (seenTokens.has(next)) throw new Error("Repeated Memos comment page token");
-      seenTokens.add(next);
-      pageToken = next;
     }
     notes.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return notes;
@@ -658,7 +663,6 @@ export class MemosBridge {
     query?: string;
     limit?: number;
   } = {}): Promise<RewindClip[]> {
-    const memos = await this.listAllMemos(100, 40);
     const wantStatus = filters.status ?? "active";
     const wantPlace = filters.place ? normalizePlaceRef(filters.place) : null;
     const wantSource = filters.source?.trim().toLowerCase();
@@ -666,23 +670,31 @@ export class MemosBridge {
     const limit = Math.max(1, Math.min(filters.limit ?? 50, 200));
 
     const clips: RewindClip[] = [];
-    for (const m of memos) {
-      const clip = this.toClip(m);
-      if (!clip) continue;
-      if (wantStatus === "active" && clip.status === "synthesized") continue;
-      if (wantStatus !== "active" && wantStatus !== "all" && clip.status !== wantStatus) continue;
-      if (wantSource && clip.sourcePlatform.toLowerCase() !== wantSource) continue;
-      if (wantPlace && !clip.places.includes(wantPlace)) continue;
-      if (filters.unplaced && clip.places.length > 0) continue;
-      if (wantQuery) {
-        const hay = `${clip.title}\n${clip.contextSummary}\n${clip.keywords.join(" ")}\n${clip.verbatimBody}`.toLowerCase();
-        if (!hay.includes(wantQuery)) continue;
+    const seenIds = new Set<string>();
+    for await (const page of this.listPages()) {
+      for (const memo of page) {
+        const clip = this.toClip(memo);
+        if (!clip) continue;
+        if (wantStatus === "active" && clip.status === "synthesized") continue;
+        if (wantStatus !== "active" && wantStatus !== "all" && clip.status !== wantStatus) continue;
+        if (wantSource && clip.sourcePlatform.toLowerCase() !== wantSource) continue;
+        if (wantPlace && !clip.places.includes(wantPlace)) continue;
+        if (filters.unplaced && clip.places.length > 0) continue;
+        if (wantQuery) {
+          const hay = `${clip.title}\n${clip.contextSummary}\n${clip.keywords.join(" ")}\n${clip.verbatimBody}`.toLowerCase();
+          if (!hay.includes(wantQuery)) continue;
+        }
+        if (clip.serverId) {
+          if (seenIds.has(clip.serverId)) continue;
+          seenIds.add(clip.serverId);
+        }
+        clips.push(clip);
       }
-      clips.push(clip);
+      // Later pages can be newer. Stable sort keeps encounter order for ties.
+      clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      clips.splice(limit);
     }
-
-    clips.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return clips.slice(0, limit);
+    return clips;
   }
 
   async getClip(clipId: string): Promise<RewindClip> {
