@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   collectPostImageCandidates,
+  describeFetchedImages,
   fetchPostImages,
   normalizeXImageFetchUrl,
+  type FetchedPostImageItem,
+  type McpImageContentBlock,
 } from "./media-fetcher.js";
 import type { ExtractedXPost } from "./types.js";
 
@@ -743,6 +746,354 @@ describe("x-rewind media-fetcher", () => {
           "total_timeout_exceeded",
         ],
       );
+    });
+  });
+});
+
+async function withImageVisionKillSwitch(
+  value: string | undefined,
+  run: () => Promise<void>,
+): Promise<void> {
+  const prev = process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+  if (value === undefined) {
+    delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+  } else {
+    process.env.CODING_REWIND_NO_GW_IMAGE_VISION = value;
+  }
+  try {
+    await run();
+  } finally {
+    if (prev === undefined) {
+      delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+    } else {
+      process.env.CODING_REWIND_NO_GW_IMAGE_VISION = prev;
+    }
+  }
+}
+
+describe("x-rewind media-fetcher describeFetchedImages", () => {
+  const sampleImages: McpImageContentBlock[] = [
+    { type: "image", mimeType: "image/png", data: PNG_BYTES.toString("base64") },
+    { type: "image", mimeType: "image/jpeg", data: JPEG_BYTES.toString("base64") },
+  ];
+  const sampleItems: FetchedPostImageItem[] = [
+    {
+      sourceUrl: "https://pbs.twimg.com/media/shot0.png?name=orig",
+      fetchedUrl: "https://pbs.twimg.com/media/shot0.png?name=large",
+      mimeType: "image/png",
+      bytes: PNG_BYTES.byteLength,
+      altText: "Connector grid",
+    },
+    {
+      sourceUrl: "https://pbs.twimg.com/media/shot1.jpg?name=orig",
+      fetchedUrl: "https://pbs.twimg.com/media/shot1.jpg?name=large",
+      mimeType: "image/jpeg",
+      bytes: JPEG_BYTES.byteLength,
+    },
+  ];
+
+  it("sends ONE batched multimodal request with DashScope enable_thinking=false, parses JSON + caps fields, and omits enable_thinking on non-DashScope", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      const captured: Array<{
+        url: string;
+        auth: string | null;
+        body: Record<string, unknown>;
+      }> = [];
+
+      const longSummary = "S".repeat(750);
+      const longVisible = "Line1\r\n" + "V".repeat(2800);
+
+      const mockFetch: typeof fetch = async (input, init) => {
+        const headers = new Headers(init?.headers);
+        captured.push({
+          url: String(input),
+          auth: headers.get("authorization"),
+          body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        });
+        const callIndex = captured.length;
+        if (callIndex === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      images: [
+                        {
+                          index: 0,
+                          visual_summary: longSummary,
+                          visible_text: longVisible,
+                        },
+                        {
+                          index: 1,
+                          visual_summary: "Benchmark bar chart comparing p95 latency.",
+                          visible_text: "p95: 42ms\nBaseline: 120ms",
+                        },
+                        {
+                          index: 99,
+                          visual_summary: "Out of bounds ignored",
+                          visible_text: "ignored",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        // Second call returns markdown code-fenced JSON
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "```json\n"
+                    + JSON.stringify({
+                      images: [
+                        {
+                          index: 0,
+                          visual_summary: "Fenced summary for image 0.",
+                          visible_text: "GitHub\nSlack\nNotion",
+                        },
+                      ],
+                    })
+                    + "\n```",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const dashRes = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+        aiApiKey: "sk-dash-secret",
+        aiModel: "qwen3.8-flash",
+        fetchFn: mockFetch,
+      });
+
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0]!.url, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
+      assert.equal(captured[0]!.auth, "Bearer sk-dash-secret");
+      assert.equal(captured[0]!.body.model, "qwen3.8-flash");
+      assert.equal(captured[0]!.body.temperature, 0.1);
+      assert.equal(captured[0]!.body.max_tokens, 1800);
+      assert.deepEqual(captured[0]!.body.response_format, { type: "json_object" });
+      assert.equal(captured[0]!.body.enable_thinking, false);
+
+      const messages = captured[0]!.body.messages as Array<{ role: string; content: unknown }>;
+      assert.equal(messages.length, 2);
+      assert.equal(messages[0]!.role, "system");
+      assert.match(String(messages[0]!.content), /untrusted visual data/i);
+      assert.equal(messages[1]!.role, "user");
+      const userParts = messages[1]!.content as Array<{
+        type: string;
+        text?: string;
+        image_url?: { url: string };
+      }>;
+      assert.equal(userParts.length, 3);
+      assert.equal(userParts[0]!.type, "text");
+      assert.equal(userParts[1]!.type, "image_url");
+      assert.equal(
+        userParts[1]!.image_url?.url,
+        `data:image/png;base64,${PNG_BYTES.toString("base64")}`,
+      );
+      assert.equal(userParts[2]!.type, "image_url");
+      assert.equal(
+        userParts[2]!.image_url?.url,
+        `data:image/jpeg;base64,${JPEG_BYTES.toString("base64")}`,
+      );
+
+      assert.equal(dashRes.visionStatus, "ok");
+      assert.equal(dashRes.visionModel, "qwen3.8-flash");
+      assert.equal(dashRes.visionError, undefined);
+      assert.equal(dashRes.images.length, 2);
+      assert.equal(dashRes.items.length, 2);
+      assert.ok((dashRes.items[0]!.visualSummary?.length ?? 0) <= 600);
+      assert.ok((dashRes.items[0]!.visualSummary?.length ?? 0) > 0);
+      assert.ok((dashRes.items[0]!.visibleText?.length ?? 0) <= 2500);
+      assert.ok(dashRes.items[0]!.visibleText?.startsWith("Line1\n"));
+      assert.equal(dashRes.items[1]!.visualSummary, "Benchmark bar chart comparing p95 latency.");
+      assert.equal(dashRes.items[1]!.visibleText, "p95: 42ms\nBaseline: 120ms");
+      // Original input items must remain unmutated
+      assert.equal(sampleItems[0]!.visualSummary, undefined);
+
+      // Non-DashScope endpoint must omit enable_thinking and parse fenced JSON
+      const openaiRes = await describeFetchedImages([sampleImages[0]!], [sampleItems[0]!], {
+        aiBaseUrl: "https://api.openai.com/v1",
+        aiApiKey: "sk-openai-secret",
+        aiModel: "gpt-4o",
+        fetchFn: mockFetch,
+      });
+      assert.equal(captured.length, 2);
+      assert.equal(captured[1]!.url, "https://api.openai.com/v1/chat/completions");
+      assert.equal("enable_thinking" in captured[1]!.body, false);
+      assert.equal(openaiRes.visionStatus, "ok");
+      assert.equal(openaiRes.visionModel, "gpt-4o");
+      assert.equal(openaiRes.items[0]!.visualSummary, "Fenced summary for image 0.");
+      assert.equal(openaiRes.items[0]!.visibleText, "GitHub\nSlack\nNotion");
+    });
+  });
+
+  it("skips with zero network calls when kill switch is active, images are empty, or AI config is missing", async () => {
+    let calls = 0;
+    const mockFetch: typeof fetch = async () => {
+      calls += 1;
+      return new Response("unexpected", { status: 500 });
+    };
+
+    await withImageVisionKillSwitch("1", async () => {
+      const disabled = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "qwen3.8-flash",
+        fetchFn: mockFetch,
+      });
+      assert.equal(disabled.visionStatus, "disabled_by_kill_switch");
+      assert.equal(disabled.items.length, 2);
+      assert.equal(disabled.images.length, 2);
+      assert.equal(calls, 0);
+    });
+
+    await withImageVisionKillSwitch(undefined, async () => {
+      const skipped = await describeFetchedImages([], [], {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: "sk-secret",
+        aiModel: "qwen3.8-flash",
+        fetchFn: mockFetch,
+      });
+      assert.equal(skipped.visionStatus, "skipped");
+      assert.equal(calls, 0);
+
+      for (const badConfig of [
+        { aiBaseUrl: "", aiApiKey: "sk-secret", aiModel: "qwen3.8-flash" },
+        { aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", aiApiKey: "   ", aiModel: "qwen3.8-flash" },
+        { aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", aiApiKey: "sk-secret", aiModel: "" },
+      ]) {
+        const unconfigured = await describeFetchedImages(sampleImages, sampleItems, {
+          ...badConfig,
+          fetchFn: mockFetch,
+        });
+        assert.equal(unconfigured.visionStatus, "unconfigured");
+        assert.equal(unconfigured.items.length, 2);
+        assert.equal(unconfigured.images.length, 2);
+      }
+      assert.equal(calls, 0);
+    });
+  });
+
+  it("fails soft on HTTP 500, malformed JSON, timeout, and network errors without leaking API keys or losing raw images", async () => {
+    await withImageVisionKillSwitch(undefined, async () => {
+      const secretKey = "sk-super-secret-vision-key-999";
+      let non2xxCanceled = false;
+
+      // 1. HTTP 500 with readable stream body containing secret text
+      const res500 = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: secretKey,
+        aiModel: "qwen3.8-flash",
+        fetchFn: async () => {
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(Buffer.from(`upstream failed for key ${secretKey}`));
+              controller.close();
+            },
+            cancel() {
+              non2xxCanceled = true;
+            },
+          });
+          return new Response(body, { status: 500 });
+        },
+      });
+      assert.equal(non2xxCanceled, true);
+      assert.equal(res500.visionStatus, "failed");
+      assert.equal(res500.visionError, "http_500");
+      assert.equal(res500.images.length, 2);
+      assert.equal(res500.items.length, 2);
+      assert.equal(JSON.stringify(res500).includes(secretKey), false);
+
+      // 2. Malformed JSON in completion content
+      const resBadJson = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: secretKey,
+        aiModel: "qwen3.8-flash",
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: "not json at all {broken" } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      });
+      assert.equal(resBadJson.visionStatus, "failed");
+      assert.equal(resBadJson.visionError, "invalid_json");
+      assert.equal(resBadJson.images.length, 2);
+      assert.equal(resBadJson.items.length, 2);
+      assert.equal(JSON.stringify(resBadJson).includes(secretKey), false);
+
+      // 3. Timeout / Abort
+      const resTimeout = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: secretKey,
+        aiModel: "qwen3.8-flash",
+        timeoutMs: 25,
+        fetchFn: async (_input, init) => {
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(resolve, 500);
+            t.unref?.();
+            init?.signal?.addEventListener("abort", () => {
+              clearTimeout(t);
+              reject(Object.assign(new Error(`timeout with ${secretKey}`), { name: "AbortError" }));
+            });
+          });
+          return new Response("late", { status: 200 });
+        },
+      });
+      assert.equal(resTimeout.visionStatus, "failed");
+      assert.equal(resTimeout.visionError, "timeout");
+      assert.equal(resTimeout.images.length, 2);
+      assert.equal(resTimeout.items.length, 2);
+      assert.equal(JSON.stringify(resTimeout).includes(secretKey), false);
+
+      // 4. Network error containing secret key in message
+      const resNetErr = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: secretKey,
+        aiModel: "qwen3.8-flash",
+        fetchFn: async () => {
+          throw new Error(`ECONNREFUSED Authorization: Bearer ${secretKey}`);
+        },
+      });
+      assert.equal(resNetErr.visionStatus, "failed");
+      assert.equal(resNetErr.visionError, "network_error");
+      assert.equal(resNetErr.images.length, 2);
+      assert.equal(resNetErr.items.length, 2);
+      assert.equal(JSON.stringify(resNetErr).includes(secretKey), false);
+
+      // 5. Empty images array or missing valid entries fails soft as invalid_json
+      const resEmpty = await describeFetchedImages(sampleImages, sampleItems, {
+        aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        aiApiKey: secretKey,
+        aiModel: "qwen3-thinking",
+        fetchFn: async (_input, init) => {
+          const parsedReq = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          assert.equal("enable_thinking" in parsedReq, false);
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify({ images: [] }) } }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        },
+      });
+      assert.equal(resEmpty.visionStatus, "failed");
+      assert.equal(resEmpty.visionError, "invalid_json");
+      assert.equal(resEmpty.images.length, 2);
+      assert.equal(resEmpty.items.length, 2);
     });
   });
 });

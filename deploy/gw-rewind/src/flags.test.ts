@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   getActiveKillSwitches,
   isGwImagesEnabled,
+  isGwImageVisionEnabled,
   isKillSwitchActive,
   isRearviewEnabled,
   isRewindIndexesEnabled,
@@ -44,6 +45,7 @@ describe("flags kill-switch registry", () => {
       "CODING_REWIND_NO_GW_INDEXES",
       "CODING_REWIND_NO_GW_REPLAY",
       "CODING_REWIND_NO_GW_IMAGES",
+      "CODING_REWIND_NO_GW_IMAGE_VISION",
     ]);
 
     withEnv(
@@ -52,14 +54,17 @@ describe("flags kill-switch registry", () => {
         CODING_REWIND_NO_GW_INDEXES: undefined,
         CODING_REWIND_NO_GW_REPLAY: undefined,
         CODING_REWIND_NO_GW_IMAGES: undefined,
+        CODING_REWIND_NO_GW_IMAGE_VISION: undefined,
       },
       () => {
         assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_REARVIEW"), false);
         assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_INDEXES"), false);
         assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_IMAGES"), false);
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_IMAGE_VISION"), false);
         assert.equal(isRearviewEnabled(), true);
         assert.equal(isRewindIndexesEnabled(), true);
         assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), []);
       },
     );
@@ -72,11 +77,13 @@ describe("flags kill-switch registry", () => {
         CODING_REWIND_NO_GW_INDEXES: undefined,
         CODING_REWIND_NO_GW_REPLAY: undefined,
         CODING_REWIND_NO_GW_IMAGES: undefined,
+        CODING_REWIND_NO_GW_IMAGE_VISION: undefined,
       },
       () => {
         assert.equal(isRearviewEnabled(), true);
         assert.equal(isRewindIndexesEnabled(), true);
         assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), []);
 
         process.env.CODING_REWIND_NO_GW_REARVIEW = "1";
@@ -84,6 +91,7 @@ describe("flags kill-switch registry", () => {
         assert.equal(isRearviewEnabled(), false);
         assert.equal(isRewindIndexesEnabled(), true);
         assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), ["CODING_REWIND_NO_GW_REARVIEW"]);
 
         process.env.CODING_REWIND_NO_GW_INDEXES = "1";
@@ -91,6 +99,7 @@ describe("flags kill-switch registry", () => {
         assert.equal(isRearviewEnabled(), false);
         assert.equal(isRewindIndexesEnabled(), false);
         assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), [
           "CODING_REWIND_NO_GW_REARVIEW",
           "CODING_REWIND_NO_GW_INDEXES",
@@ -99,31 +108,56 @@ describe("flags kill-switch registry", () => {
         process.env.CODING_REWIND_NO_GW_IMAGES = "1";
         assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_IMAGES"), true);
         assert.equal(isGwImagesEnabled(), false);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), [
           "CODING_REWIND_NO_GW_REARVIEW",
           "CODING_REWIND_NO_GW_INDEXES",
           "CODING_REWIND_NO_GW_IMAGES",
         ]);
 
+        process.env.CODING_REWIND_NO_GW_IMAGE_VISION = "1";
+        assert.equal(isKillSwitchActive("CODING_REWIND_NO_GW_IMAGE_VISION"), true);
+        assert.equal(isGwImageVisionEnabled(), false);
+        assert.deepEqual(getActiveKillSwitches(), [
+          "CODING_REWIND_NO_GW_REARVIEW",
+          "CODING_REWIND_NO_GW_INDEXES",
+          "CODING_REWIND_NO_GW_IMAGES",
+          "CODING_REWIND_NO_GW_IMAGE_VISION",
+        ]);
+
         delete process.env.CODING_REWIND_NO_GW_REARVIEW;
         assert.equal(isRearviewEnabled(), true);
         assert.equal(isRewindIndexesEnabled(), false);
         assert.equal(isGwImagesEnabled(), false);
+        assert.equal(isGwImageVisionEnabled(), false);
         assert.deepEqual(getActiveKillSwitches(), [
           "CODING_REWIND_NO_GW_INDEXES",
           "CODING_REWIND_NO_GW_IMAGES",
+          "CODING_REWIND_NO_GW_IMAGE_VISION",
         ]);
 
         delete process.env.CODING_REWIND_NO_GW_INDEXES;
         assert.equal(isRearviewEnabled(), true);
         assert.equal(isRewindIndexesEnabled(), true);
         assert.equal(isGwImagesEnabled(), false);
-        assert.deepEqual(getActiveKillSwitches(), ["CODING_REWIND_NO_GW_IMAGES"]);
+        assert.equal(isGwImageVisionEnabled(), false);
+        assert.deepEqual(getActiveKillSwitches(), [
+          "CODING_REWIND_NO_GW_IMAGES",
+          "CODING_REWIND_NO_GW_IMAGE_VISION",
+        ]);
 
         delete process.env.CODING_REWIND_NO_GW_IMAGES;
         assert.equal(isRearviewEnabled(), true);
         assert.equal(isRewindIndexesEnabled(), true);
         assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), false);
+        assert.deepEqual(getActiveKillSwitches(), ["CODING_REWIND_NO_GW_IMAGE_VISION"]);
+
+        delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+        assert.equal(isRearviewEnabled(), true);
+        assert.equal(isRewindIndexesEnabled(), true);
+        assert.equal(isGwImagesEnabled(), true);
+        assert.equal(isGwImageVisionEnabled(), true);
         assert.deepEqual(getActiveKillSwitches(), []);
       },
     );
@@ -137,6 +171,7 @@ describe("flags kill-switch registry", () => {
           CODING_REWIND_NO_GW_INDEXES: value,
           CODING_REWIND_NO_GW_REPLAY: value,
           CODING_REWIND_NO_GW_IMAGES: value,
+          CODING_REWIND_NO_GW_IMAGE_VISION: value,
         },
         () => {
           assert.equal(
@@ -154,9 +189,15 @@ describe("flags kill-switch registry", () => {
             false,
             `Expected CODING_REWIND_NO_GW_IMAGES=${JSON.stringify(value)} to be inactive`,
           );
+          assert.equal(
+            isKillSwitchActive("CODING_REWIND_NO_GW_IMAGE_VISION"),
+            false,
+            `Expected CODING_REWIND_NO_GW_IMAGE_VISION=${JSON.stringify(value)} to be inactive`,
+          );
           assert.equal(isRearviewEnabled(), true);
           assert.equal(isRewindIndexesEnabled(), true);
           assert.equal(isGwImagesEnabled(), true);
+          assert.equal(isGwImageVisionEnabled(), true);
           assert.deepEqual(getActiveKillSwitches(), []);
         },
       );

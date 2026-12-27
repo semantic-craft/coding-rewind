@@ -3,6 +3,7 @@ export const KILL_SWITCH_NAMES = [
   "CODING_REWIND_NO_GW_INDEXES",
   "CODING_REWIND_NO_GW_REPLAY",
   "CODING_REWIND_NO_GW_IMAGES",
+  "CODING_REWIND_NO_GW_IMAGE_VISION",
 ] as const;
 
 export type KillSwitchName = (typeof KILL_SWITCH_NAMES)[number];
@@ -27,4 +28,8 @@ export function isRewindIndexesEnabled(): boolean {
 
 export function isGwImagesEnabled(): boolean {
   return !isKillSwitchActive("CODING_REWIND_NO_GW_IMAGES");
+}
+
+export function isGwImageVisionEnabled(): boolean {
+  return !isKillSwitchActive("CODING_REWIND_NO_GW_IMAGE_VISION");
 }

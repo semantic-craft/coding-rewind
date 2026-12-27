@@ -10,7 +10,11 @@ import {
 } from "./extractors.js";
 import { XRewindJobStore, type PendingIngest } from "./job-store.js";
 import { expandExternalLinks } from "./link-expander.js";
-import { fetchPostImages, type FetchPostImagesResult } from "./media-fetcher.js";
+import {
+  describeFetchedImages,
+  fetchPostImages,
+  type FetchPostImagesWithVisionResult,
+} from "./media-fetcher.js";
 import {
   formatExtractedPostAsVerbatimMarkdown,
   MemosBridge,
@@ -211,11 +215,30 @@ export class XRewindService {
   async fetchPostImages(
     post: ExtractedXPost,
     options?: { maxImages?: number },
-  ): Promise<FetchPostImagesResult> {
-    return fetchPostImages(post, {
+  ): Promise<FetchPostImagesWithVisionResult> {
+    const fetched = await fetchPostImages(post, {
       ...options,
       fetchFn: this.fetchFn,
     });
+    if (fetched.images.length === 0) {
+      return {
+        ...fetched,
+        visionStatus: "skipped",
+      };
+    }
+    const vision = await describeFetchedImages(fetched.images, fetched.items, {
+      aiBaseUrl: this.config.aiBaseUrl,
+      aiApiKey: this.config.aiApiKey,
+      aiModel: this.config.aiModel,
+      fetchFn: this.fetchFn,
+    });
+    return {
+      ...fetched,
+      items: vision.items,
+      visionStatus: vision.visionStatus,
+      ...(vision.visionModel ? { visionModel: vision.visionModel } : {}),
+      ...(vision.visionError ? { visionError: vision.visionError } : {}),
+    };
   }
 
   async listProjects(forceRefresh = false): Promise<ProjectCatalogEntry[]> {

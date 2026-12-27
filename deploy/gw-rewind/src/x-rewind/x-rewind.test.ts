@@ -823,12 +823,17 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
     const instructions = xRewindServerInstructions();
     assert.match(instructions, /image/i);
     assert.match(instructions, /base64/i);
+    assert.match(instructions, /visualSummary/);
+    assert.match(instructions, /visibleText/);
+    assert.match(instructions, /untrusted/i);
   });
 
   it("controls image attachment via include_images, max_images, and CODING_REWIND_NO_GW_IMAGES while keeping verbatim_markdown untouched", async () => {
     const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-img-"));
     const prevKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGES;
+    const prevVisionKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
     delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
     try {
       let imageFetchCalls = 0;
       const mockFetch: typeof fetch = async (input) => {
@@ -959,6 +964,8 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
     } finally {
       if (prevKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
       else process.env.CODING_REWIND_NO_GW_IMAGES = prevKillSwitch;
+      if (prevVisionKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+      else process.env.CODING_REWIND_NO_GW_IMAGE_VISION = prevVisionKillSwitch;
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -966,7 +973,9 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
   it("exposes ToolAnnotations via HTTP /mcp tools/list and returns text + image blocks on tools/call x_fetch_post", async () => {
     const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-wire-"));
     const prevKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGES;
+    const prevVisionKillSwitch = process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
     delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
     try {
       const fetchedImageUrls: string[] = [];
       const mockFetch: typeof fetch = async (input) => {
@@ -1168,10 +1177,11 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
 
         const textBody = JSON.parse(callResult.content[0]!.text!) as {
           verbatim_markdown: string;
-          attached_images: { count: number; disabledByKillSwitch: boolean };
+          attached_images: { count: number; disabledByKillSwitch: boolean; vision_status: string };
         };
         assert.equal(textBody.attached_images.count, 1);
         assert.equal(textBody.attached_images.disabledByKillSwitch, false);
+        assert.equal(textBody.attached_images.vision_status, "unconfigured");
         assert.equal(textBody.verbatim_markdown.includes(SAMPLE_PNG.toString("base64")), false);
         assert.deepEqual(fetchedImageUrls, ["https://pbs.twimg.com/media/wiretest.png?name=large"]);
       } finally {
@@ -1181,6 +1191,306 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
     } finally {
       if (prevKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
       else process.env.CODING_REWIND_NO_GW_IMAGES = prevKillSwitch;
+      if (prevVisionKillSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+      else process.env.CODING_REWIND_NO_GW_IMAGE_VISION = prevVisionKillSwitch;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("enriches /mcp tools/call x_fetch_post with batched vision visualSummary/visibleText alongside raw ImageContent while keeping verbatim_markdown untouched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-rewind-mcp-vision-"));
+    const prevImgKill = process.env.CODING_REWIND_NO_GW_IMAGES;
+    const prevVisionKill = process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+    delete process.env.CODING_REWIND_NO_GW_IMAGES;
+    delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+    try {
+      const visionRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+      let failVision = false;
+
+      const mockFetch: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/i/status/")) {
+          return jsonResponse({
+            code: 200,
+            tweet: {
+              id: "888333",
+              url: "https://x.com/visionuser/status/888333",
+              text: "Check out all these connectors in the screenshot",
+              author: { screen_name: "visionuser", name: "Vision User" },
+              media: {
+                photos: [
+                  {
+                    url: "https://pbs.twimg.com/media/connectors.png?name=orig",
+                    altText: "Connector list",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (url.hostname === "api.fxtwitter.com" && url.pathname.startsWith("/2/thread/")) {
+          return jsonResponse({ code: 200, thread: [] });
+        }
+        if (url.hostname === "pbs.twimg.com") {
+          return new Response(SAMPLE_PNG, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        if (url.hostname === "dashscope.aliyuncs.com" && url.pathname === "/compatible-mode/v1/chat/completions") {
+          visionRequests.push({
+            url: url.toString(),
+            body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          });
+          if (failVision) {
+            return new Response("bad gateway sk-secret-vision", { status: 502 });
+          }
+          return jsonResponse({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    images: [
+                      {
+                        index: 0,
+                        visual_summary: "Settings screen listing available MCP connectors.",
+                        visible_text: "All (12)\nGitHub\nLinear\nNotion\nSlack\nStripe",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const defaults = defaultGwRewindConfig();
+      const serverConfig: ServerConfig = {
+        configDir: dir,
+        stateDir: dir,
+        host: "127.0.0.1",
+        port: 0,
+        listenPort: 0,
+        bindTailscale: false,
+        alsoBindLoopback: true,
+        bindRetrySeconds: 0,
+        allowWildcardBind: false,
+        allowedPeerIps: ["127.0.0.1", "::1"],
+        oauth: {
+          ownerToken: "0123456789abcdef0123456789abcdef",
+          accessTokenTtlSeconds: 3600,
+          refreshTokenTtlSeconds: 86_400,
+          rotateRefreshTokens: false,
+          refreshTokenGraceSeconds: 300,
+          scopes: ["coding-rewind"],
+          allowedResourceUrls: [],
+          allowedRedirectHosts: ["127.0.0.1"],
+        },
+        allowedHosts: ["*"],
+        publicBaseUrl: "http://127.0.0.1:0",
+        logging: { ...defaults.logging, level: "silent", trustProxy: false },
+        xRewind: {
+          enabled: true,
+          memosBaseUrl: "http://127.0.0.1:5230",
+          memosToken: "test-memos-token",
+          xurlBin: "/nonexistent/xurl",
+          twitterCliBin: "/nonexistent/twitter",
+          opencliBin: "/nonexistent/opencli",
+          fxtwitterBaseUrl: "https://api.fxtwitter.com",
+          firecrawlBaseUrl: "https://api.firecrawl.dev",
+          firecrawlApiKey: "",
+          jinaBaseUrl: "",
+          githubToken: "",
+          aiBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          aiApiKey: "sk-secret-vision",
+          aiModel: "qwen3.8-flash",
+          reposCatalogPath: join(dir, "REPOS.md"),
+          nowCatalogPath: "",
+          bookmarkAutoSyncDefault: false,
+          bookmarkSyncIntervalMinutes: 30,
+          bookmarkMaxPerRun: 50,
+        },
+      };
+
+      const running = await createServer(serverConfig, {
+        xRewindDeps: {
+          fetchFn: mockFetch,
+          execFileFn: async () => {
+            throw new Error("no cli");
+          },
+        },
+      });
+      const httpServer = createHttpServer(running.app);
+      await new Promise<void>((r) => httpServer.listen(0, "127.0.0.1", r));
+      const port = (httpServer.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        const mcpUrl = new URL("/mcp", serverConfig.publicBaseUrl);
+        const seedProvider = new SingleUserOAuthProvider(serverConfig.oauth, mcpUrl, dir);
+        const oauthClient = await seedProvider.clientsStore.registerClient!({
+          redirect_uris: ["http://127.0.0.1/callback"],
+          client_name: "MCP Vision Test",
+        });
+        seedProvider["codes"].set("mcp-vision-code", {
+          clientId: oauthClient.client_id,
+          params: {
+            redirectUri: "http://127.0.0.1/callback",
+            codeChallenge: "challenge",
+            scopes: ["coding-rewind"],
+            resource: mcpUrl,
+          },
+          expiresAtMs: Date.now() + 60_000,
+        });
+        const tokens = await seedProvider.exchangeAuthorizationCode(
+          oauthClient,
+          "mcp-vision-code",
+          undefined,
+          "http://127.0.0.1/callback",
+          mcpUrl,
+        );
+        seedProvider.close();
+
+        const mcpHeaders = {
+          Authorization: `Bearer ${tokens.access_token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        };
+
+        const callOkRes = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 10,
+            method: "tools/call",
+            params: {
+              name: "x_fetch_post",
+              arguments: { url: "https://x.com/visionuser/status/888333" },
+            },
+          }),
+        });
+        assert.equal(callOkRes.status, 200);
+        const callOkRpc = await parseMcpRpcResponse(callOkRes);
+        const callOkResult = callOkRpc.result as {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+          isError?: boolean;
+        };
+        assert.equal(callOkResult.isError, undefined);
+        assert.equal(callOkResult.content.length, 2);
+        assert.equal(callOkResult.content[0]!.type, "text");
+        assert.equal(callOkResult.content[1]!.type, "image");
+        assert.equal(callOkResult.content[1]!.mimeType, "image/png");
+        assert.equal(callOkResult.content[1]!.data, SAMPLE_PNG.toString("base64"));
+
+        const okBody = JSON.parse(callOkResult.content[0]!.text!) as {
+          post: Parameters<typeof formatExtractedPostAsVerbatimMarkdown>[0];
+          verbatim_markdown: string;
+          attached_images: {
+            count: number;
+            vision_status: string;
+            vision_model?: string;
+            vision_error?: string;
+            items: Array<{
+              sourceUrl: string;
+              visualSummary?: string;
+              visibleText?: string;
+            }>;
+          };
+        };
+        assert.equal(okBody.attached_images.count, 1);
+        assert.equal(okBody.attached_images.vision_status, "ok");
+        assert.equal(okBody.attached_images.vision_model, "qwen3.8-flash");
+        assert.equal(okBody.attached_images.vision_error, undefined);
+        assert.equal(
+          okBody.attached_images.items[0]!.visualSummary,
+          "Settings screen listing available MCP connectors.",
+        );
+        assert.equal(
+          okBody.attached_images.items[0]!.visibleText,
+          "All (12)\nGitHub\nLinear\nNotion\nSlack\nStripe",
+        );
+        assert.equal(okBody.verbatim_markdown, formatExtractedPostAsVerbatimMarkdown(okBody.post));
+        assert.equal(okBody.verbatim_markdown.includes(SAMPLE_PNG.toString("base64")), false);
+        assert.equal(okBody.verbatim_markdown.includes("Settings screen listing"), false);
+        assert.equal(okBody.verbatim_markdown.includes("All (12)"), false);
+        assert.equal(visionRequests.length, 1);
+        assert.equal(visionRequests[0]!.body.enable_thinking, false);
+
+        // Fail-soft when vision endpoint returns 502: still returns raw ImageContent and safe vision_error
+        failVision = true;
+        const callFailRes = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 11,
+            method: "tools/call",
+            params: {
+              name: "x_fetch_post",
+              arguments: { url: "https://x.com/visionuser/status/888333" },
+            },
+          }),
+        });
+        assert.equal(callFailRes.status, 200);
+        const callFailRpc = await parseMcpRpcResponse(callFailRes);
+        const callFailResult = callFailRpc.result as {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+          isError?: boolean;
+        };
+        assert.equal(callFailResult.isError, undefined);
+        assert.equal(callFailResult.content.length, 2);
+        assert.equal(callFailResult.content[1]!.type, "image");
+        const failBody = JSON.parse(callFailResult.content[0]!.text!) as {
+          attached_images: {
+            vision_status: string;
+            vision_model?: string;
+            vision_error?: string;
+            items: Array<{ visualSummary?: string; visibleText?: string }>;
+          };
+        };
+        assert.equal(failBody.attached_images.vision_status, "failed");
+        assert.equal(failBody.attached_images.vision_model, undefined);
+        assert.equal(failBody.attached_images.vision_error, "http_502");
+        assert.equal(failBody.attached_images.items[0]!.visualSummary, undefined);
+        assert.equal(callFailResult.content[0]!.text!.includes("sk-secret-vision"), false);
+
+        // Dynamic kill switch disables vision with zero extra AI calls while preserving ImageContent
+        process.env.CODING_REWIND_NO_GW_IMAGE_VISION = "1";
+        const callsBeforeKill = visionRequests.length;
+        const callKillRes = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 12,
+            method: "tools/call",
+            params: {
+              name: "x_fetch_post",
+              arguments: { url: "https://x.com/visionuser/status/888333" },
+            },
+          }),
+        });
+        assert.equal(callKillRes.status, 200);
+        const callKillRpc = await parseMcpRpcResponse(callKillRes);
+        const callKillResult = callKillRpc.result as {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+        };
+        assert.equal(callKillResult.content.length, 2);
+        assert.equal(callKillResult.content[1]!.type, "image");
+        const killBody = JSON.parse(callKillResult.content[0]!.text!) as {
+          attached_images: { vision_status: string };
+        };
+        assert.equal(killBody.attached_images.vision_status, "disabled_by_kill_switch");
+        assert.equal(visionRequests.length, callsBeforeKill);
+      } finally {
+        await new Promise<void>((r) => httpServer.close(() => r()));
+        await running.close();
+      }
+    } finally {
+      if (prevImgKill === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGES;
+      else process.env.CODING_REWIND_NO_GW_IMAGES = prevImgKill;
+      if (prevVisionKill === undefined) delete process.env.CODING_REWIND_NO_GW_IMAGE_VISION;
+      else process.env.CODING_REWIND_NO_GW_IMAGE_VISION = prevVisionKill;
       rmSync(dir, { recursive: true, force: true });
     }
   });
