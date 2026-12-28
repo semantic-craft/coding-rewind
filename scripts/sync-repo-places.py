@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 
 MAX_SLUG_LENGTH = 28
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-ROW_RE = re.compile(r"^\|\s*`~/Projects/([A-Za-z0-9._-]+)`\s*\|\s*(.*?)\s*\|$")
+ROW_RE = re.compile(r"^\|\s*`~/Projects/((?:plugins/)?([A-Za-z0-9][A-Za-z0-9._-]*))`\s*\|\s*(.*?)\s*\|$")
 
 # Keep existing rich Coding Rewind place untouched unless explicitly included,
 # and add high-signal aliases for core engineering repos so LLM matching excels.
@@ -115,7 +115,7 @@ def _normalize_slug(raw: str) -> str | None:
 
 
 def _short_title(repo_name: str, desc: str) -> str:
-    curated = CURATED_REPOS.get(repo_name)
+    curated = CURATED_REPOS.get(_normalize_slug(repo_name) or repo_name)
     if curated and isinstance(curated.get("title"), str):
         return str(curated["title"])
     cleaned = re.split(r"[（(。；;]", desc.strip(), maxsplit=1)[0].strip()
@@ -123,7 +123,7 @@ def _short_title(repo_name: str, desc: str) -> str:
 
 
 def _aliases_for(repo_name: str) -> list[str]:
-    curated = CURATED_REPOS.get(repo_name)
+    curated = CURATED_REPOS.get(_normalize_slug(repo_name) or repo_name)
     aliases: list[str] = [repo_name]
     if curated and isinstance(curated.get("aliases"), list):
         for item in curated["aliases"]:
@@ -133,7 +133,10 @@ def _aliases_for(repo_name: str) -> list[str]:
 
 
 def build_place_specs(repos_markdown: str, *, include_coding_rewind: bool = False) -> list[dict[str, object]]:
-    seen_slugs: set[str] = set()
+    # Keep the original Place identity across moves, but never select one of
+    # two repositories that would write the same Place based on table order.
+    repos: dict[str, tuple[str, str, str]] = {}
+    ambiguous: set[str] = set()
     places: list[dict[str, object]] = []
 
     # Collapse sibling mobile/platform repos into their primary project place to keep
@@ -154,22 +157,30 @@ def build_place_specs(repos_markdown: str, *, include_coding_rewind: bool = Fals
         m = ROW_RE.match(line.strip())
         if not m:
             continue
-        repo_name, desc = m.group(1), m.group(2)
-        if not include_coding_rewind and repo_name in SKIP_DEFAULT_SLUGS:
-            continue
-        if repo_name in collapsed_siblings:
+        rel, repo_name, desc = m.groups()
+        if repo_name.lower() == "plugins":
             continue
         slug = _normalize_slug(repo_name)
-        if slug is None or slug in seen_slugs:
+        if not slug:
             continue
-        seen_slugs.add(slug)
+        if slug in repos and repos[slug][0] != rel:
+            ambiguous.add(slug)
+        repos[slug] = rel, repo_name, desc
+
+    for slug, (rel, repo_name, desc) in repos.items():
+        if slug in ambiguous:
+            continue
+        if not include_coding_rewind and slug in SKIP_DEFAULT_SLUGS:
+            continue
+        if slug in collapsed_siblings:
+            continue
         places.append(
             {
                 "kind": "project",
                 "slug": slug,
                 "title": _short_title(repo_name, desc),
                 "aliases": _aliases_for(repo_name),
-                "ref": f"~/Projects/{repo_name}",
+                "ref": f"~/Projects/{rel}",
             }
         )
 
@@ -177,8 +188,7 @@ def build_place_specs(repos_markdown: str, *, include_coding_rewind: bool = Fals
     # kanade-mobile, coding-rewind-ios) are always available in the place vocabulary.
     for repo_name in ("personal-os", "kanade-mobile", "coding-rewind-ios"):
         slug = _normalize_slug(repo_name)
-        if slug and slug not in seen_slugs:
-            seen_slugs.add(slug)
+        if slug and slug not in repos:
             places.append(
                 {
                     "kind": "project",

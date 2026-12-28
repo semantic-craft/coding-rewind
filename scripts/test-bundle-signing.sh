@@ -312,7 +312,9 @@ if ! grep -Fq "submit " "${NOTARY_LOG_PRIMARY}" || ! grep -Fq -- "--profile ci-r
 fi
 
 NOTARIZED_MACOS_ARCHIVE="${NOTARIZED_OUT}/CodingRewind-v${EXPECTED_VERSION}-macos-arm64.zip"
-if ! /usr/bin/unzip -Z1 "${NOTARIZED_MACOS_ARCHIVE}" | grep -Fxq "CodingRewind.app/Contents/_CodeSignature/stapled-ticket.stub"; then
+# Drain the listing: grep -q can close the pipe early and make unzip fail
+# with SIGPIPE under pipefail even when the expected ticket is present.
+if ! /usr/bin/unzip -Z1 "${NOTARIZED_MACOS_ARCHIVE}" | grep -Fx "CodingRewind.app/Contents/_CodeSignature/stapled-ticket.stub" >/dev/null; then
     echo "FAIL: notarized archive is missing stapled ticket from pre-zip stapling" >&2
     exit 1
 fi
@@ -431,7 +433,7 @@ if ! grep -Fq "xcrun notarytool submit" "${FALLBACK_LOG}" || ! grep -Fq "xcrun s
     echo "FAIL: fallback notarization chain did not execute notarytool + stapler + spctl" >&2
     exit 1
 fi
-if ! /usr/bin/unzip -Z1 "${TEST_ROOT}/fallback-out/CodingRewind-v${EXPECTED_VERSION}-macos-arm64.zip" | grep -Fxq "CodingRewind.app/Contents/_CodeSignature/stapled-ticket.stub"; then
+if ! /usr/bin/unzip -Z1 "${TEST_ROOT}/fallback-out/CodingRewind-v${EXPECTED_VERSION}-macos-arm64.zip" | grep -Fx "CodingRewind.app/Contents/_CodeSignature/stapled-ticket.stub" >/dev/null; then
     echo "FAIL: fallback notarized archive missing pre-zip stapled ticket" >&2
     exit 1
 fi

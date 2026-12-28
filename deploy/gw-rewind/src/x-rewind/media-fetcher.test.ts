@@ -713,8 +713,8 @@ describe("x-rewind media-fetcher", () => {
       const slowFetch: typeof fetch = async (_input, init) => {
         slowCalls += 1;
         await new Promise<void>((resolve, reject) => {
+          // Like a real pending request, keep Node alive until abort or completion.
           const timer = setTimeout(resolve, 250);
-          timer.unref?.();
           init?.signal?.addEventListener("abort", () => {
             clearTimeout(timer);
             reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
@@ -1044,8 +1044,8 @@ describe("x-rewind media-fetcher describeFetchedImages", () => {
         timeoutMs: 25,
         fetchFn: async (_input, init) => {
           await new Promise<void>((resolve, reject) => {
+            // Like a real pending request, keep Node alive until abort or completion.
             const t = setTimeout(resolve, 500);
-            t.unref?.();
             init?.signal?.addEventListener("abort", () => {
               clearTimeout(t);
               reject(Object.assign(new Error(`timeout with ${secretKey}`), { name: "AbortError" }));
