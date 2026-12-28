@@ -2,16 +2,27 @@ import { existsSync, readFileSync } from "node:fs";
 import type { MemosBridge } from "./memos-bridge.js";
 import type { ProjectCatalogEntry } from "./types.js";
 
-const REPO_ROW_RE = /^\|\s*`~\/Projects\/([A-Za-z0-9._-]+)`\s*\|\s*(.*?)\s*\|$/;
+const REPO_ROW_RE = /^\|\s*`~\/Projects\/((?:plugins\/)?([A-Za-z0-9][A-Za-z0-9._-]*))`\s*\|\s*(.*?)\s*\|$/;
 
 export function parseRepoDescriptionsFromMarkdown(markdown: string): Map<string, string> {
   const map = new Map<string, string>();
+  const paths = new Map<string, string>();
   for (const line of markdown.split(/\r?\n/)) {
     const m = line.trim().match(REPO_ROW_RE);
     if (!m) continue;
-    const repo = m[1]!.trim().toLowerCase();
-    const desc = m[2]!.trim();
-    if (repo && desc) map.set(repo, desc);
+    // Use the same leaf slug and collision rules as sync-repo-places.py.
+    const path = m[1]!;
+    const leaf = m[2]!.toLowerCase();
+    const slug = leaf.replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
+    if (leaf === "plugins" || slug.length > 28) continue;
+    if (paths.has(slug) && paths.get(slug) !== path) {
+      paths.set(slug, "");
+      map.delete(slug);
+      continue;
+    }
+    paths.set(slug, path);
+    const desc = m[3]!.trim();
+    if (desc) map.set(slug, desc);
   }
   return map;
 }

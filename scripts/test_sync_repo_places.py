@@ -48,6 +48,38 @@ class SyncRepoPlacesTests(unittest.TestCase):
         self.assertIn("gw-rewind", by_ref_cr["project/coding-rewind"]["aliases"])
         self.assertIn("X 转存", by_ref_cr["project/coding-rewind"]["aliases"])
 
+    def test_plugin_layout_keeps_place_identity_and_exact_reference(self) -> None:
+        mod = load_module()
+        sample = """
+| `~/Projects/plugins/AGY-Demo` | Reading |
+| `~/Projects/plugins/agy-skill-deck` | Skills |
+| `~/Projects/standalone` | Legacy |
+| `~/Projects/plugins` | Container |
+| `~/Projects/plugins/nested/extra` | Nested |
+| `~/Projects/plugins/../escape` | Invalid |
+| `~/Projects/plugins/.hidden` | Hidden |
+| `~/Projects/plugins/note-demo` | Writing |
+| `~/Projects/note-demo` | Ambiguous |
+"""
+        specs = {p["slug"]: p for p in mod.build_place_specs(sample)}
+        self.assertEqual(specs["agy-demo"]["ref"], "~/Projects/plugins/AGY-Demo")
+        self.assertIn("插件裁剪", specs["agy-skill-deck"]["aliases"])
+        self.assertEqual(specs["standalone"]["ref"], "~/Projects/standalone")
+        for name in ("plugins", "extra", "escape", "hidden", "note-demo"):
+            self.assertNotIn(name, specs)
+
+    def test_plugin_layout_preserves_protected_normalized_slugs(self) -> None:
+        mod = load_module()
+        sample = """
+| `~/Projects/plugins/Coding_Rewind` | Rewind |
+| `~/Projects/plugins/Responsay-iOS` | Secondary |
+| `~/Projects/plugins/AGY-Skill-Deck` | Skills |
+"""
+        specs = {p["slug"]: p for p in mod.build_place_specs(sample)}
+        self.assertNotIn("coding-rewind", specs)
+        self.assertNotIn("responsay-ios", specs)
+        self.assertIn("插件裁剪", specs["agy-skill-deck"]["aliases"])
+
     def test_builds_idempotent_cli_arguments(self) -> None:
         mod = load_module()
         spec = {
