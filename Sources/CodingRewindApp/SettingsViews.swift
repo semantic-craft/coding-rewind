@@ -70,6 +70,18 @@ public final class SettingsConnectionDraft {
         saveFailed = false
     }
 
+    enum Edit {
+        case server(String)
+        case token(String)
+    }
+
+    func edit(_ change: Edit) {
+        switch change {
+        case .server(let value): urlDraft = value
+        case .token(let value): tokenDraft = value
+        }
+    }
+
     public var consoleURL: URL? {
         StoragePaths.normalizedMemosBaseURL(from: urlDraft)
     }
@@ -118,7 +130,30 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
     public var id: Self { self }
 
     public func title(in language: AppLanguage) -> String {
-        AppStrings.settingsPageTitle(self, in: language)
+        switch language {
+        case .zhHans:
+            switch self {
+            case .general: return "通用"
+            case .capture: return "采集"
+            case .menuBar: return "菜单栏"
+            case .agents: return "AI 接入"
+            case .connection: return "云端同步"
+            case .keyboard: return "快捷键"
+            case .integrations: return "插件与权限"
+            case .about: return "关于"
+            }
+        case .en:
+            switch self {
+            case .general: return "General"
+            case .capture: return "Capture"
+            case .menuBar: return "Menu Bar"
+            case .agents: return "AI Access"
+            case .connection: return "Cloud Sync"
+            case .keyboard: return "Shortcuts"
+            case .integrations: return "Integrations"
+            case .about: return "About"
+            }
+        }
     }
 
     public var title: String {
@@ -167,6 +202,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
     public var onCopyText: (@MainActor (String) -> Void)?
     public let onCommand: @MainActor (AppCommand) -> Void
     public let onClose: @MainActor () -> Void
+    private let waitForCopyFeedback: @MainActor (Duration) async throws -> Void
     private var didCopyMCPConfig = false { didSet { observation.refresh() } }
     private var copyFeedbackResetTask: Task<Void, Never>?
     private var didCopyCDPLaunchCommand = false { didSet { observation.refresh() } }
@@ -182,6 +218,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         connectionDraft: SettingsConnectionDraft? = nil,
         navigationModel: SettingsNavigationModel = SettingsNavigationModel(),
         onCopyText: (@MainActor (String) -> Void)? = nil,
+        waitForCopyFeedback: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         onCommand: @escaping @MainActor (AppCommand) -> Void,
         onClose: @escaping @MainActor () -> Void
     ) {
@@ -194,6 +231,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         self.connectionDraft = connectionDraft ?? SettingsConnectionDraft(memosURL: coordinator.connectionSettings.memosURL)
         self.navigationModel = navigationModel
         self.onCopyText = onCopyText
+        self.waitForCopyFeedback = waitForCopyFeedback
         self.onCommand = onCommand
         self.onClose = onClose
         super.init(frame: NSRect(origin: .zero, size: SettingsLayout.contentSize))
@@ -220,8 +258,8 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         }
         didCopyMCPConfig = true
         copyFeedbackResetTask?.cancel()
-        copyFeedbackResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+        copyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
+            try? await waitForCopyFeedback(.seconds(2))
             guard !Task.isCancelled else { return }
             self?.didCopyMCPConfig = false
         }
@@ -239,8 +277,8 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         }
         didCopyCDPLaunchCommand = true
         cdpCopyFeedbackResetTask?.cancel()
-        cdpCopyFeedbackResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+        cdpCopyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
+            try? await waitForCopyFeedback(.seconds(2))
             guard !Task.isCancelled else { return }
             self?.didCopyCDPLaunchCommand = false
         }
@@ -410,7 +448,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         shortcutRows[action] = row
         row.title.stringValue = action.title(in: lang)
         row.recorder.identified(ID.shortcutRecorder(action), label: row.title.stringValue)
-        row.status.stringValue = shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
+        row.status.stringValue = shortcuts.feedback(for: action)
         row.restore.title = AppStrings.restoreDefaultButton(in: lang)
         row.retry.title = AppStrings.retryButton(in: lang)
         if case .failed = shortcuts.state(for: action) { row.retry.isHidden = false }
@@ -430,7 +468,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         let picker = RewindPicker(refs, selected: place, id: ID.capturePlace, label: placeTitle, title: { ref in
             guard let ref else { return text("无默认落位", "No Default Place") }
             if let place = places.first(where: { $0.ref == ref }) { return place.title }
-            let archived = coordinator.places.contains { $0.ref == ref && $0.archived }
+            let archived = coordinator.isArchivedPlace(ref)
             return archived ? ref.tag + text("（已归档）", " (Archived)") : ref.tag
         }) { [weak self] ref in self?.place = ref; self?.observation.refresh() }
         tags.configure(text("默认标签", "Default Tags"), id: ID.captureTags)
@@ -473,7 +511,10 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         content.display(rows)
     }
 
-    public func controlTextDidChange(_ obj: Notification) { connectionDraft.tokenDraft = token.stringValue }
+    public func controlTextDidChange(_ obj: Notification) {
+        guard token.isEnabled else { return }
+        connectionDraft.edit(.token(token.stringValue))
+    }
 
     private func connection() {
         let state = coordinator.connectionSettings
@@ -481,7 +522,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         url.configure("https://memos.example.com", id: ID.memosURL, label: AppStrings.serverURLTitle(in: lang))
         url.reflect(draft.urlDraft)
         url.isEnabled = !state.isURLManaged
-        url.change = { draft.urlDraft = $0 }
+        url.change = { draft.edit(.server($0)) }
         token.identified(ID.memosToken, label: AppStrings.accessTokenTitle(in: lang))
         token.placeholderString = AppStrings.accessTokenPlaceholder(hasSavedToken: state.hasSavedToken, in: lang)
         token.isEnabled = !state.isTokenManaged

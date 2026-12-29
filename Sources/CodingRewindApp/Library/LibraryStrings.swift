@@ -156,24 +156,12 @@ extension AppStrings {
         language == .zhHans ? "\(count) 条摘录" : "\(count) clips"
     }
 
-    static func librarySessionOpeningLabel(in language: AppLanguage) -> String {
-        language == .zhHans ? "首轮开场" : "Session Opening"
-    }
-
-    static func libraryPrecedingPromptLabel(in language: AppLanguage) -> String {
-        language == .zhHans ? "紧邻提问" : "Preceding Prompt"
-    }
-
     static func libraryVerbatimExcerptLabel(in language: AppLanguage) -> String {
         language == .zhHans ? "原始摘录" : "Verbatim Excerpt"
     }
 
     static func libraryCopyExcerptButton(in language: AppLanguage) -> String {
         language == .zhHans ? "拷贝摘录" : "Copy Excerpt"
-    }
-
-    static func libraryRecentTurnsLabel(_ count: Int, in language: AppLanguage) -> String {
-        language == .zhHans ? "近期对话轮次 (\(count))" : "Recent Turns (\(count))"
     }
 
     static func libraryNotesSectionLabel(_ count: Int, in language: AppLanguage) -> String {

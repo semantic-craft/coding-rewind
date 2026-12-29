@@ -4,6 +4,7 @@ import AppKit
 import Carbon.HIToolbox
 import CodingRewindCore
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 @testable import KeyboardShortcuts
 
@@ -288,12 +289,15 @@ struct AppShortcutsTests {
 
     @Test func modifierReleaseWaitYieldsAndTimesOut() async {
         var held = true
-        let release = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(25))
-            held = false
+        var checks = 0
+        let release = Task { @MainActor in held = false }
+        let released = await MacOSAccessibilitySelectionCapturer.waitForReleasedModifiers(timeout: .milliseconds(200)) {
+            checks += 1
+            return held ? [.maskCommand, .maskShift, .maskAlternate, .maskControl] : []
         }
-        #expect(await MacOSAccessibilitySelectionCapturer.waitForReleasedModifiers(timeout: .milliseconds(200), flags: { held ? [.maskCommand, .maskShift, .maskAlternate, .maskControl] : [] }))
         await release.value
+        #expect(released)
+        #expect(checks >= 2)
         #expect(!(await MacOSAccessibilitySelectionCapturer.waitForReleasedModifiers(timeout: .milliseconds(20), flags: { [.maskCommand] })))
     }
 
@@ -350,9 +354,7 @@ struct AppShortcutsTests {
         #expect(popup.phase == .saving)
 
         await capturer.finish()
-        for _ in 0..<20 where popup.phase == .saving {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.2) { popup.phase != .saving })
         #expect(popup.phase == .saved(offline: true))
         #expect(await capturer.calls == 1)
 
@@ -365,16 +367,14 @@ struct AppShortcutsTests {
         popup.showForTesting(anchorPID: 4242)
         #expect(popup.isVisible)
         appearance.setShowsSelectionPopup(false)
-        for _ in 0..<20 where popup.phase != .hidden {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.2) { popup.phase == .hidden })
         #expect(popup.phase == .hidden)
 
         appearance.setShowsSelectionPopup(true)
         popup.stop()
         popup.showForTesting(anchorPID: 4242)
         appearance.setShowsSelectionPopup(false)
-        try await Task.sleep(for: .milliseconds(25))
+        try await flushAppKitUpdates()
         #expect(popup.phase == .ready(shortcutHint: nil))
         popup.hideImmediately()
     }
@@ -424,9 +424,7 @@ struct AppShortcutsTests {
         #expect(NSApplication.shared.sendAction(try #require(menuCaptureItem.action), to: menuCaptureItem.target, from: menuCaptureItem))
         #expect(popup.phase == .hidden)
         #expect(!popup.isVisible)
-        for _ in 0..<30 where coord.cards.count < 1 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.3) { coord.cards.count >= 1 })
         #expect(coord.cards.count == 1)
         #expect(panel.isVisible)
 
@@ -441,9 +439,7 @@ struct AppShortcutsTests {
         hudView.onCommand(.captureSelection)
         #expect(popup.phase == .hidden)
         #expect(!popup.isVisible)
-        for _ in 0..<30 where coord.cards.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.3) { coord.cards.count >= 2 })
         #expect(coord.cards.count == 2)
     }
 
@@ -509,9 +505,7 @@ struct AppShortcutsTests {
         #expect(popup.isVisible)
 
         await capturer.finish()
-        for _ in 0..<30 where popup.phase == .saving {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.3) { popup.phase != .saving })
         #expect(popup.phase == .saved(offline: true))
     }
 
@@ -600,9 +594,7 @@ struct AppShortcutsTests {
         #expect(!coord.isErrorBanner)
 
         delegate.perform(.sendConversationDraft)
-        for _ in 0..<40 where !coord.isErrorBanner {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.4) { coord.isErrorBanner })
         #expect(hud.isVisible)
         #expect(coord.isErrorBanner)
     }
@@ -667,6 +659,7 @@ struct AppShortcutsTests {
         let shortcuts = AppShortcuts(onCommand: { _ in })
 
         final class FlagBox { var isTrusted = false }
+        let poll = ManualPoll()
         let flagBox = FlagBox()
         let permissionState = AccessibilityPermissionState(checkTrusted: { flagBox.isTrusted })
         #expect(!permissionState.isTrusted)
@@ -677,6 +670,7 @@ struct AppShortcutsTests {
             shortcuts: shortcuts,
             permissionState: permissionState,
             permissionPollInterval: .milliseconds(20),
+            waitForPoll: poll.wait,
             onCommand: { _ in }
         )
         defer { settings.window?.close(); shortcuts.stop(); Self.cleanUserDefaultsSuite("dev.codingrewind.qa.appearance") }
@@ -687,17 +681,19 @@ struct AppShortcutsTests {
 
         flagBox.isTrusted = true
 
-        let deadline = ContinuousClock.now + .milliseconds(200)
-        while !permissionState.isTrusted && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.2) { !poll.intervals.isEmpty })
+        #expect(poll.intervals == [.milliseconds(20)])
+        poll.advance()
+        try #require(try await waitForState(timeout: 0.2) { permissionState.isTrusted && poll.intervals.count == 2 })
         #expect(permissionState.isTrusted)
 
         settings.window?.close()
         #expect(settings.window?.isVisible != true)
 
         flagBox.isTrusted = false
-        try await Task.sleep(for: .milliseconds(60))
+        poll.advance()
+        try await flushAppKitUpdates()
+        #expect(poll.intervals.count == 2)
         #expect(permissionState.isTrusted)
     }
 

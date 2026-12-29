@@ -3,6 +3,7 @@
 import CodingRewindCore
 import Foundation
 import Testing
+import TestSynchronization
 
 @Suite("CodingRewindCLI Subprocess Suite")
 struct CodingRewindCLITests {
@@ -42,6 +43,11 @@ struct CodingRewindCLITests {
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         let binary = try Data(contentsOf: source)
         try AtomicFile.writeData(binary, to: staged, permissions: 0o755)
+        // An expired request is safe to stage without invoking any host. Its
+        // receipt proves the initial cycle ran after both watchers were installed.
+        let store = try ConversationHandoffStore(dataDirectoryURL: data)
+        let probe = try store.submit(prompt: "expired", cardIDs: [], markSynthesized: false,
+                                     now: Date(timeIntervalSince1970: 1_700_000_000))
         let process = Process()
         process.executableURL = staged
         process.arguments = ["--data-dir", data.path]
@@ -49,24 +55,23 @@ struct CodingRewindCLITests {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        let exited = TestSignal()
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         defer {
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
             process.waitUntilExit()
         }
         let workerLockPath = data.appendingPathComponent("handoff/worker.lock").path
-        let readyDeadline = Date().addingTimeInterval(10)
-        while !FileManager.default.fileExists(atPath: workerLockPath), process.isRunning, Date() < readyDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        let ready = try await waitForFiles(in: [store.directory.appendingPathComponent("receipts")],
+                                           timeout: 10, process: process) {
+            try store.receipt(for: probe.requestId)?.state == .expired
         }
+        try #require(ready)
         #expect(FileManager.default.fileExists(atPath: workerLockPath))
-        try await Task.sleep(for: .milliseconds(100))
         #expect(process.isRunning)
         try AtomicFile.writeData(binary, to: staged, permissions: 0o755)
-        let exitDeadline = Date().addingTimeInterval(4)
-        while process.isRunning && Date() < exitDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        #expect(await exited.wait(timeout: 4))
         #expect(!process.isRunning)
         if !process.isRunning { #expect(process.terminationStatus == 0) }
     }

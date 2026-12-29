@@ -31,23 +31,6 @@ enum AppStrings {
         }
     }
 
-    static func shortcutTitle(_ action: ShortcutAction, in language: AppLanguage) -> String {
-        switch language {
-        case .zhHans:
-            switch action {
-            case .captureSelection: return "保存所选文本"
-            case .toggleHUD: return "显示或隐藏片段浮窗"
-            case .quickCapture: return "打开快速暂存"
-            }
-        case .en:
-            switch action {
-            case .captureSelection: return "Save Selection"
-            case .toggleHUD: return "Show or Hide Clips HUD"
-            case .quickCapture: return "Open Quick Capture"
-            }
-        }
-    }
-
     static func shortcutDisabled(in language: AppLanguage) -> String {
         switch language {
         case .zhHans: return "已停用"
@@ -154,25 +137,6 @@ enum AppStrings {
         switch language {
         case .zhHans: return "此组合键用于菜单“\(menuTitle)”，请选择其他快捷键。"
         case .en: return "This shortcut conflicts with menu item \"\(menuTitle)\". Choose another combination."
-        }
-    }
-
-    static func selectionPopupLabel(_ phase: SelectionPopupPhase, in language: AppLanguage) -> String {
-        switch language {
-        case .zhHans:
-            switch phase {
-            case .hidden: return ""
-            case .ready: return "暂存"
-            case .saving: return "暂存中…"
-            case .saved(let offline): return offline ? "待同步" : "已同步"
-            }
-        case .en:
-            switch phase {
-            case .hidden: return ""
-            case .ready: return "Stash"
-            case .saving: return "Stashing…"
-            case .saved(let offline): return offline ? "Pending Sync" : "Synced"
-            }
         }
     }
 
@@ -369,33 +333,6 @@ enum AppStrings {
         }
     }
 
-    static func settingsPageTitle(_ page: SettingsPage, in language: AppLanguage) -> String {
-        switch language {
-        case .zhHans:
-            switch page {
-            case .general: return "通用"
-            case .capture: return "采集"
-            case .menuBar: return "菜单栏"
-            case .agents: return "AI 接入"
-            case .connection: return "云端同步"
-            case .keyboard: return "快捷键"
-            case .integrations: return "插件与权限"
-            case .about: return "关于"
-            }
-        case .en:
-            switch page {
-            case .general: return "General"
-            case .capture: return "Capture"
-            case .menuBar: return "Menu Bar"
-            case .agents: return "AI Access"
-            case .connection: return "Cloud Sync"
-            case .keyboard: return "Shortcuts"
-            case .integrations: return "Integrations"
-            case .about: return "About"
-            }
-        }
-    }
-
     static func settingsCategoriesLabel(in language: AppLanguage) -> String {
         switch language {
         case .zhHans: return "设置分类"
@@ -501,6 +438,15 @@ enum AppStrings {
         switch language {
         case .zhHans: return "当前版本 v\(version.description)"
         case .en: return "Current Version v\(version.description)"
+        }
+    }
+}
+
+extension AppStrings {
+    static func cancelButton(in language: AppLanguage) -> String {
+        switch language {
+        case .zhHans: return "取消"
+        case .en: return "Cancel"
         }
     }
 }

@@ -4,7 +4,7 @@
 
 ## ADR-001 离线队列使用独立 `.lock` 旁路文件执行 `flock`
 
-- **受影响文件与符号**，`Sources/CodingRewindCore/PlatformStorage.swift` 中的 `OfflineOutbox.withFileLock` 与 `OfflineOutbox.writeEntries`。
+- **受影响文件与符号**，`Sources/CodingRewindCore/Storage/OfflineOutbox.swift` 中的 `OfflineOutbox.withFileLock` 与 `OfflineOutbox.writeEntries`。
 - **外部约束**，`OfflineOutbox.writeEntries` 通过 `AtomicFile.writeUTF8` 先写临时文件再 `rename` 覆盖 `outbox.jsonl`，每次原子写入都会替换目标路径的 inode。POSIX `flock` 绑定在打开文件描述符指向的底层 inode 上，若直接锁 `outbox.jsonl`，并发写入者在 `rename` 后会锁住不同 inode，导致互斥失效与丢写。
 - **工程决定**，`OfflineOutbox.withFileLock` 固定打开并锁定从不被替换的旁路锁文件 `outbox.jsonl.lock`，所有队列事务共享同一个稳定 inode。
 
@@ -32,7 +32,7 @@
 
 ## ADR-005 本机全库只读缓存与 `> 1,000` 片段 SQLite WAL 演进阈值
 
-- **受影响文件与符号**，`Sources/CodingRewindCore/PlatformStorage.swift` 中的 `LibraryCache`、`Sources/CodingRewindCore/SnippetRepository.swift` 中的 `loadLibrarySnapshot`，以及 `Sources/CodingRewindCLI/` 中的 `--fresh` / `fresh: true` 查询路径。
+- **受影响文件与符号**，`Sources/CodingRewindCore/Storage/LibraryCache.swift` 中的 `LibraryCache`、`Sources/CodingRewindCore/Repository/SnippetRepository.swift` 中的 `loadLibrarySnapshot`，以及 `Sources/CodingRewindCLI/` 中的 `--fresh` / `fresh: true` 查询路径。
 - **外部约束**：
   1. 原版 `neosmemo/memos`（`/api/memos`）是唯一持久化事实源（见 `AGENTS.md` 与 `lessons.md`），客户端不得重新引入双库双向同步或第二份可写业务数据库。
   2. 当前实机库规模约几十条片段与几十个地点（总 JSON 载荷 `< 100 KB`），性能瓶颈在于每次 CLI/MCP/App 读请求跨越远端隧道重新拉取全库，而非单文件 JSON 解析；原子替换的 `0600` 只读快照 `library_cache.json`（按规范化 `memosBaseURL` + SHA-256 `credentialDigest` 隔离、零明文令牌、写后 `markStale` + CAS `saveSnapshot` 防止删除复活）即可把 CLI 读延迟压到 `< 30 ms`、进程内读取压到 `< 1 ms`。

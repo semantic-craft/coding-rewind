@@ -4,6 +4,7 @@ import AppKit
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 @testable import CodingRewindCore
 @testable import KeyboardShortcuts
@@ -174,36 +175,6 @@ private struct LibraryWindowUnusedCapturer: SelectionCapturing {
     func captureFrontmostSelection() async throws -> CapturedSelection {
         throw RewindError.ioError("Unused")
     }
-}
-
-@MainActor
-private func drainLibraryRunLoop(_ seconds: TimeInterval = 0.02) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
-private func settleLibraryLoop(iterations: Int = 3, slice: TimeInterval = 0.02) async throws {
-    for _ in 0..<iterations {
-        try await Task.sleep(for: .milliseconds(15))
-        drainLibraryRunLoop(slice)
-    }
-}
-
-@MainActor
-private func waitForLibraryCondition(
-    timeoutIterations: Int = 100,
-    condition: @MainActor () -> Bool
-) async throws -> Bool {
-    for _ in 0..<timeoutIterations {
-        if condition() {
-            return true
-        }
-        try await Task.sleep(for: .milliseconds(10))
-        drainLibraryRunLoop(0.01)
-    }
-    return condition()
 }
 
 @MainActor
@@ -416,9 +387,7 @@ private func setLibraryAXTextValue(_ value: String, identifier: String, in windo
     guard let field = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) as? NSTextField else {
         return false
     }
-    let edited = editTextField(field, in: window, value: value)
-    drainLibraryRunLoop(0.02)
-    return edited
+    return editTextField(field, in: window, value: value)
 }
 
 @MainActor
@@ -637,7 +606,7 @@ extension AppShortcutsTests {
             #expect(window.minSize == NSSize(width: 980, height: 640))
 
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
             weak var mountedRoot = window.contentView as? LibrarySplitRootView
@@ -646,14 +615,14 @@ extension AppShortcutsTests {
             #expect(window.firstResponder == nil || window.firstResponder === window)
 
             window.orderOut(nil)
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
             #expect(mountedRoot == nil)
             #expect(window.contentView?.subviews.isEmpty == true)
 
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
             mountedRoot = window.contentView as? LibrarySplitRootView
@@ -661,13 +630,13 @@ extension AppShortcutsTests {
             try focusLibrarySearch(in: window)
 
             window.close()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
             #expect(mountedRoot == nil)
 
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
             #expect(window.contentView is LibrarySplitRootView)
@@ -681,7 +650,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let expectedCounts: [(LibraryScope, [String])] = [
                 (.all, ["clip-hot-chatgpt", "clip-hot-gemini", "clip-old-ag", "clip-old-chatgpt-placed", "clip-old-gemini"]),
@@ -696,7 +665,7 @@ extension AppShortcutsTests {
 
             for (scope, expectedIDs) in expectedCounts {
                 await harness.coordinator.handleLibraryIntent(.selectScope(scope))
-                try await settleLibraryLoop(iterations: 2, slice: 0.01)
+                try await flushAppKitUpdates()
                 let projection = harness.coordinator.libraryProjection
                 #expect(Set(projection.visibleItems.map(\.id)) == Set(expectedIDs))
                 #expect(projection.visibleItems.count == expectedIDs.count)
@@ -712,7 +681,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             #expect(harness.coordinator.libraryLayoutMode == .bentoCards)
@@ -726,7 +695,7 @@ extension AppShortcutsTests {
                 modifiers: [.option]
             )
             #expect(autoreleasepool { window.performKeyEquivalent(with: opt2) })
-            #expect(try await waitForLibraryCondition { harness.coordinator.libraryLayoutMode == .sessionTimeline })
+            #expect(try await waitForState { harness.coordinator.libraryLayoutMode == .sessionTimeline })
 
             let opt1 = try makeLibraryKeyEvent(
                 windowNumber: window.windowNumber,
@@ -736,7 +705,7 @@ extension AppShortcutsTests {
                 modifiers: [.option]
             )
             #expect(autoreleasepool { window.performKeyEquivalent(with: opt1) })
-            #expect(try await waitForLibraryCondition { harness.coordinator.libraryLayoutMode == .bentoCards })
+            #expect(try await waitForState { harness.coordinator.libraryLayoutMode == .bentoCards })
 
             let cmdI = try makeLibraryKeyEvent(
                 windowNumber: window.windowNumber,
@@ -757,12 +726,12 @@ extension AppShortcutsTests {
             let keyJ = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 38, characters: "j")
             let keyK = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 40, characters: "k")
             autoreleasepool { window.keyDown(with: keyJ) }
-            #expect(try await waitForLibraryCondition { harness.coordinator.libraryFocusedClipID == visibleAllIDs[1] })
+            #expect(try await waitForState { harness.coordinator.libraryFocusedClipID == visibleAllIDs[1] })
             autoreleasepool { window.keyDown(with: keyK) }
-            #expect(try await waitForLibraryCondition { harness.coordinator.libraryFocusedClipID == visibleAllIDs[0] })
+            #expect(try await waitForState { harness.coordinator.libraryFocusedClipID == visibleAllIDs[0] })
 
             await harness.coordinator.handleLibraryIntent(.selectScope(.unplacedInbox))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let inboxBefore = harness.coordinator.libraryProjection
             #expect(inboxBefore.visibleItems.map(\.id) == ["clip-hot-chatgpt", "clip-hot-gemini"])
             #expect(inboxBefore.inspectedItem?.id == "clip-hot-chatgpt")
@@ -771,24 +740,24 @@ extension AppShortcutsTests {
 
             let key1 = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 18, characters: "1")
             autoreleasepool { window.keyDown(with: key1) }
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.triagedInSessionCount == 1
                     && harness.coordinator.libraryProjection.visibleItems.map(\.id) == ["clip-hot-gemini"]
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-hot-gemini"))
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
             #expect(harness.coordinator.libraryProjection.inspectedItem?.suggestedPlaces.first?.place.ref == seeded.topicRef)
 
             let returnKey = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 36, characters: "\r")
             autoreleasepool { window.keyDown(with: returnKey) }
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.triagedInSessionCount == 2
                     && harness.coordinator.libraryProjection.visibleItems.isEmpty
             })
 
             await harness.coordinator.handleLibraryIntent(.selectScope(.all))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let allIDsBeforeTextFocus = harness.coordinator.libraryProjection.visibleItems.map(\.id)
             #expect(allIDsBeforeTextFocus.count >= 2)
             await harness.coordinator.handleLibraryIntent(.focusClip(allIDsBeforeTextFocus[0]))
@@ -803,7 +772,7 @@ extension AppShortcutsTests {
                 window.keyDown(with: keyK)
                 window.keyDown(with: key1)
             }
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
             #expect(harness.coordinator.libraryFocusedClipID == focusedBefore)
             #expect(harness.coordinator.triagedInSessionCount == triagedBefore)
         }
@@ -836,7 +805,7 @@ extension AppShortcutsTests {
 
             harness.controller.presentAndFocus()
             window.contentView?.layoutSubtreeIfNeeded()
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXText("全部片段", in: window)
             })
 
@@ -847,30 +816,30 @@ extension AppShortcutsTests {
             #expect(AppStrings.libraryLayoutTitle(.bentoCards, in: harness.coordinator.language) == "Cards")
             #expect(AppStrings.libraryLayoutTitle(.sessionTimeline, in: harness.coordinator.language) == "Sessions")
             #expect(AppStrings.libraryScopeTitle(.all, placeTitle: { harness.coordinator.placeTitle(for: $0) }, in: .en) == "All Clips")
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXText("All Clips", in: window)
             })
 
             window.close()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(!window.isVisible)
             #expect(!harness.hudPanel.isVisible)
 
             let reopened = harness.delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false)
             #expect(reopened == true)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 window.isVisible && harness.controller.isContentMounted
             })
             #expect(!harness.hudPanel.isVisible)
 
             #expect(ShortcutAction.toggleHUD.command == .toggleHUD)
             harness.delegate.perform(.toggleHUD)
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.hudPanel.isVisible)
             #expect(window.isVisible)
 
             harness.delegate.perform(.toggleHUD)
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(!harness.hudPanel.isVisible)
             #expect(window.isVisible)
         }
@@ -883,7 +852,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             #expect(window.isVisible)
@@ -891,7 +860,7 @@ extension AppShortcutsTests {
 
             let clipIDs = ["clip-hot-chatgpt", "clip-old-ag"]
             await harness.coordinator.handleLibraryIntent(.stageAndOpenHandoff(clipIDs: clipIDs))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             #expect(harness.coordinator.checkedCardIDs == Set(clipIDs))
             let draft = try #require(harness.coordinator.conversationDraft)
@@ -904,7 +873,7 @@ extension AppShortcutsTests {
             #expect(window.isVisible)
 
             harness.delegate.perform(.launchConversation)
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(!harness.hudPanel.isVisible)
             #expect(window.isVisible)
         }
@@ -917,7 +886,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let window = try #require(harness.controller.window)
             #expect(window.isVisible)
             #expect(harness.controller.isContentMounted)
@@ -948,16 +917,16 @@ extension AppShortcutsTests {
             await harness.coordinator.refreshLibraryWorkspace()
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-old-ag"))
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.editMetadata", in: window)
             })
             #expect(isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == true)
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata", in: window)
             })
             #expect(hasLibraryAXIdentifier("library.inspector.metadata.title", in: window))
@@ -968,7 +937,7 @@ extension AppShortcutsTests {
             #expect(isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == false)
 
             #expect(setLibraryAXTextValue("#rewind/ready", identifier: "library.inspector.metadata.tags", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata.error", in: window)
             })
             #expect(isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == false)
@@ -978,13 +947,13 @@ extension AppShortcutsTests {
             #expect(setLibraryAXTextValue("Key library architecture note", identifier: "library.inspector.metadata.context", in: window))
             #expect(setLibraryAXTextValue("library, inspector", identifier: "library.inspector.metadata.keywords", in: window))
             #expect(setLibraryAXTextValue("architecture", identifier: "library.inspector.metadata.tags", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !hasLibraryAXIdentifier("library.inspector.metadata.error", in: window)
                     && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
             })
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
                     && harness.coordinator.libraryProjection.inspectedItem?.metadataTitle == "Library Updated Title"
             })
@@ -1000,41 +969,41 @@ extension AppShortcutsTests {
             #expect(updatedItem.places == [seeded.projectRef])
             #expect(updatedItem.verbatimMarkdown == "Older >72h Antigravity design note.")
 
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXText("Design Review", in: window)
                     && hasLibraryAXText("Key library architecture note", in: window)
                     && hasLibraryAXText("#architecture", in: window)
             })
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-hot-gemini"))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.inspectedItem?.id == "clip-hot-gemini"
                     && !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
             })
             #expect(isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == false)
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-old-ag"))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.inspectedItem?.id == "clip-old-ag"
                     && isLibraryAXEnabled(identifier: "library.inspector.editMetadata", in: window) == true
                     && !hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata.color.blue", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.color.blue", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
                     && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
                     && harness.coordinator.libraryProjection.inspectedItem?.color == .blue
                     && hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
@@ -1044,20 +1013,20 @@ extension AppShortcutsTests {
             #expect(coloredItem.places == [seeded.projectRef])
 
             await harness.coordinator.handleLibraryIntent(.setLayoutMode(.sessionTimeline))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(hasLibraryAXIdentifier("library.sessionTimeline", in: window))
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.color.clear", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !hasLibraryAXIdentifier("library.inspector.metadata.color.clear", in: window)
                     && isLibraryAXEnabled(identifier: "library.inspector.metadata.save", in: window) == true
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
                     && harness.coordinator.libraryProjection.inspectedItem?.color == nil
                     && !hasLibraryAXIdentifier("library.inspector.colorPill", in: window)
@@ -1120,7 +1089,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             let targetIDs = ["clip-batch-1", "clip-batch-2", "clip-batch-3"]
@@ -1129,7 +1098,7 @@ extension AppShortcutsTests {
             }
             #expect(Set(harness.coordinator.checkedActionableCardIDs) == Set(targetIDs))
 
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.handoffDock", in: window)
             })
             #expect(pressLibraryAXButton(
@@ -1137,16 +1106,14 @@ extension AppShortcutsTests {
                 inside: "library.handoffDock",
                 in: window
             ))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.placePicker != nil
                     && hasLibraryAXIdentifier("hud.placePicker.option.topic/beta", in: window)
             })
 
             #expect(pressLibraryAXElement(identifier: "hud.placePicker.option.topic/beta", in: window))
-            _ = try await waitForLibraryCondition(timeoutIterations: 50) {
-                let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
-                return targetIDs.allSatisfy { byID[$0]?.places.contains(seeded.betaRef) == true }
-            }
+            let submission = try #require(window.contentView?.placePickerSubmission())
+            await submission.value
 
             let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
             #expect(itemsByID["clip-batch-1"]?.places.contains(seeded.alphaRef) == true)
@@ -1166,7 +1133,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             let targetIDs = ["clip-batch-1", "clip-batch-2", "clip-batch-3"]
@@ -1174,20 +1141,18 @@ extension AppShortcutsTests {
                 await harness.coordinator.handleLibraryIntent(.toggleChecked(id))
             }
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-batch-1"))
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
 
             let keyP = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 35, characters: "p")
             autoreleasepool { window.keyDown(with: keyP) }
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.placePicker != nil
                     && hasLibraryAXIdentifier("hud.placePicker.option.topic/beta", in: window)
             })
 
             #expect(pressLibraryAXElement(identifier: "hud.placePicker.option.topic/beta", in: window))
-            _ = try await waitForLibraryCondition(timeoutIterations: 50) {
-                let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
-                return targetIDs.allSatisfy { byID[$0]?.places.contains(seeded.betaRef) == true }
-            }
+            let submission = try #require(window.contentView?.placePickerSubmission())
+            await submission.value
 
             let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
             #expect(itemsByID["clip-batch-1"]?.places.contains(seeded.betaRef) == true)
@@ -1206,7 +1171,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             let pairIDs = ["clip-batch-1", "clip-batch-2"]
@@ -1215,7 +1180,7 @@ extension AppShortcutsTests {
             }
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-batch-1"))
 
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.handoffDock", in: window)
             })
             #expect(pressLibraryAXButton(
@@ -1223,7 +1188,7 @@ extension AppShortcutsTests {
                 inside: "library.handoffDock",
                 in: window
             ))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.placePicker != nil
                     && hasLibraryAXIdentifier("hud.placePicker", in: window)
             })
@@ -1234,10 +1199,8 @@ extension AppShortcutsTests {
             let pressedAlpha = pressLibraryAXElement(identifier: "hud.placePicker.option.project/alpha", in: window)
             #expect(pressedAlpha)
             if pressedAlpha {
-                _ = try await waitForLibraryCondition(timeoutIterations: 50) {
-                    let byID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
-                    return byID["clip-batch-2"]?.places.contains(seeded.alphaRef) == true
-                }
+                let submission = try #require(window.contentView?.placePickerSubmission())
+                await submission.value
             }
 
             let itemsByID = Dictionary(uniqueKeysWithValues: harness.coordinator.libraryProjection.visibleItems.map { ($0.id, $0) })
@@ -1280,31 +1243,31 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             #expect(hasLibraryAXIdentifier("library.scope.tensions", in: window))
             #expect(pressLibraryAXElement(identifier: "library.scope.tensions", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryScope == .tensions
                     && hasLibraryAXIdentifier("library.tensionsBanner", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-kg-old"))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.supersededBanner", in: window)
                     && hasLibraryAXIdentifier("library.inspector.rolePill", in: window)
                     && hasLibraryAXIdentifier("library.inspector.knowledgeLinks", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-kg-claim"))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.inspectedItem?.id == "clip-kg-claim"
                     && hasLibraryAXIdentifier("library.inspector.link.remove.outgoing:contradicts:clip-kg-old", in: window)
             })
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.link.remove.outgoing:contradicts:clip-kg-old", in: window))
-            #expect(try await waitForLibraryCondition(timeoutIterations: 50) {
+            #expect(try await waitForState(timeout: 1) {
                 let item = harness.coordinator.libraryProjection.inspectedItem
                 return item?.id == "clip-kg-claim"
                     && item?.links.contains(where: { $0.kind == .contradicts }) == false
@@ -1315,23 +1278,23 @@ extension AppShortcutsTests {
             #expect(updatedClaimRaw?.hasSuffix("Verbatim claim body.") == true)
 
             #expect(pressLibraryAXElement(identifier: "library.inspector.editMetadata", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.metadata.role.decision", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.role.decision", in: window))
             #expect(pressLibraryAXElement(identifier: "library.inspector.metadata.save", in: window))
-            #expect(try await waitForLibraryCondition(timeoutIterations: 50) {
+            #expect(try await waitForState(timeout: 1) {
                 !hasLibraryAXIdentifier("library.inspector.metadata", in: window)
                     && harness.coordinator.libraryProjection.inspectedItem?.role == .decision
             })
             #expect(headerTags(from: server.memoContent(id: "clip-kg-claim")).contains("#role/decision"))
 
             await harness.coordinator.handleLibraryIntent(.stageAndOpenHandoff(clipIDs: ["clip-kg-claim", "clip-kg-q"]))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("hud.draft.mode.activeReading", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "hud.draft.mode.activeReading", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.conversationDraft?.mode == .activeReading
                     && harness.coordinator.conversationDraft?.text.contains("apply_knowledge_graph") == true
             })
@@ -1372,7 +1335,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
 
@@ -1384,7 +1347,7 @@ extension AppShortcutsTests {
                 modifiers: [.option]
             )
             #expect(autoreleasepool { window.performKeyEquivalent(with: opt3) })
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryLayoutMode == .readingStrip
                     && hasLibraryAXIdentifier("library.readingStrip", in: window)
                     && hasLibraryAXIdentifier("library.readingStrip.toggle.clip-s2-a", in: window)
@@ -1392,22 +1355,22 @@ extension AppShortcutsTests {
 
             #expect(!hasLibraryAXIdentifier("library.readingStrip.expanded.clip-s2-a", in: window))
             #expect(pressLibraryAXElement(identifier: "library.readingStrip.toggle.clip-s2-a", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.readingStrip.expanded.clip-s2-a", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.selectScope(.tensions))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryScope == .tensions
                     && hasLibraryAXIdentifier("library.readingStrip.tension.contradiction:clip-s2-a|clip-s2-b", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-s2-a"))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.inspector.link.compare.outgoing:contradicts:clip-s2-b", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.inspector.link.compare.outgoing:contradicts:clip-s2-b", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.compareBench.isActive
                     && harness.coordinator.libraryCompareBenchClipIDs == ["clip-s2-a", "clip-s2-b"]
                     && hasLibraryAXIdentifier("library.compareBench", in: window)
@@ -1416,30 +1379,30 @@ extension AppShortcutsTests {
             })
 
             #expect(pressLibraryAXElement(identifier: "library.compareBench.tab.links", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.compareBench.link.add", in: window)
             })
             #expect(setLibraryAXTextValue("Aligned after comparison", identifier: "library.compareBench.link.rationale", in: window))
             #expect(pressLibraryAXElement(identifier: "library.compareBench.link.add", in: window))
-            #expect(try await waitForLibraryCondition(timeoutIterations: 60) {
+            #expect(try await waitForState(timeout: 1.2) {
                 server.memoContent(id: "clip-s2-a")?.contains("> **Link:** supports `clip-s2-b` · Aligned after comparison") == true
             })
             #expect(server.memoContent(id: "clip-s2-a")?.hasSuffix("Verbatim alpha body with detailed rationale.") == true)
 
             #expect(pressLibraryAXElement(identifier: "library.compareBench.tab.synthesis", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier("library.compareBench.synth.create", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.compareBench.synth.role.decision", in: window))
             #expect(setLibraryAXTextValue("Unified Reading Decision", identifier: "library.compareBench.synth.title", in: window))
             #expect(setLibraryAXTextValue("Adopt transient compare bench without local DB.", identifier: "library.compareBench.synth.body", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 isLibraryAXEnabled(identifier: "library.compareBench.synth.create", in: window) == true
             })
 
             let beforeIDs = server.allMemoIDs()
             #expect(pressLibraryAXElement(identifier: "library.compareBench.synth.create", in: window))
-            #expect(try await waitForLibraryCondition(timeoutIterations: 60) {
+            #expect(try await waitForState(timeout: 1.2) {
                 !server.allMemoIDs().subtracting(beforeIDs).isEmpty
             })
 
@@ -1460,14 +1423,14 @@ extension AppShortcutsTests {
                 modifiers: []
             )
             #expect(autoreleasepool { window.performKeyEquivalent(with: escKey) })
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !harness.coordinator.libraryProjection.compareBench.isActive
                     && harness.coordinator.libraryCompareBenchClipIDs.isEmpty
                     && !hasLibraryAXIdentifier("library.compareBench", in: window)
             })
 
             await harness.coordinator.handleLibraryIntent(.focusClip("clip-s2-a"))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let optD = try makeLibraryKeyEvent(
                 windowNumber: window.windowNumber,
                 keyCode: 2,
@@ -1476,12 +1439,12 @@ extension AppShortcutsTests {
                 modifiers: [.option]
             )
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) })
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.compareBench.isActive
                     && hasLibraryAXIdentifier("library.compareBench", in: window)
             })
             #expect(pressLibraryAXElement(identifier: "library.compareBench.close", in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !harness.coordinator.libraryProjection.compareBench.isActive
             })
         }
@@ -1497,13 +1460,13 @@ extension AppShortcutsTests {
             let window = NSWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = root
             defer { window.contentView = nil }
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let recorder = try #require(root.control(KeyboardShortcuts.RecorderCocoa.self,
                 identifiedBy: AXID.Settings.shortcutRecorder(.captureSelection)))
             let revision = harness.shortcuts.revision
             try #require(window.makeFirstResponder(recorder))
             try #require(KeyboardShortcuts.isPaused)
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(harness.shortcuts.revision > revision)
             #expect(KeyboardShortcuts.isPaused)
             #expect(recorder.currentEditor() === window.firstResponder)
@@ -1522,10 +1485,11 @@ extension AppShortcutsTests {
             harness.controller.presentAndFocus()
             try #require(coordinator.openPlacePicker(for: change == .remap ? "offline-id" : target))
             coordinator.updatePlacePickerQuery("Orchard")
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let root = try #require(harness.controller.window?.contentView)
             let create = try #require(root.control(RewindButton.self, identifiedBy: AXID.PlacePicker.create))
             try #require(create.accessibilityPerformPress())
+            let submission = try #require(root.placePickerSubmission())
             // Change state before the submitted task can resume on the main actor.
             switch change {
             case .remap:
@@ -1537,14 +1501,14 @@ extension AppShortcutsTests {
                 coordinator.closePlacePicker()
                 try #require(coordinator.openPlacePicker(for: target))
                 coordinator.updatePlacePickerQuery("Orchard")
-                #expect(try await waitForLibraryCondition { coordinator.activePlaces.contains { $0.title == "Orchard" } })
+                await submission.value
+                #expect(coordinator.activePlaces.contains { $0.title == "Orchard" })
                 #expect(coordinator.placePicker?.targetID == target)
                 #expect(!headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
                 return
             }
-            #expect(try await waitForLibraryCondition {
-                coordinator.currentPlaces(of: target).contains { $0.tag == "project/orchard" }
-            })
+            await submission.value
+            #expect(coordinator.currentPlaces(of: target).contains { $0.tag == "project/orchard" })
             #expect(headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
             #expect(coordinator.activePlaces.contains { $0.title == "Orchard" })
             #expect(coordinator.placePicker == nil)
@@ -1562,7 +1526,7 @@ extension AppShortcutsTests {
             await coordinator.handleLibraryIntent(.openCompareBench(Array(ids.prefix(count))))
             try #require(coordinator.libraryProjection.compareBench.items.count == count)
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let window = try #require(harness.controller.window)
             let root = try #require(window.contentView)
             func findExcerpt(_ view: NSView) -> NSTextField? {
@@ -1592,7 +1556,7 @@ extension AppShortcutsTests {
             }
 
             await coordinator.handleLibraryIntent(.focusClip(ids[1]))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(coordinator.libraryProjection.inspectedItem?.id == ids[1])
             expectReadingPosition()
 
@@ -1601,7 +1565,7 @@ extension AppShortcutsTests {
             for _ in 0..<2 {
                 let wasOpen = coordinator.isLibraryInspectorPresented
                 try #require(window.performKeyEquivalent(with: cmdI))
-                try await settleLibraryLoop()
+                try await flushAppKitUpdates()
                 #expect(coordinator.isLibraryInspectorPresented != wasOpen)
                 expectReadingPosition()
             }
@@ -1617,7 +1581,7 @@ extension AppShortcutsTests {
             let ids = ["clip-hot-chatgpt", "clip-hot-gemini"]
             await harness.coordinator.handleLibraryIntent(.openCompareBench(ids))
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let window = try #require(harness.controller.window)
             let root = try #require(window.contentView)
             typealias ID = AXID.Library.CompareBench
@@ -1629,12 +1593,12 @@ extension AppShortcutsTests {
             #expect(body.currentEditor() != nil)
 
             #expect(pressLibraryAXElement(identifier: ID.tabLinks, in: window))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             let reason = try #require(root.editableField(ID.linkRationale))
             #expect(window.makeFirstResponder(reason))
             reason.setAccessibilityValue("Return key test")
             window.sendEvent(enter)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 seeded.server.memoContent(id: ids[0])?.contains("Return key test") == true
             })
         }
@@ -1647,12 +1611,12 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             let window = try #require(harness.controller.window)
             await harness.coordinator.handleLibraryIntent(.toggleChecked("clip-hot-chatgpt"))
             await harness.coordinator.handleLibraryIntent(.toggleChecked("clip-hot-gemini"))
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
 
             let optD = try makeLibraryKeyEvent(
                 windowNumber: window.windowNumber,
@@ -1666,15 +1630,15 @@ extension AppShortcutsTests {
             try focusLibrarySearch(in: window)
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
             #expect(harness.coordinator.libraryProjection.compareBench.isActive == false)
 
             // Resign text focus: Option+D opens Compare Bench from checked clips.
             WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
-            drainLibraryRunLoop(0.02)
+            try await flushAppKitUpdates()
             #expect(!WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == true)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 harness.coordinator.libraryProjection.compareBench.isActive
                     && harness.coordinator.libraryCompareBenchClipIDs.count == 2
                     && hasLibraryAXIdentifier("library.compareBench", in: window)
@@ -1685,16 +1649,16 @@ extension AppShortcutsTests {
             #expect(setLibraryAXTextValue("Draft synthesis title", identifier: AXID.Library.CompareBench.synthTitle, in: window))
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
-            try await settleLibraryLoop(iterations: 2, slice: 0.01)
+            try await flushAppKitUpdates()
             #expect(harness.coordinator.libraryProjection.compareBench.isActive == true)
             #expect(harness.coordinator.libraryCompareBenchClipIDs.count == 2)
 
             // Resign text focus again: Option+D closes Compare Bench when not editing text.
             WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
-            drainLibraryRunLoop(0.02)
+            try await flushAppKitUpdates()
             #expect(!WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == true)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 !harness.coordinator.libraryProjection.compareBench.isActive
                     && harness.coordinator.libraryCompareBenchClipIDs.isEmpty
                     && !hasLibraryAXIdentifier("library.compareBench", in: window)
@@ -1746,14 +1710,14 @@ extension AppShortcutsTests {
             harness.controller.presentAndFocus()
             await harness.coordinator.handleLibraryIntent(.focusClip(clipID))
 
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 if case .failed = harness.coordinator.libraryProjection.inspectedDetailState {
                     return true
                 }
                 return false
             })
             let window = try #require(harness.controller.window)
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 hasLibraryAXIdentifier(AXID.Library.Inspector.retry, in: window)
             })
             let fetchesBeforeRetry = server.commentFetchCount(for: clipID)
@@ -1761,13 +1725,13 @@ extension AppShortcutsTests {
 
             server.setFailComments(false, for: clipID)
             #expect(pressLibraryAXElement(identifier: AXID.Library.Inspector.retry, in: window))
-            #expect(try await waitForLibraryCondition {
+            #expect(try await waitForState {
                 if case .loaded = harness.coordinator.libraryProjection.inspectedDetailState {
                     return server.commentFetchCount(for: clipID) > fetchesBeforeRetry
                 }
                 return false
             })
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(!hasLibraryAXIdentifier(AXID.Library.Inspector.retry, in: window))
             #expect(hasLibraryAXText("Why did Library inspector miss retry?", in: window))
             #expect(hasLibraryAXText("Now shared via ClipProvenanceSectionView.", in: window))
@@ -1791,7 +1755,7 @@ extension AppShortcutsTests {
 
             await harness.coordinator.refreshLibraryWorkspace()
             harness.controller.presentAndFocus()
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
             #expect(!harness.hudPanel.isVisible)
 
             let window = try #require(harness.controller.window)
@@ -1802,7 +1766,7 @@ extension AppShortcutsTests {
                 modifiers: [.command]
             )
             #expect(window.performKeyEquivalent(with: cmdK))
-            try await settleLibraryLoop()
+            try await flushAppKitUpdates()
 
             #expect(harness.hudPanel.isVisible)
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.hudPanel.firstResponder))

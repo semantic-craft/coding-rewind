@@ -6,6 +6,7 @@ import Darwin
 import Foundation
 import os
 import Testing
+import TestSynchronization
 
 @Suite("CLI, MCP & Sidecar Perf Regression Suite")
 struct CLIMCPPerfTests {
@@ -352,6 +353,10 @@ struct CLIMCPPerfTests {
             }
         }
 
+        // Hold every connection open after the first ping. The second
+        // round cannot start until every server has serviced its input pipe.
+        let firstRound = DispatchGroup()
+        for _ in 0..<sessionCount { firstRound.enter() }
         try await withThrowingTaskGroup(of: Int32.self) { group in
             for sessionIndex in 0..<sessionCount {
                 group.addTask {
@@ -366,14 +371,18 @@ struct CLIMCPPerfTests {
                         )
                     }
 
-                    // Yield once so serverTask enters MCPServer.run and waits on inPipe before we write.
-                    try await Task.sleep(for: .milliseconds(10))
-
                     for round in 1...2 {
+                        if round == 2 {
+                            await withCheckedContinuation { continuation in
+                                firstRound.notify(queue: .global()) { continuation.resume() }
+                            }
+                        }
                         let reqID = sessionIndex * 10 + round
                         let frame = #"{"jsonrpc":"2.0","id":\#(reqID),"method":"ping"}"# + "\n"
                         #expect(CLIRunner.writeUTF8(frame, to: inPipe.fileHandleForWriting.fileDescriptor))
-                        let line = try #require(await readLine(from: outPipe.fileHandleForReading.fileDescriptor))
+                        let response = await readLine(from: outPipe.fileHandleForReading.fileDescriptor)
+                        if round == 1 { firstRound.leave() }
+                        let line = try #require(response)
                         let text = String(decoding: line, as: UTF8.self)
                         #expect(text.contains(#""id":\#(reqID)"#))
                     }
@@ -455,6 +464,7 @@ struct CLIMCPPerfTests {
         try AtomicFile.writeUTF8(script + "\n", to: fakeAgentAPI, permissions: 0o755)
         try AtomicFile.writeData(try Data(contentsOf: source), to: staged, permissions: 0o755)
 
+        let store = try ConversationHandoffStore(dataDirectoryURL: dataDir)
         let proc = Process()
         proc.executableURL = staged
         proc.arguments = ["--data-dir", dataDir.path]
@@ -465,6 +475,8 @@ struct CLIMCPPerfTests {
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = stderrHandle
+        let exited = TestSignal()
+        proc.terminationHandler = { _ in exited.signal() }
         try proc.run()
         defer {
             if proc.isRunning { _ = kill(proc.processIdentifier, SIGKILL) }
@@ -473,30 +485,26 @@ struct CLIMCPPerfTests {
 
         // Wait until sidecar acquires worker.lock (generous budget for cold Mach-O launch on CI).
         let workerLockPath = dataDir.appendingPathComponent("handoff/worker.lock").path
-        let readyDeadline = Date().addingTimeInterval(10)
-        while !FileManager.default.fileExists(atPath: workerLockPath),
-              proc.isRunning, Date() < readyDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        let ready = try await waitForFiles(in: [store.directory], timeout: 10, process: proc) {
+            FileManager.default.fileExists(atPath: workerLockPath)
         }
+        #expect(ready)
         let startupStderr = (try? String(contentsOf: stderrLog, encoding: .utf8)) ?? ""
         #expect(proc.isRunning, "sidecar exited early: \(startupStderr)")
         #expect(FileManager.default.fileExists(atPath: workerLockPath), "sidecar did not create worker.lock within 10s: \(startupStderr)")
 
-        let store = try ConversationHandoffStore(dataDirectoryURL: dataDir)
-
         func awaitTerminalReceipt(for requestId: UUID, timeout: TimeInterval) async throws -> (terminal: ConversationReceipt?, lastSeen: ConversationReceipt?) {
-            let deadline = Date().addingTimeInterval(timeout)
+            let requests = store.directory.appendingPathComponent("requests")
+            let receipts = store.directory.appendingPathComponent("receipts")
             var lastSeen: ConversationReceipt?
-            while Date() < deadline {
-                if let r = try store.receipt(for: requestId) {
-                    lastSeen = r
-                    if r.state != .dispatching {
-                        return (r, r)
-                    }
-                }
-                try await Task.sleep(for: .milliseconds(10))
+            let completed = try await waitForFiles(in: [receipts, requests], timeout: timeout, process: proc) {
+                lastSeen = try store.receipt(for: requestId)
+                guard let receipt = lastSeen, receipt.state != .dispatching else { return false }
+                // Wait for the worker itself to remove the request. Calling
+                // pendingRequests() earlier could remove it on the worker's behalf.
+                return !FileManager.default.fileExists(atPath: requests.appendingPathComponent(requestId.uuidString + ".json").path)
             }
-            return (nil, lastSeen)
+            return (completed ? lastSeen : nil, lastSeen)
         }
 
         // Request 1: submitted immediately after worker.lock (proves zero startup race).
@@ -511,7 +519,6 @@ struct CLIMCPPerfTests {
         // Request 2: submitted after clearing current while sidecar is idle (proves DispatchSource wakeup
         // strictly under the 5.0s sweep interval and non-replay of Request 1).
         try store.clearCurrent(requestId: submitted1.requestId)
-        try await Task.sleep(for: .milliseconds(50))
         let submitted2 = try store.submit(prompt: "Event-driven handoff check 2", cardIDs: ["rw-2"], markSynthesized: false)
         let (receipt2, lastSeen2) = try await awaitTerminalReceipt(for: submitted2.requestId, timeout: 3.5)
         let stderr2 = (try? String(contentsOf: stderrLog, encoding: .utf8)) ?? ""
@@ -528,10 +535,7 @@ struct CLIMCPPerfTests {
 
         // Confirm atomic binary upgrade causes prompt exit(0) via upgradeWatcher (< 5.0s sweep timer).
         try AtomicFile.writeData(try Data(contentsOf: source), to: staged, permissions: 0o755)
-        let exitDeadline = Date().addingTimeInterval(3.5)
-        while proc.isRunning && Date() < exitDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        #expect(await exited.wait(timeout: 3.5))
         #expect(!proc.isRunning)
         if !proc.isRunning {
             #expect(proc.terminationStatus == 0)
