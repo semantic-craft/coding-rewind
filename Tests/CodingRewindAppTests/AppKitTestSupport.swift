@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: MIT
 
 import AppKit
+import TestSynchronization
 @testable import CodingRewindApp
 
 extension NSView {
+    // Capture the submitted work without retaining the picker across unmount.
+    func placePickerSubmission() -> Task<Void, Never>? {
+        if let picker = self as? HUDPlacePickerView { return picker.submissionTask }
+        for child in subviews {
+            if let task = child.placePickerSubmission() { return task }
+        }
+        return nil
+    }
+
     func editableField(_ id: String) -> NSTextField? {
         guard let field = control(NSTextField.self, identifiedBy: id), field.isEditable else { return nil }
         return field
@@ -36,4 +46,31 @@ func editTextField(_ field: NSTextField, in window: NSWindow, value: String) -> 
     editor.selectAll(nil)
     editor.insertText(value, replacementRange: editor.selectedRange())
     return editor.string == value
+}
+
+/// Cross the queued observation delivery and then AppKit's layout pass.
+@MainActor
+func flushAppKitUpdates() async throws {
+    try await nextMainTurn()
+    for window in NSApplication.shared.windows where window.isVisible {
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+}
+
+/// Each advance releases exactly one scheduled poll, even if its owner was
+/// cancelled. This exercises the post-suspension guard on close/termination.
+@MainActor
+final class ManualPoll {
+    private var pending: CheckedContinuation<Void, Never>?
+    private(set) var intervals: [Duration] = []
+
+    func wait(_ interval: Duration) async {
+        intervals.append(interval)
+        await withCheckedContinuation { pending = $0 }
+    }
+
+    func advance() {
+        pending?.resume()
+        pending = nil
+    }
 }

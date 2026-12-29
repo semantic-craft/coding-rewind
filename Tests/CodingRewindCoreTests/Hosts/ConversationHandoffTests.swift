@@ -227,7 +227,7 @@ struct ConversationHandoffTests {
         let batchRoot = try directory()
         defer { try? FileManager.default.removeItem(at: batchRoot) }
         let batchStore = try ConversationHandoffStore(dataDirectoryURL: batchRoot, host: .dsh)
-        let baseNow = Date()
+        let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
         let firstCreated = baseNow.addingTimeInterval(-(ConversationRequest.lifetime - 0.20))
         let secondCreated = baseNow.addingTimeInterval(-(ConversationRequest.lifetime - 0.25))
         let firstReq = ConversationRequest(prompt: "first", now: firstCreated)
@@ -246,13 +246,16 @@ struct ConversationHandoffTests {
 
         let worker = try ConversationSidecarWorker(store: batchStore)
         var invokedIDs: [UUID] = []
-        try await worker.processPending { req in
+        var currentTime = baseNow
+        try await worker.processPending(readTime: { currentTime }) { req in
             invokedIDs.append(req.requestId)
-            try? await Task.sleep(for: .milliseconds(350))
+            currentTime = baseNow.addingTimeInterval(0.35)
             return (.succeeded, UUID().uuidString)
         }
         #expect(invokedIDs == [firstReq.requestId])
         #expect(try batchStore.receipt(for: firstReq.requestId)?.state == .succeeded)
+        #expect(try batchStore.receipt(for: firstReq.requestId)?.updatedAt == currentTime)
         #expect(try batchStore.receipt(for: secondReq.requestId)?.state == .expired)
+        #expect(try batchStore.receipt(for: secondReq.requestId)?.updatedAt == currentTime)
     }
 }

@@ -176,6 +176,7 @@ class PlaceForm: RewindView {
     fileprivate weak var coordinator: AppCoordinator?
     fileprivate var language: AppLanguage = .zhHans
     fileprivate var submitting = false
+    fileprivate(set) var submissionTask: Task<Void, Never>?
 
     fileprivate func configure(_ coordinator: AppCoordinator, _ language: AppLanguage, picker: Bool) {
         self.coordinator = coordinator
@@ -216,7 +217,7 @@ class PlaceForm: RewindView {
         submitting = true
         error.isHidden = true
         refresh()
-        Task { [weak self] in
+        submissionTask = Task { [weak self] in
             defer { self?.submitting = false; refresh() }
             do {
                 let place = try await coordinator.createPlace(kind: .project, title: name, aliases: names,
@@ -356,7 +357,7 @@ final class HUDPlacePickerView: PlaceForm {
 
     private func choose(_ place: PlaceRecord) {
         guard !submitting, let coordinator, let picker = coordinator.placePicker else { return }
-        Task {
+        submissionTask = Task {
             guard coordinator.placePicker?.sessionID == picker.sessionID else { return }
             await coordinator.commitPlacePicker(place)
         }

@@ -236,18 +236,16 @@ struct NativeChatCaptureTests {
         #expect(nodeCapped.messages.count < 20)
 
         // Enforce time budget immediately when clock has passed deadline.
-        let startInstant = ContinuousClock.now
         let expiredBudget = NativeChatAXCapture.TraversalBudget(
             maxDepth: 16,
             maxNodes: 1_000,
-            timeBudget: .milliseconds(5),
-            now: startInstant
+            timeBudget: .milliseconds(5)
         )
         let timeCapped = NativeChatAXCapture.extractChatGPTMessages(
             from: largeTree.root,
             using: largeTree,
             budget: expiredBudget,
-            nowProvider: { startInstant + .milliseconds(50) },
+            nowProvider: { expiredBudget.deadline + .milliseconds(45) },
             renderBody: { node, _ in
                 guard let text = largeTree.valueText(of: node) else { return nil }
                 return NativeChatAXCapture.RenderedBody(text: text, contextText: text, visitedNodes: 1)

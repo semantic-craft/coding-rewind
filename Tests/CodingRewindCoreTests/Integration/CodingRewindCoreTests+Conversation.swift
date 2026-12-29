@@ -304,17 +304,20 @@ extension CodingRewindCoreTests {
         let heldWorker = try #require(try ConversationSidecarWorker.acquireIfUnlocked(store: crashedDSHStore))
         let expectedThreadID = UUID().uuidString.lowercased()
 
-        let writerTask = Task.detached {
-            try? await Task.sleep(for: .milliseconds(80))
-            try? crashedDSHStore.saveReceipt(ConversationReceipt(
-                requestId: liveDSH.requestId,
-                state: .succeeded,
-                conversationId: expectedThreadID
-            ))
-            _ = heldWorker
+        relaunched.onWakeHost = { host in
+            #expect(host == .dsh)
+            #expect(relaunched.isLaunchingConversation)
+            Task { @MainActor in
+                do {
+                    try crashedDSHStore.saveReceipt(ConversationReceipt(
+                        requestId: liveDSH.requestId, state: .succeeded, conversationId: expectedThreadID
+                    ))
+                } catch { Issue.record(error) }
+            }
         }
+        defer { relaunched.onWakeHost = nil }
         let outcome = await relaunched.launchChecked(in: .dsh, waitSeconds: 3)
-        await writerTask.value
+        withExtendedLifetime(heldWorker) {}
 
         #expect(outcome == .succeeded(ConversationReference(host: .dsh, id: expectedThreadID)))
         #expect(try antigravityStore.current() == nil)

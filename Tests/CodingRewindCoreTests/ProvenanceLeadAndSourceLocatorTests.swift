@@ -3,6 +3,7 @@
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindCore
 
 private final class ProvenanceMockURLProtocol: URLProtocol {
@@ -452,9 +453,7 @@ struct ProvenanceLeadAndSourceLocatorTests {
         )
         openedURLs.removeAll()
         coord.performSourceAction(for: agCard)
-        for _ in 0..<50 where copiedStrings.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.5) { !copiedStrings.isEmpty })
         #expect(openedURLs.isEmpty)
         #expect(copiedStrings == ["6eb720d3-188b-4783-a0c6-9592c554f3fc"])
         #expect(!coord.isErrorBanner)
@@ -518,10 +517,7 @@ struct ProvenanceLeadAndSourceLocatorTests {
         await coord.refresh()
         #expect(coord.inspectedCardID == "server-flushed-1")
 
-        for _ in 0..<50 {
-            if case .failed = coord.cardDetailState(for: "server-flushed-1") { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await coord.detailTasks.preview?.value
         guard case .failed(let partialOn502, _) = coord.cardDetailState(for: "server-flushed-1") else {
             Issue.record("Expected failed state when /comments returns HTTP 502")
             return
@@ -533,10 +529,7 @@ struct ProvenanceLeadAndSourceLocatorTests {
 
         shouldFailComments.withLock { $0 = false }
         coord.reloadCardDetail(id: "server-flushed-1")
-        for _ in 0..<50 {
-            if case .loaded(let d) = coord.cardDetailState(for: "server-flushed-1"), d.isCompleteFromServer { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await coord.detailTasks.preview?.value
         guard case .loaded(let remoteDetail) = coord.cardDetailState(for: "server-flushed-1") else {
             Issue.record("Expected loaded state after retry")
             return
@@ -799,10 +792,7 @@ struct ProvenanceLeadAndSourceLocatorTests {
 
         coord.environment[StoragePaths.memosURLEnvironmentKey] = "https://\(suiteID).provenance.mock.local"
         _ = await coord.captureSelection()
-        for _ in 0..<50 {
-            if case .loaded(let d) = coord.cardDetailState(for: sameClipID), d.isCompleteFromServer { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await coord.detailTasks.preview?.value
         guard case .loaded(let upgradedSameIDDetail) = coord.cardDetailState(for: sameClipID) else {
             Issue.record("Expected inspected card with unchanged ID to upgrade after flush")
             return
@@ -895,13 +885,7 @@ struct ProvenanceLeadAndSourceLocatorTests {
 
         // Preload bench details via unified repository loader.
         await coord.handleLibraryIntent(.openCompareBench(["rw-bench-1", "rw-bench-2"]))
-        for _ in 0..<50 {
-            if case .loaded(let d1) = coord.cardDetailState(for: "rw-bench-1"), d1.isCompleteFromServer,
-               case .loaded(let d2) = coord.cardDetailState(for: "rw-bench-2"), d2.isCompleteFromServer {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        for task in coord.detailTasks.bench.values { await task.value }
         guard case .loaded(let bench1) = coord.cardDetailState(for: "rw-bench-1"),
               case .loaded(let bench2) = coord.cardDetailState(for: "rw-bench-2") else {
             Issue.record("Expected both bench card details to load")
@@ -918,8 +902,9 @@ struct ProvenanceLeadAndSourceLocatorTests {
         coord.cachedCardDetails.removeAll()
         coord.cardDetailStates.removeAll()
         coord.toggleCardPreview(id: "rw-bench-1")
+        let pendingPreview = try #require(coord.detailTasks.preview)
         coord.closeCardPreview()
-        try await Task.sleep(for: .milliseconds(30))
+        await pendingPreview.value
         #expect(coord.cachedCardDetails["rw-bench-1"] == nil)
     }
 }

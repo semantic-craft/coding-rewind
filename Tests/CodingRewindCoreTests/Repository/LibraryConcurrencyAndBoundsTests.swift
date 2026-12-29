@@ -4,6 +4,7 @@
 import Foundation
 import os
 import Testing
+import TestSynchronization
 
 private struct UncheckedBox<T>: @unchecked Sendable {
     let value: T
@@ -93,18 +94,9 @@ private actor PatchConcurrencyGate {
     private var firstPatchReleased = false
     private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
-    private var secondGetWaiters: [CheckedContinuation<Bool, Never>] = []
-    private var getWaitGeneration = 0
-    private var completedGetWaitGenerations: Set<Int> = []
 
     func recordGet() {
-        guard firstPatchEntered && !firstPatchReleased else { return }
-        getCountAfterFirstPatch += 1
-        let waiters = secondGetWaiters
-        secondGetWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: true)
-        }
+        if firstPatchEntered && !firstPatchReleased { getCountAfterFirstPatch += 1 }
     }
 
     func suspendIfFirstPatch() async {
@@ -130,47 +122,7 @@ private actor PatchConcurrencyGate {
         }
     }
 
-    func waitBrieflyForConcurrentGet(milliseconds: Int = 80) async -> Bool {
-        if getCountAfterFirstPatch > 0 { return true }
-        getWaitGeneration += 1
-        let generation = getWaitGeneration
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await self.waitForConcurrentGet(generation: generation)
-            }
-            group.addTask {
-                try? await Task.sleep(for: .milliseconds(milliseconds))
-                return false
-            }
-            let result = await group.next() ?? false
-            group.cancelAll()
-            self.cancelPendingSecondGetWaiters(generation: generation)
-            return result
-        }
-    }
-
-    private func waitForConcurrentGet(generation: Int) async -> Bool {
-        if getCountAfterFirstPatch > 0 { return true }
-        if completedGetWaitGenerations.contains(generation) || Task.isCancelled { return false }
-        return await withCheckedContinuation { continuation in
-            if getCountAfterFirstPatch > 0 {
-                continuation.resume(returning: true)
-            } else if completedGetWaitGenerations.contains(generation) || Task.isCancelled {
-                continuation.resume(returning: false)
-            } else {
-                secondGetWaiters.append(continuation)
-            }
-        }
-    }
-
-    private func cancelPendingSecondGetWaiters(generation: Int) {
-        completedGetWaitGenerations.insert(generation)
-        let waiters = secondGetWaiters
-        secondGetWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
-        }
-    }
+    var hadConcurrentGet: Bool { getCountAfterFirstPatch > 0 }
 
     func releaseFirstPatch() {
         firstPatchReleased = true
@@ -431,24 +383,26 @@ struct LibraryConcurrencyAndBoundsTests {
             try await first.updateSnippetMetadata(id: editID, patch: .init(title: "Edited"))
         }
         await gate.waitUntilFirstPatchEntered()
-        // Start the follow-up on this task. A queued MainActor task could
-        // otherwise start only after the release timer has drained the alias.
-        let release = Task { @MainActor in
-            let overlap = await gate.waitBrieflyForConcurrentGet(milliseconds: 500)
-            await gate.releaseFirstPatch()
-            return overlap
-        }
-        if write == .graph {
-            let result = try await second.applyKnowledgeGraph(.init(setRoles: [.init(clipID: "clip-dual", role: .claim)]))
-            #expect(result.updatedClipIDs == ["clip-dual"])
-        } else {
-            let archiveID = write == .archiveViaLocalID ? editID : "clip-dual"
-            let archived = try await second.archiveSnippet(id: archiveID)
-            #expect(archived.id == "clip-dual")
+        // Keep the first PATCH suspended for the entire competing read path.
+        // Only admission to the same queue can release it before the call returns.
+        try await confirmation("Follow-up queued behind the first PATCH") { queued in
+            defer { Task { await gate.releaseFirstPatch() } }
+            try await SnippetRepository.$onMutationQueued.withValue({
+                queued()
+                Task { await gate.releaseFirstPatch() }
+            }) {
+                if write == .graph {
+                    let result = try await second.applyKnowledgeGraph(.init(setRoles: [.init(clipID: "clip-dual", role: .claim)]))
+                    #expect(result.updatedClipIDs == ["clip-dual"])
+                } else {
+                    let archiveID = write == .archiveViaLocalID ? editID : "clip-dual"
+                    let archived = try await second.archiveSnippet(id: archiveID)
+                    #expect(archived.id == "clip-dual")
+                }
+            }
         }
         _ = try await edit.value
-        let overlap = await release.value
-        #expect(!overlap)
+        #expect(await !gate.hadConcurrentGet)
         let memo = try #require(await store.memo(id: "clip-dual"))
         let final = try #require(MemosWireFormat.parseSnippetRecord(
             id: memo.name, rawContent: memo.content, createdAt: Date(), dataOrigin: .remote
@@ -484,10 +438,14 @@ struct LibraryConcurrencyAndBoundsTests {
         }
         await gate.waitUntilFirstPatchEntered()
 
+        let firstWriter = coord.pendingPlacePatchTasks["clip-dual"]
         let secondRemoval = Task { @MainActor in
             await coord.removePlace(betaRef, from: "clip-dual")
         }
-        _ = await gate.waitBrieflyForConcurrentGet(milliseconds: 80)
+        #expect(try await waitForState(timeout: 0.08) {
+            coord.pendingPlacePatchTasks["clip-dual"] != firstWriter
+        })
+        #expect(await !gate.hadConcurrentGet)
         await gate.releaseFirstPatch()
 
         await firstRemoval.value
@@ -694,10 +652,11 @@ struct LibraryConcurrencyAndBoundsTests {
         }
         await gate.waitUntilFirstPatchEntered()
 
+        let firstWriter = coord.pendingPlacePatchTasks[localID]
         let secondPatch = Task { @MainActor in
             await coord.addPlace(betaRef, to: localID)
         }
-        await Task.yield()
+        #expect(try await waitForState { coord.pendingPlacePatchTasks[localID] != firstWriter })
         await gate.releaseFirstPatch()
 
         await firstPatch.value
@@ -838,7 +797,7 @@ struct LibraryConcurrencyAndBoundsTests {
 
         let commentsReleased = OSAllocatedUnfairLock(initialState: false)
         let deleteArrivedWhileCommentsBlocked = OSAllocatedUnfairLock(initialState: false)
-        let patchEntered = OSAllocatedUnfairLock(initialState: false)
+        let patchEntered = TestSignal()
 
         ConcurrencyMockURLProtocol.register(suiteID: suiteID) { req, body in
             let path = req.url?.path ?? ""
@@ -858,7 +817,7 @@ struct LibraryConcurrencyAndBoundsTests {
             if method == "PATCH", path == "/api/memos/\(clipID)",
                let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                let content = obj["content"] as? String {
-                patchEntered.withLock { $0 = true }
+                patchEntered.signal()
                 if let updated = await store.update(id: clipID, content: content) {
                     return (200, (try? enc.encode(updated)) ?? Data())
                 }
@@ -895,21 +854,16 @@ struct LibraryConcurrencyAndBoundsTests {
             try await editRepo.updateSnippetMetadata(id: "memos/\(clipID)", patch: .init(title: "Stale Title"), now: now)
         }
         await commentsGate.waitUntilEntered()
-        let patchDeadline = ContinuousClock.now + .seconds(5)
-        while !patchEntered.withLock({ $0 }) && ContinuousClock.now < patchDeadline {
-            await Task.yield()
-        }
-        #expect(patchEntered.withLock { $0 })
+        #expect(await patchEntered.wait(timeout: 5))
 
-        // Start synced delete while edit is suspended awaiting remoteComments right before hotCache.upsertCard.
+        // Verify delete actually queued while the comments response was blocked.
+        let queued = TestSignal()
         let deleteTask = Task {
-            try await deleteRepo.deleteSnippet(id: clipID)
+            try await SnippetRepository.$onMutationQueued.withValue({ queued.signal() }) {
+                try await deleteRepo.deleteSnippet(id: clipID)
+            }
         }
-
-        // Give deleteTask a deterministic chance to attempt entry into SnippetMutationQueue.
-        for _ in 0..<10 {
-            await Task.yield()
-        }
+        #expect(await queued.wait(timeout: 5))
         #expect(!deleteArrivedWhileCommentsBlocked.withLock { $0 })
 
         commentsReleased.withLock { $0 = true }

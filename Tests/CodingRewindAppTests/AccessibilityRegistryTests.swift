@@ -31,13 +31,6 @@ private func withEnhancedAXEnabled<T>(_ body: () async throws -> T) async rethro
 }
 
 @MainActor
-private func drainAXRunLoop(_ seconds: TimeInterval = 0.03) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
 private func axChildren(of node: Any) -> [Any] {
     var result: [Any] = []
     if let element = node as? any NSAccessibilityProtocol, let children = element.accessibilityChildren() {
@@ -280,9 +273,8 @@ struct AccessibilityRegistryTests {
             controller.presentAndFocus()
             defer {
                 controller.window?.orderOut(nil)
-                drainAXRunLoop(0.03)
             }
-            drainAXRunLoop(0.08)
+            try await flushAppKitUpdates()
 
             let window = try #require(controller.window)
             let counts = ownedAXIDCounts(in: window)
@@ -320,7 +312,7 @@ struct AccessibilityRegistryTests {
 
             coord.setLanguage(.en)
             controller.updateLanguage(.en)
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
 
             let enRootNode = try #require(findAXNode(identifier: AXID.Library.root, in: window))
             let enDockNode = try #require(findAXNode(identifier: AXID.Library.handoffDock, in: window))
@@ -368,9 +360,8 @@ struct AccessibilityRegistryTests {
             controller.presentAndFocus()
             defer {
                 controller.window?.orderOut(nil)
-                drainAXRunLoop(0.03)
             }
-            drainAXRunLoop(0.08)
+            try await flushAppKitUpdates()
 
             let window = try #require(controller.window)
             let allScopeCounts = ownedAXIDCounts(in: window)
@@ -380,14 +371,14 @@ struct AccessibilityRegistryTests {
             #expect(allScopeCounts[AXID.Library.readingStripLink("rw-strip-a", linkID: "outgoing:supersedes:rw-strip-b")] == 1)
 
             coord.libraryScope = .tensions
-            drainAXRunLoop(0.08)
+            try await flushAppKitUpdates()
             #expect(coord.libraryProjection.tensions.count >= 2)
             let tensionCollapsedCounts = ownedAXIDCounts(in: window)
             let tensionCollapsedDupes = tensionCollapsedCounts.filter { $0.value > 1 }
             #expect(tensionCollapsedDupes.isEmpty, "Unexpected duplicate AX IDs in ReadingStrip (.tensions collapsed): \(tensionCollapsedDupes)")
 
             #expect(pressAXElement(identifier: AXID.Library.readingStripExpandAll, in: window))
-            drainAXRunLoop(0.08)
+            try await flushAppKitUpdates()
             let tensionExpandedCounts = ownedAXIDCounts(in: window)
             let tensionExpandedDupes = tensionExpandedCounts.filter { $0.value > 1 }
             #expect(tensionExpandedDupes.isEmpty, "Unexpected duplicate AX IDs in ReadingStrip (.tensions expanded): \(tensionExpandedDupes)")
@@ -403,16 +394,15 @@ struct AccessibilityRegistryTests {
     }
 
     @Test("QuickCapturePanel exposes all AppKit control IDs and locale-invariant panel semantic value without touching editor AXValue")
-    func quickCapturePanelIDsAndSemanticValue() throws {
+    func quickCapturePanelIDsAndSemanticValue() async throws {
         let panel = QuickCapturePanel(language: .zhHans) { _, _, _ in
             .saved(cardID: "rw-qc-1", sourceTitle: "Quick Capture")
         }
         panel.present(preferences: CapturePreferences(enrichWithAI: true), places: [])
         defer {
             panel.panelWindow.orderOut(nil)
-            drainAXRunLoop(0.02)
         }
-        drainAXRunLoop(0.03)
+        try await flushAppKitUpdates()
 
         let window = panel.panelWindow
         #expect(axIdentifier(of: window) == AXID.QuickCapture.panel)
@@ -521,9 +511,8 @@ struct AccessibilityRegistryTests {
             tray.show(anchorContext: anchor, snapshot: zhSnapshot)
             defer {
                 tray.close()
-                drainAXRunLoop(0.02)
             }
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
 
             let panel = tray.panelWindow
             #expect(axIdentifier(of: panel) == AXID.StatusTray.panel)
@@ -554,7 +543,7 @@ struct AccessibilityRegistryTests {
                 language: .en
             )
             tray.update(enSnapshot)
-            drainAXRunLoop(0.04)
+            try await flushAppKitUpdates()
             #expect(axValue(of: panel) == zhPanelValue)
 
             let emptySnapshot = MenuStatusSnapshot(
@@ -573,19 +562,19 @@ struct AccessibilityRegistryTests {
             )
             tray.update(emptySnapshot)
             tray.captureState = .idle
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let idleCounts = ownedAXIDCounts(in: panel)
             #expect(idleCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .idle: \(idleCounts.filter { $0.value > 1 })")
             #expect(idleCounts[AXID.StatusTray.dropWell] == 1)
 
             tray.captureState = .saving
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let savingCounts = ownedAXIDCounts(in: panel)
             #expect(savingCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .saving: \(savingCounts.filter { $0.value > 1 })")
             #expect(savingCounts[AXID.StatusTray.savingStatus] == 1)
 
             tray.captureState = .retry("dropped text", message: "Save failed")
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let retryCounts = ownedAXIDCounts(in: panel)
             #expect(retryCounts.filter { $0.value > 1 }.isEmpty, "Duplicate AX IDs in tray .retry: \(retryCounts.filter { $0.value > 1 })")
             #expect(retryCounts[AXID.StatusTray.retryStatus] == 1)
@@ -699,9 +688,8 @@ struct AccessibilityRegistryTests {
             defer {
                 panel.orderOut(nil)
                 shortcuts.stop()
-                drainAXRunLoop(0.02)
             }
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
 
             let zhHUDRoot = try #require(findAXNode(identifier: AXID.HUD.root, in: panel))
             let zhLaunch = try #require(findAXNode(identifier: AXID.HUD.launch, in: panel))
@@ -713,7 +701,7 @@ struct AccessibilityRegistryTests {
             #expect(findAXNode(identifier: AXID.HUD.card(card.id), in: panel) != nil)
 
             coord.toggleCheck(for: card.id)
-            drainAXRunLoop(0.05)
+            try await flushAppKitUpdates()
             let checkedRootNode = try #require(findAXNode(identifier: AXID.HUD.root, in: panel))
             let checkedLaunchNode = try #require(findAXNode(identifier: AXID.HUD.launch, in: panel))
             let checkedRootVal = try #require(axValue(of: checkedRootNode))
@@ -722,7 +710,7 @@ struct AccessibilityRegistryTests {
             #expect(checkedLaunchVal == "enabled=true;selected=1;host=antigravity")
 
             coord.setLanguage(.en)
-            drainAXRunLoop(0.05)
+            try await flushAppKitUpdates()
             let enHUDRootNode = try #require(findAXNode(identifier: AXID.HUD.root, in: panel))
             let enHUDLaunchNode = try #require(findAXNode(identifier: AXID.HUD.launch, in: panel))
             #expect(axValue(of: enHUDRootNode) == checkedRootVal)
@@ -755,9 +743,8 @@ struct AccessibilityRegistryTests {
             settingsWindow.orderFrontRegardless()
             defer {
                 settingsWindow.orderOut(nil)
-                drainAXRunLoop(0.02)
             }
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
 
             let zhAIModeNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessMode, in: settingsWindow))
             #expect(axLabel(of: zhAIModeNode) == AppStrings.aiAccessPermissionRowTitle(in: .zhHans))
@@ -768,24 +755,24 @@ struct AccessibilityRegistryTests {
 
             appearance.setLanguagePreference(.en)
             coord.setLanguage(.en)
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let enAIModeNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessMode, in: settingsWindow))
             #expect(axLabel(of: enAIModeNode) == AppStrings.aiAccessPermissionRowTitle(in: .en))
             let enAIStatusNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessStatus, in: settingsWindow))
             #expect(axValue(of: enAIStatusNode) == zhAIVal)
 
             coord.environment[StoragePaths.aiAccessEnvironmentKey] = "read_only"
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let lockedAIStatusNode = try #require(findAXNode(identifier: AXID.Settings.aiAccessStatus, in: settingsWindow))
             #expect(axValue(of: lockedAIStatusNode) == "mode=read_only;envManaged=true")
 
             nav.selectedPage = .general
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let langPickerNode = try #require(findAXNode(identifier: AXID.Settings.language, in: settingsWindow))
             #expect(axLabel(of: langPickerNode) == AppStrings.displayLanguageTitle(in: .en))
 
             nav.selectedPage = .capture
-            drainAXRunLoop(0.06)
+            try await flushAppKitUpdates()
             let placePickerNode = try #require(findAXNode(identifier: AXID.Settings.capturePlace, in: settingsWindow))
             #expect(axLabel(of: placePickerNode) == "Default Place")
         }

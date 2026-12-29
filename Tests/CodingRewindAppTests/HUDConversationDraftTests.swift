@@ -5,22 +5,8 @@ import CodingRewindCore
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
-
-@MainActor
-private func drainDraftRunLoop(_ seconds: TimeInterval = 0.02) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
-private func settleDraftLoop(iterations: Int = 3, slice: TimeInterval = 0.02) async throws {
-    for _ in 0..<iterations {
-        try await Task.sleep(for: .milliseconds(15))
-        drainDraftRunLoop(slice)
-    }
-}
 
 @MainActor
 private func draftAXChildren(_ node: Any) -> [Any] {
@@ -237,9 +223,9 @@ extension AppShortcutsTests {
         }
 
         panel.presentAndFocus()
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         coord.checkedCardIDs = [card1.id, card2.id]
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         let cmdReturn = try makeDraftKeyEvent(
             windowNumber: panel.windowNumber,
@@ -248,7 +234,7 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(panel.performKeyEquivalent(with: cmdReturn))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         #expect(coord.conversationDraft != nil, "Cmd+Return must open editable draft instead of dispatching immediately")
         #expect(coord.conversationDraft?.isEdited == false)
@@ -281,7 +267,7 @@ extension AppShortcutsTests {
 
         let escEvent = try makeDraftKeyEvent(windowNumber: panel.windowNumber, keyCode: 53, characters: "\u{1B}")
         panel.sendEvent(escEvent)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         #expect(coord.conversationDraft == nil, "Esc inside draft editor must return to card list without closing HUD")
         #expect(panel.isVisible)
@@ -289,12 +275,12 @@ extension AppShortcutsTests {
         #expect(hasDraftAXIdentifier("hud.launch", in: panel))
 
         #expect(pressDraftAXButton("hud.launch", in: panel))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft != nil)
 
         let customDraft = "自定义开场指令：只比较两段摘录的并发差异。\n\n" + (coord.conversationDraft?.text ?? "")
         coord.updateConversationDraftText(customDraft)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft?.isEdited == true)
         #expect(hasDraftAXIdentifier("hud.draft.reset", in: panel))
 
@@ -303,14 +289,14 @@ extension AppShortcutsTests {
         coord.setLanguage(.zhHans)
 
         #expect(pressDraftAXButton("hud.draft.reset", in: panel))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft?.isEdited == false, "reset must restore unedited prompt")
         #expect(coord.conversationDraft?.text.contains("自定义开场指令") == false)
 
         coord.updateConversationDraftText(customDraft)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(panel.performKeyEquivalent(with: cmdReturn))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         #expect(copiedTexts == [customDraft])
         #expect(activatedHosts == [.antigravity])
@@ -323,9 +309,9 @@ extension AppShortcutsTests {
 
         panel.presentAndFocus()
         #expect(coord.openConversationDraft())
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         coord.updateConversationDraftText("   \n\t  ")
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(!isDraftAXEnabled("hud.draft.copyAndWake", in: panel), "whitespace-only draft must disable primary action")
         #expect(!isDraftAXEnabled("hud.draft.sendDirect", in: panel), "whitespace-only draft must disable direct send")
         #expect(coord.copyConversationDraftAndWakeHost() == false)
@@ -336,7 +322,7 @@ extension AppShortcutsTests {
         let fallbackDraft = "Fallback manual paste prompt"
         coord.updateConversationDraftText(fallbackDraft)
         delegate.perform(.copyDraftAndWakeHost)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(copiedTexts.last == fallbackDraft)
         #expect(panel.isVisible)
         #expect(coord.isErrorBanner)
@@ -345,34 +331,31 @@ extension AppShortcutsTests {
         #expect(coord.openConversationDraft(in: .antigravity))
         let directEditedPrompt = "Direct handoff edited prompt — verify exact bytes"
         coord.updateConversationDraftText(directEditedPrompt)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressDraftAXButton("hud.draft.sendDirect", in: panel))
-        try await settleDraftLoop(iterations: 6)
+        try await flushAppKitUpdates()
         #expect(coord.isErrorBanner)
         #expect(coord.conversationDraft?.text == directEditedPrompt)
         #expect(coord.conversationDraft?.isEdited == true)
 
         coord.selectConversationDraftHost(.dsh)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(draftAXLabel("hud.draft.sendDirect", in: panel) == "填入 DSH 新会话")
         #expect(draftAXLabel("hud.draft.copyAndWake", in: panel) == "复制并唤醒 DSH")
         #expect(draftAXLabel("hud.draft.archiveOnLaunch", in: panel) == "填入后归档")
 
         coord.setLanguage(.en)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(draftAXLabel("hud.draft.sendDirect", in: panel) == "Fill New DSH Chat")
         #expect(draftAXLabel("hud.draft.copyAndWake", in: panel) == "Copy & Wake DSH")
         #expect(draftAXLabel("hud.draft.archiveOnLaunch", in: panel) == "Archive after filling")
         coord.setLanguage(.zhHans)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
 
         let copiedBeforeDSHPrimary = copiedTexts.count
         #expect(panel.performKeyEquivalent(with: cmdReturn))
-        for _ in 0..<60 where coord.confirmedConversation == nil {
-            try await Task.sleep(for: .milliseconds(15))
-            drainDraftRunLoop(0.01)
-        }
+        try #require(try await waitForState(timeout: 1.5) { coord.confirmedConversation != nil })
         #expect(copiedTexts.count == copiedBeforeDSHPrimary)
         #expect(deliveredDSHPrompts.withLock { $0 } == [directEditedPrompt])
         #expect(coord.confirmedConversation == ConversationReference(host: .dsh, id: deliveredThreadID))
@@ -385,7 +368,7 @@ extension AppShortcutsTests {
         panel.presentAndFocus()
         coord.checkedCardIDs = [card1.id]
         #expect(coord.openConversationDraft())
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         let baseUneditedPrompt = try #require(coord.conversationDraft?.text)
         let imeRoot = try #require(panel.contentView)
         let imeTextView = try #require(findDraftTextView(in: imeRoot))
@@ -396,7 +379,7 @@ extension AppShortcutsTests {
         let imeEsc = try makeDraftKeyEvent(windowNumber: panel.windowNumber, keyCode: 53, characters: "\u{1B}")
         #expect(panel.performKeyEquivalent(with: imeEsc) == false)
         panel.sendEvent(imeEsc)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(panel.isVisible)
         #expect(coord.conversationDraft != nil, "Esc with marked text must only discard IME composition")
         #expect(!imeTextView.hasMarkedText())
@@ -407,7 +390,7 @@ extension AppShortcutsTests {
         imeTextView.setMarkedText("【未提交拼音】", selectedRange: NSRange(location: 7, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(imeTextView.hasMarkedText())
         #expect(pressDraftAXButton("hud.draft.copyAndWake", in: panel))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(copiedTexts.last?.hasPrefix("【未提交拼音】") == true, "button click must commit uncommitted IME marked text")
 
         let previousMainMenu = NSApplication.shared.mainMenu
@@ -417,14 +400,14 @@ extension AppShortcutsTests {
         panel.presentAndFocus()
         coord.checkedCardIDs = [card1.id]
         #expect(coord.openConversationDraft())
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         let editorForUndo = try #require(panel.contentView.flatMap(findDraftTextView))
         #expect(panel.makeFirstResponder(editorForUndo))
         let originalSinglePrompt = editorForUndo.string
         let endLocation = (originalSinglePrompt as NSString).length
         editorForUndo.setSelectedRange(NSRange(location: endLocation, length: 0))
         editorForUndo.insertText("\n\n补充尾部要求：检查并发边界。", replacementRange: NSRange(location: endLocation, length: 0))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         let typedDraft = editorForUndo.string
         #expect(coord.conversationDraft?.isEdited == true)
         #expect(coord.conversationDraft?.text == typedDraft)
@@ -435,27 +418,27 @@ extension AppShortcutsTests {
 
         let cmdZ = try makeDraftKeyEvent(windowNumber: panel.windowNumber, keyCode: 6, characters: "z", modifiers: [.command])
         #expect(panel.performKeyEquivalent(with: cmdZ))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft?.text == originalSinglePrompt)
 
         let shiftCmdZ = try makeDraftKeyEvent(windowNumber: panel.windowNumber, keyCode: 6, characters: "z", modifiers: [.command, .shift])
         #expect(panel.performKeyEquivalent(with: shiftCmdZ))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft?.text == typedDraft)
 
         panel.sendEvent(escEvent)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft == nil)
         #expect(coord.openConversationDraft())
         #expect(coord.conversationDraft?.isEdited == true, "Esc must stash edited draft for same card selection")
         #expect(coord.conversationDraft?.text == typedDraft)
 
         panel.orderOut(nil)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft == nil)
         panel.presentAndFocus()
         #expect(coord.openConversationDraft())
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(coord.conversationDraft?.isEdited == true, "panel.orderOut must stash edited draft for same card selection")
         #expect(coord.conversationDraft?.text == typedDraft)
 
@@ -463,7 +446,7 @@ extension AppShortcutsTests {
         #expect(coord.openConversationDraft())
         let copiedCountBeforeMenu = copiedTexts.count
         delegate.perform(.launchConversation)
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(panel.isVisible)
         #expect(coord.conversationDraft?.text == typedDraft)
         #expect(copiedTexts.count == copiedCountBeforeMenu, "menu launchConversation while draft open must focus HUD without premature copy")
@@ -472,9 +455,9 @@ extension AppShortcutsTests {
         let resetEnd = (resetEditor.string as NSString).length
         resetEditor.setSelectedRange(NSRange(location: resetEnd, length: 0))
         resetEditor.insertText(String(repeating: "X", count: 120), replacementRange: NSRange(location: resetEnd, length: 0))
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         coord.resetConversationDraft()
-        try await settleDraftLoop()
+        try await flushAppKitUpdates()
         #expect(panel.makeFirstResponder(resetEditor))
         #expect(panel.performKeyEquivalent(with: cmdZ), "Cmd+Z after reset shrinking textStorage must not throw NSRangeException")
         #expect(coord.conversationDraft?.isEdited == false)
@@ -502,9 +485,7 @@ extension AppShortcutsTests {
         #expect(coord.openConversationDraft() == false)
         #expect(coord.conversationDraft == nil)
         delegate.perform(.launchConversation)
-        for _ in 0..<40 where !coord.canEndUnconfirmedConversation {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.4) { coord.canEndUnconfirmedConversation })
         #expect(coord.canEndUnconfirmedConversation)
         #expect(coord.conversationDraft == nil)
     }

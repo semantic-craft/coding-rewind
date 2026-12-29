@@ -6,6 +6,7 @@ import CodingRewindCore
 import Darwin
 import Foundation
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 @testable import KeyboardShortcuts
 
@@ -958,10 +959,7 @@ extension AppShortcutsTests {
         #expect(settings.navigationModel.selectedPage == .about)
 
         let expectedVersion = SemanticVersion(major: 0, minor: 3, patch: 2)
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        while updater.state != .upToDate(expectedVersion) && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.5) { updater.state == .upToDate(expectedVersion) })
         #expect(updater.state == .upToDate(expectedVersion))
 
         statusController.menuNeedsUpdate(statusController.menu)

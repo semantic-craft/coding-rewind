@@ -4,6 +4,7 @@ import AppKit
 import CodingRewindCore
 import Foundation
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 private struct DSHAppUnusedCapturer: SelectionCapturing {
@@ -70,10 +71,7 @@ struct DSHAppIntegrationTests {
             expiresAtMs: nowMs + 30_000
         ))
 
-        for _ in 0..<50 {
-            if (try? store.receipt(for: captureID)) != nil { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try #require(try await waitForState(timeout: 1) { (try? store.receipt(for: captureID)) != nil })
 
         let receipt = try #require(try store.receipt(for: captureID))
         #expect(receipt.state == .queuedOffline)
@@ -113,6 +111,7 @@ struct DSHAppIntegrationTests {
         let store = try DSHCaptureBridgeStore(dataDirectoryURL: paths.dataDirectoryURL)
         let center = NotificationCenter()
         let state = WatcherState()
+        let poll = ManualPoll()
 
         let watcher = DSHCaptureBridgeWatcher(
             store: store,
@@ -127,21 +126,22 @@ struct DSHAppIntegrationTests {
                 )
             },
             isDSHRunningProvider: { _ in state.dshRunning },
-            workspaceNotificationCenter: center
+            workspaceNotificationCenter: center,
+            waitForPoll: poll.wait
         )
         watcher.start()
         defer { watcher.stop() }
 
         // Wait for initial startup drain, then observe that NO polling ticks occur while DSH is closed.
-        for _ in 0..<25 where watcher.drainPassCount == 0 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.25) { watcher.drainPassCount != 0 })
         #expect(watcher.isDirectoryWatcherActive)
         #expect(!watcher.isFallbackPollingActive)
         let countAfterStartup = watcher.drainPassCount
         #expect(countAfterStartup == 1)
 
-        try await Task.sleep(for: .milliseconds(120))
+        #expect(poll.intervals.isEmpty)
+        poll.advance()
+        try await flushAppKitUpdates()
         #expect(watcher.drainPassCount == countAfterStartup)
         #expect(!watcher.isFallbackPollingActive)
 
@@ -160,10 +160,7 @@ struct DSHAppIntegrationTests {
             createdAtMs: nowMs,
             expiresAtMs: nowMs + 30_000
         ))
-        for _ in 0..<50 {
-            if (try? store.receipt(for: captureID)) != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.5) { (try? store.receipt(for: captureID)) != nil })
         #expect(state.handledIDs == [captureID])
         #expect((try? store.receipt(for: captureID))?.state == .saved)
         #expect(!watcher.isFallbackPollingActive)
@@ -172,18 +169,21 @@ struct DSHAppIntegrationTests {
         state.dshRunning = true
         watcher.handleApplicationLaunch(bundleIdentifier: AppBundleID.dsh)
         #expect(watcher.isFallbackPollingActive)
+        try #require(try await waitForState(timeout: 0.4) { !poll.intervals.isEmpty })
+        #expect(poll.intervals == [.milliseconds(15)])
         let beforePollTicks = watcher.drainPassCount
-        for _ in 0..<40 where watcher.drainPassCount <= beforePollTicks {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        poll.advance()
+        try #require(try await waitForState(timeout: 0.4) { watcher.drainPassCount > beforePollTicks && poll.intervals.count == 2 })
         #expect(watcher.drainPassCount > beforePollTicks)
 
         state.dshRunning = false
         watcher.handleApplicationTerminate(bundleIdentifier: AppBundleID.dsh, pid: 9001)
         #expect(!watcher.isFallbackPollingActive)
-        try await Task.sleep(for: .milliseconds(30))
+        try await flushAppKitUpdates()
         let countAfterTerminate = watcher.drainPassCount
-        try await Task.sleep(for: .milliseconds(100))
+        poll.advance()
+        try await flushAppKitUpdates()
+        #expect(poll.intervals.count == 2)
         #expect(watcher.drainPassCount == countAfterTerminate)
     }
 
@@ -230,10 +230,7 @@ struct DSHAppIntegrationTests {
             createdAtMs: nowMs,
             expiresAtMs: nowMs + 30_000
         ))
-        for _ in 0..<50 {
-            if (try? store.receipt(for: captureID)) != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.5) { (try? store.receipt(for: captureID)) != nil })
         #expect((try? store.receipt(for: captureID))?.state == .saved)
     }
 }

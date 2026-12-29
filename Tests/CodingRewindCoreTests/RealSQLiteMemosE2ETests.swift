@@ -4,6 +4,7 @@
 import Darwin
 import Foundation
 import Testing
+import TestSynchronization
 
 private struct HarnessReadyPayload: Decodable {
     let url: String
@@ -52,6 +53,7 @@ private final class SQLiteMemosHarness {
     private(set) var baseURL: URL
     private(set) var serverPID: Int32
     private var process: Process?
+    private var exited = DispatchSemaphore(value: 0)
     private let readyFileURL: URL
     private let stderrLogURL: URL
     private var stderrFileHandle: FileHandle?
@@ -59,7 +61,7 @@ private final class SQLiteMemosHarness {
     init(token: String = "e2e-sqlite-token-\(UUID().uuidString.lowercased())") async throws {
         self.repoRoot = try Self.locateRepoRoot()
         let dir = self.repoRoot
-            .appendingPathComponent(".build/real-sqlite-memos-e2e-\(UUID().uuidString.lowercased())", isDirectory: true)
+            .appendingPathComponent(".test-data/real-sqlite-memos-e2e-\(UUID().uuidString.lowercased())", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.workDir = dir
         self.dbURL = dir.appendingPathComponent("memos.sqlite3", isDirectory: false)
@@ -146,11 +148,15 @@ private final class SQLiteMemosHarness {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = stderrHandle
 
+        exited = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { [exited] _ in exited.signal() }
         try proc.run()
         self.process = proc
 
-        let deadline = Date().addingTimeInterval(30.0)
-        while Date() < deadline {
+        let ready = try await waitForFiles(in: [workDir], timeout: 30, process: proc) {
+            FileManager.default.fileExists(atPath: readyFileURL.path)
+        }
+        if ready {
             if let data = try? Data(contentsOf: readyFileURL),
                !data.isEmpty,
                let payload = try? JSONDecoder().decode(HarnessReadyPayload.self, from: data) {
@@ -161,25 +167,18 @@ private final class SQLiteMemosHarness {
                 self.serverPID = payload.pid
                 return
             }
-            if !proc.isRunning {
-                let stderrText = (try? String(contentsOf: stderrLogURL, encoding: .utf8)) ?? ""
-                throw SQLiteHarnessError.serverExitedEarly(proc.terminationStatus, stderrText)
-            }
-            try await Task.sleep(for: .milliseconds(25))
         }
-
         let stderrText = (try? String(contentsOf: stderrLogURL, encoding: .utf8)) ?? ""
+        if !proc.isRunning {
+            throw SQLiteHarnessError.serverExitedEarly(proc.terminationStatus, stderrText)
+        }
         throw SQLiteHarnessError.serverStartupTimeout(stderrText)
     }
 
     private func terminateGracefully(_ proc: Process) {
         if proc.isRunning {
             proc.terminate()
-            let deadline = Date().addingTimeInterval(3.0)
-            while proc.isRunning && Date() < deadline {
-                usleep(20_000)
-            }
-            if proc.isRunning {
+            if exited.wait(timeout: .now() + 3) == .timedOut && proc.isRunning {
                 kill(proc.processIdentifier, SIGKILL)
             }
         }
@@ -191,7 +190,7 @@ private final class SQLiteMemosHarness {
 struct RealSQLiteMemosE2ETests {
     private func makeIsolatedDataDir(under repoRoot: URL) throws -> URL {
         let dir = repoRoot
-            .appendingPathComponent(".build/real-sqlite-e2e-data-\(UUID().uuidString.lowercased())", isDirectory: true)
+            .appendingPathComponent(".test-data/real-sqlite-e2e-data-\(UUID().uuidString.lowercased())", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

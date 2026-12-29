@@ -5,18 +5,12 @@ import CodingRewindCore
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 private struct AIAccessUnusedCapturer: SelectionCapturing {
     func captureFrontmostSelection() async throws -> CapturedSelection {
         throw RewindError.emptySelection
-    }
-}
-
-@MainActor
-private func drainAIAccessRunLoop(_ seconds: TimeInterval = 0.03) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
     }
 }
 
@@ -242,6 +236,8 @@ extension AppShortcutsTests {
         let panel = QuickPeekHUDPanel(coordinator: coord, shortcuts: shortcuts) { delegate.perform($0) }
         delegate.hudPanel = panel
         let nav = SettingsNavigationModel(selectedPage: .integrations)
+        let feedback = ManualPoll()
+        defer { feedback.advance() }
         var copiedPayloads: [String] = []
         var dispatchedCommands: [AppCommand] = []
 
@@ -254,6 +250,7 @@ extension AppShortcutsTests {
             permissionState: AccessibilityPermissionState { true },
             navigationModel: nav,
             onCopyText: { copiedPayloads.append($0) },
+            waitForCopyFeedback: feedback.wait,
             onCommand: { command in
                 dispatchedCommands.append(command)
                 if command != .installOrRepairDSHPlugin {
@@ -272,24 +269,24 @@ extension AppShortcutsTests {
             }
             try? FileManager.default.removeItem(at: dir)
         }
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
 
         #expect(hasAIAXText("Antigravity 插件", in: window))
         #expect(hasAIAXText("DSH 插件", in: window))
         #expect(hasAIAXText("DeepSeek Harness", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.dshInstallOrRepair" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(dispatchedCommands.contains(.installOrRepairDSHPlugin))
         #expect(!hasAIAXText("AI 接入与权限", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.navigation.agents" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(nav.selectedPage == .agents)
         #expect(hasAIAXText("AI 接入与权限", in: window))
         #expect(hasAIAXText("Claude Desktop", in: window))
         #expect(hasAIAXText("DSH", in: window))
         #expect(!hasAIAXText("Codex", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.copyMCPConfig" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(copiedPayloads.count == 1)
         #expect(copiedPayloads.first == coord.mcpClientConfigurationJSON())
         #expect(hasAIAXText("已复制", in: window))
@@ -302,16 +299,19 @@ extension AppShortcutsTests {
         #expect(segmented.label(forSegment: 1) == "允许读写（批注与新建）")
         segmented.selectedSegment = 0
         #expect(NSApplication.shared.sendAction(try #require(segmented.action), to: segmented.target, from: segmented))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(coord.aiAccessMode == .readOnly)
         #expect(paths.resolveAIAccessMode(environment: [:]) == .readOnly)
 
         appearance.setLanguagePreference(.en)
         coord.setLanguage(.en)
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(hasAIAXText("AI Access & Permissions", in: window))
         #expect(hasAIAXText("Read-Only", in: window))
         #expect(hasAIAXText("Copied", in: window))
+        #expect(feedback.intervals == [.seconds(2)])
+        feedback.advance()
+        #expect(try await waitForState { !hasAIAXText("Copied", in: window) })
         let enSegmented = try #require(rootView.control(NSSegmentedControl.self, identifiedBy: AXID.Settings.aiAccessMode))
         try #require(enSegmented.segmentCount == 2)
         #expect(enSegmented.label(forSegment: 0) == "Read-Only")
@@ -325,13 +325,13 @@ extension AppShortcutsTests {
         }
 
         coord.environment[StoragePaths.aiAccessEnvironmentKey] = "read_only"
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         let lockedSegmented = try #require(rootView.control(NSSegmentedControl.self, identifiedBy: AXID.Settings.aiAccessMode))
         try #require(lockedSegmented.segmentCount == 2)
         #expect(!lockedSegmented.isEnabled)
         #expect(hasAIAXText("CODING_REWIND_AI_ACCESS", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.navigation.integrations" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(hasAIAXText("Antigravity Plugin", in: window))
         #expect(hasAIAXText("DSH Plugin", in: window))
 
@@ -339,10 +339,7 @@ extension AppShortcutsTests {
         let created = try await repo.createSnippet(SnippetCreateInput(text: "AI synthesized outline via CLI"))
         #expect(!coord.cards.contains { $0.id == created.id })
         delegate.perform(.toggleHUD)
-        for _ in 0..<50 where !coord.cards.contains(where: { $0.id == created.id }) {
-            try await Task.sleep(for: .milliseconds(10))
-            drainAIAccessRunLoop(0.01)
-        }
+        try #require(try await waitForState(timeout: 1) { coord.cards.contains(where: { $0.id == created.id }) })
         #expect(panel.isVisible)
         #expect(coord.cards.contains { $0.id == created.id })
     }
@@ -438,12 +435,12 @@ extension AppShortcutsTests {
             }
             try? FileManager.default.removeItem(at: dir)
         }
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
 
         #expect(hasAIAXText("agy-node v22.14.0", in: window))
         #expect(hasAIAXText("仅浏览模式（未检测到调试端口）", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityCopyLaunchCommand" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(copiedPayloads == [AntigravityIntegration.manualCDPStartupCommand])
 
         diagnosticsBox.withLock {
@@ -460,18 +457,18 @@ extension AppShortcutsTests {
             )
         }
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityRecheckDiagnostics" }, in: window))
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(dispatchedCommands.contains(.refreshAntigravityDiagnostics))
         #expect(hasAIAXText("Node v24.0.0", in: window))
         #expect(hasAIAXText("调试端口已就绪", in: window))
 
         appearance.setLanguagePreference(.en)
         coord.setLanguage(.en)
-        drainAIAccessRunLoop(0.05)
+        try await flushAppKitUpdates()
         #expect(hasAIAXText("Debug port ready", in: window))
 
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityUninstall" }, in: window))
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
         #expect(dispatchedCommands.contains(.uninstallAntigravityPlugin))
         #expect(!coord.isAntigravityPluginInstalled)
         #expect(paths.readConfiguredMemosURLString(environment: [:]) == "https://memos.example.com")
@@ -563,18 +560,18 @@ extension AppShortcutsTests {
             }
             try? FileManager.default.removeItem(at: dir)
         }
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
 
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=false;onPath=false;conflict=false")
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
         #expect(coord.cliPathInstallFailure != nil)
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathError, in: window) != nil)
 
         let stableCLI = AntigravityIntegration.stableCLIBinaryURL(in: paths.dataDirectoryURL)
         try AtomicFile.writeUTF8("#!/bin/sh\nexit 0\n", to: stableCLI, permissions: 0o755)
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
 
         let symlinkURL = localBin.appendingPathComponent("coding-rewind", isDirectory: false)
         let destination = try FileManager.default.destinationOfSymbolicLink(atPath: symlinkURL.path)
@@ -586,18 +583,18 @@ extension AppShortcutsTests {
         }
 
         coord.environment["PATH"] = "\(localBin.path):/usr/bin:/bin"
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=true;onPath=true;conflict=false")
 
         appearance.setLanguagePreference(.en)
         coord.setLanguage(.en)
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=true;onPath=true;conflict=false")
 
         try FileManager.default.removeItem(at: symlinkURL)
         try AtomicFile.writeUTF8("external-binary", to: symlinkURL, permissions: 0o755)
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == AXID.Settings.cliPathInstall }, in: window))
-        drainAIAccessRunLoop(0.06)
+        try await flushAppKitUpdates()
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathStatus, in: window) == "installed=false;onPath=true;conflict=true")
         #expect(coord.cliPathInstallFailure != nil)
         #expect(aiAXValue(forIdentifier: AXID.Settings.cliPathError, in: window) != nil)

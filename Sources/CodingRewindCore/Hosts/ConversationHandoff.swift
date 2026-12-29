@@ -554,9 +554,16 @@ public final class ConversationSidecarWorker: Sendable {
     }
 
     public func processPending(now: Date? = nil, invoke: (ConversationRequest) async -> (ConversationReceipt.State, String?)) async throws {
-        for request in try pendingBatch(now: now ?? Date()) {
-            guard try beginDispatch(for: request, now: now ?? Date()) else { continue }
-            try completeDispatch(for: request, outcome: await invoke(request), now: now ?? Date())
+        try await processPending(readTime: { now ?? Date() }, invoke: invoke)
+    }
+
+    package func processPending(
+        readTime: () -> Date,
+        invoke: (ConversationRequest) async -> (ConversationReceipt.State, String?)
+    ) async throws {
+        for request in try pendingBatch(now: readTime()) {
+            guard try beginDispatch(for: request, now: readTime()) else { continue }
+            try completeDispatch(for: request, outcome: await invoke(request), now: readTime())
         }
     }
 

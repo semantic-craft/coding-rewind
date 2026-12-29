@@ -89,6 +89,7 @@ public enum DSHAppIntegration {
 public final class DSHCaptureBridgeWatcher {
     private let store: DSHCaptureBridgeStore
     private let pollInterval: Duration
+    private let waitForPoll: @MainActor (Duration) async throws -> Void
     private let handler: @MainActor (DSHCaptureBridgeRequest) async -> DSHCaptureBridgeReceipt
     private let onProcessed: (@MainActor () -> Void)?
     private let isDSHRunningProvider: @MainActor (_ excludingPID: pid_t?) -> Bool
@@ -137,10 +138,12 @@ public final class DSHCaptureBridgeWatcher {
         onProcessed: (@MainActor () -> Void)? = nil,
         isDSHRunningProvider: @escaping @MainActor (_ excludingPID: pid_t?) -> Bool,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        installDirectoryWatcherEnabled: Bool = true
+        installDirectoryWatcherEnabled: Bool = true,
+        waitForPoll: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.store = store
         self.pollInterval = pollInterval
+        self.waitForPoll = waitForPoll
         self.handler = handler
         self.onProcessed = onProcessed
         self.isDSHRunningProvider = isDSHRunningProvider
@@ -276,7 +279,7 @@ public final class DSHCaptureBridgeWatcher {
                 while !Task.isCancelled {
                     guard let self, self.isRunning, self.isDSHRunningProvider(nil) else { break }
                     do {
-                        try await Task.sleep(for: self.pollInterval)
+                        try await self.waitForPoll(self.pollInterval)
                     } catch {
                         break
                     }

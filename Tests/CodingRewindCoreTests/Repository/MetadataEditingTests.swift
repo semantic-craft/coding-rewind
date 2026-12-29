@@ -4,6 +4,7 @@
 import Foundation
 import os
 import Testing
+import TestSynchronization
 
 private struct MetadataUncheckedBox<T>: @unchecked Sendable {
     let value: T
@@ -573,10 +574,13 @@ struct MetadataEditingTests {
         }
         await gate.waitUntilFirstPatchEntered()
 
+        let firstWriter = coordinator.pendingPlacePatchTasks["clip-race"]
         let placeTask = Task { @MainActor in
             await coordinator.addPlace(alphaRef, to: "clip-race")
         }
-        try await Task.sleep(for: .milliseconds(60))
+        #expect(try await waitForState(timeout: 0.06) {
+            coordinator.pendingPlacePatchTasks["clip-race"] != firstWriter
+        })
         #expect(await gate.concurrentGetsObserved() == 0)
         await gate.releaseFirstPatch()
 

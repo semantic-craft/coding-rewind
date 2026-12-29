@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import os
 import Testing
+import TestSynchronization
 
 private struct DSHTestSelectionCapturer: SelectionCapturing {
     let selection: CapturedSelection
@@ -230,7 +231,7 @@ struct DSHCaptureAndActionTests {
 
         let store = try DSHActionStore(dataDirectoryURL: root)
         let responder = Task.detached {
-            for _ in 0..<40 {
+            try await waitForFiles(in: [store.requestsDirectory], timeout: 0.6) {
                 let files = (try? FileManager.default.contentsOfDirectory(at: store.requestsDirectory, includingPropertiesForKeys: nil)) ?? []
                 if let reqURL = files.first(where: { $0.pathExtension == "json" }),
                    let data = try? Data(contentsOf: reqURL),
@@ -243,13 +244,13 @@ struct DSHCaptureAndActionTests {
                         sessionId: req.sessionId,
                         updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
                     ))
-                    return
+                    return true
                 }
-                try? await Task.sleep(for: .milliseconds(15))
+                return false
             }
         }
         let ok = await store.openSession(sessionID: "sess-live-99", timeout: 2.0, pollInterval: .milliseconds(20))
-        await responder.value
+        #expect(try await responder.value)
         #expect(ok)
 
         let timeoutOk = await store.openSession(sessionID: "sess-missing", timeout: 0.12, pollInterval: .milliseconds(20))

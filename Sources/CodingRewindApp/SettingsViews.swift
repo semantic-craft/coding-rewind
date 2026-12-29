@@ -202,6 +202,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
     public var onCopyText: (@MainActor (String) -> Void)?
     public let onCommand: @MainActor (AppCommand) -> Void
     public let onClose: @MainActor () -> Void
+    private let waitForCopyFeedback: @MainActor (Duration) async throws -> Void
     private var didCopyMCPConfig = false { didSet { observation.refresh() } }
     private var copyFeedbackResetTask: Task<Void, Never>?
     private var didCopyCDPLaunchCommand = false { didSet { observation.refresh() } }
@@ -217,6 +218,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         connectionDraft: SettingsConnectionDraft? = nil,
         navigationModel: SettingsNavigationModel = SettingsNavigationModel(),
         onCopyText: (@MainActor (String) -> Void)? = nil,
+        waitForCopyFeedback: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         onCommand: @escaping @MainActor (AppCommand) -> Void,
         onClose: @escaping @MainActor () -> Void
     ) {
@@ -229,6 +231,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         self.connectionDraft = connectionDraft ?? SettingsConnectionDraft(memosURL: coordinator.connectionSettings.memosURL)
         self.navigationModel = navigationModel
         self.onCopyText = onCopyText
+        self.waitForCopyFeedback = waitForCopyFeedback
         self.onCommand = onCommand
         self.onClose = onClose
         super.init(frame: NSRect(origin: .zero, size: SettingsLayout.contentSize))
@@ -255,8 +258,8 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         }
         didCopyMCPConfig = true
         copyFeedbackResetTask?.cancel()
-        copyFeedbackResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+        copyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
+            try? await waitForCopyFeedback(.seconds(2))
             guard !Task.isCancelled else { return }
             self?.didCopyMCPConfig = false
         }
@@ -274,8 +277,8 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         }
         didCopyCDPLaunchCommand = true
         cdpCopyFeedbackResetTask?.cancel()
-        cdpCopyFeedbackResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+        cdpCopyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
+            try? await waitForCopyFeedback(.seconds(2))
             guard !Task.isCancelled else { return }
             self?.didCopyCDPLaunchCommand = false
         }

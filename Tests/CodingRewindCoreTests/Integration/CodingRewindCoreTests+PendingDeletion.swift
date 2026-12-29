@@ -4,6 +4,7 @@
 import Darwin
 import Foundation
 import Testing
+import TestSynchronization
 
 extension CodingRewindCoreTests {
     @Test("Local delete during concurrent refresh outbox flush prevents resurrection and deletes server copy")
@@ -462,10 +463,10 @@ extension CodingRewindCoreTests {
             // Release DELETE so finalizePendingDeletion runs outbox.removeEntry + hotCache.removeCard,
             // then deterministically pauses on local-notes.json.lock BEFORE returning to @MainActor.
             await deleteGate.release(0, status: 404)
-            let deadline = ContinuousClock.now + .seconds(5)
-            while !coordinator.hotCache.loadCards(now: now).isEmpty && ContinuousClock.now < deadline {
-                await Task.yield()
+            let removed = try await waitForFiles(in: [paths.hotCacheFileURL.deletingLastPathComponent()], timeout: 5) {
+                coordinator.hotCache.loadCards(now: now).isEmpty
             }
+            #expect(removed)
             #expect(coordinator.hotCache.loadCards(now: now).isEmpty)
 
             // Now fail capture POST so captureSelection's catch re-enqueues into outbox AFTER outbox.removeEntry ran.

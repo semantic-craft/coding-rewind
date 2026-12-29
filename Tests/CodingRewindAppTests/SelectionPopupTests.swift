@@ -4,6 +4,7 @@ import AppKit
 import ApplicationServices
 import CodingRewindCore
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 @Suite
@@ -840,16 +841,12 @@ struct SelectionPopupTests {
         let root = try #require(panel.contentView as? SelectionPlacePopoverView)
         let initial = panel.interactiveFrame
         #expect(editTextField(root.search, in: panel, value: "New project"))
-        for _ in 0..<100 where panel.interactiveFrame.height == initial.height {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 1) { panel.interactiveFrame.height != initial.height })
         let creating = panel.interactiveFrame
         #expect(creating.height > initial.height)
         let create = try #require(root.control(NSButton.self, identifiedBy: AXID.SelectionPopup.placeCreate))
         #expect(create.accessibilityPerformPress())
-        for _ in 0..<100 where panel.model.errorMessage == nil || panel.interactiveFrame.height == creating.height {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 1) { panel.model.errorMessage != nil && panel.interactiveFrame.height != creating.height })
         #expect(attempts == ["New project"])
         #expect(panel.model.errorMessage == Offline.disconnected.localizedDescription)
         #expect(panel.isVisible)
@@ -1134,17 +1131,13 @@ extension AppShortcutsTests {
         #expect(controller.hasHostGestureMonitor)
 
         appearance.setShowsSelectionPopup(false)
-        for _ in 0..<20 where controller.hasHostGestureMonitor {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.2) { !controller.hasHostGestureMonitor })
         #expect(!controller.hasHostGestureMonitor)
         #expect(spyMonitor.activeGlobalMonitors.isEmpty)
         #expect(spyMonitor.activeLocalMonitors.isEmpty)
 
         appearance.setShowsSelectionPopup(true)
-        for _ in 0..<20 where !controller.hasHostGestureMonitor {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.2) { controller.hasHostGestureMonitor })
         #expect(controller.hasHostGestureMonitor)
         #expect(!spyMonitor.hasActiveMonitor(kind: .global, matching: .mouseMoved))
 
@@ -1389,9 +1382,7 @@ extension AppShortcutsTests {
 
         // Switching scope to .allApps dynamically installs host gesture monitor
         appearance.setSelectionPopupScope(.allApps)
-        for _ in 0..<25 where !controller.hasHostGestureMonitor {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.25) { controller.hasHostGestureMonitor })
         #expect(controller.hasHostGestureMonitor)
 
         // Trigger mouseDown -> mouseUp drag to fire 20ms debounced background probe
@@ -1423,9 +1414,7 @@ extension AppShortcutsTests {
         ))
         spyMonitor.dispatchGlobal(up)
 
-        for _ in 0..<40 where !controller.isVisible {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.4) { controller.isVisible })
         #expect(controller.isVisible)
         let (count, offMain) = tracker.snapshot()
         #expect(count == 1)
@@ -1450,9 +1439,7 @@ extension AppShortcutsTests {
 
         // Switching scope back to .recommendedApps detaches monitor for unlisted app
         appearance.setSelectionPopupScope(.recommendedApps)
-        for _ in 0..<25 where controller.hasHostGestureMonitor {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try #require(try await waitForState(timeout: 0.25) { !controller.hasHostGestureMonitor })
         #expect(!controller.hasHostGestureMonitor)
     }
 
@@ -1463,25 +1450,8 @@ extension AppShortcutsTests {
         let shortcuts = AppShortcuts { _ in }
         defer { shortcuts.stop() }
 
-        final class Gate: @unchecked Sendable {
-            private let lock = NSLock()
-            private var startedFlag = false
-            let release = DispatchSemaphore(value: 0)
-
-            func markStarted() {
-                lock.lock()
-                startedFlag = true
-                lock.unlock()
-            }
-
-            var hasStarted: Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                return startedFlag
-            }
-        }
-        let gate = Gate()
-
+        let started = TestSignal()
+        let release = DispatchSemaphore(value: 0)
         let spyMonitor = RecordingSelectionEventMonitor()
         let state = PopupTestState(frontmost: (909, "com.openai.codex"))
 
@@ -1496,8 +1466,8 @@ extension AppShortcutsTests {
             pressedMouseButtonsProvider: { state.pressedButtons },
             modifierFlagsProvider: { [] },
             quickProbeRunner: { _, _, _, _ in
-                gate.markStarted()
-                _ = gate.release.wait(timeout: .now() + .seconds(2))
+                started.signal()
+                #expect(release.wait(timeout: .now() + .seconds(2)) == .success)
                 return AXQuickSelectionProbe.Result(selectionRect: CGRect(x: 300, y: 400, width: 120, height: 22))
             }
         )
@@ -1533,21 +1503,18 @@ extension AppShortcutsTests {
         spyMonitor.dispatchGlobal(up)
 
         // Wait until the background probe has started running on the serial AX queue
-        for _ in 0..<60 where !gate.hasStarted {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(gate.hasStarted)
+        try #require(await started.wait(timeout: 0.6))
+        let probe = try #require(controller.probeTask)
 
         // User starts a new click/scroll -> hides & bumps generation BEFORE the in-flight probe returns
         controller.hideImmediately()
-        gate.release.signal()
-
-        try await Task.sleep(for: .milliseconds(80))
+        release.signal()
+        await probe.value
         #expect(!controller.isVisible)
         #expect(controller.phase == .hidden)
     }
 
-    @Test func settingsCapturePageExposesScopePickerAndChatGPTBacklinkToggle() throws {
+    @Test func settingsCapturePageExposesScopePickerAndChatGPTBacklinkToggle() async throws {
         let getEnhanced = Selector(("accessibilityEnhancedUserInterfaceAttribute"))
         let setEnhanced = Selector(("accessibilitySetEnhancedUserInterfaceAttribute:"))
         let wasEnhanced = (NSApplication.shared.responds(to: getEnhanced)
@@ -1604,11 +1571,8 @@ extension AppShortcutsTests {
             onClose: { window.orderOut(nil) }
         )
         window.orderFrontRegardless()
-        defer {
-            window.orderOut(nil)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        defer { window.orderOut(nil) }
+        try await flushAppKitUpdates()
 
         func collectIDs(in node: Any) -> Set<String> {
             var visited: Set<ObjectIdentifier> = []
@@ -1644,7 +1608,7 @@ extension AppShortcutsTests {
             toggle.state = enabled ? .on : .off
             #expect(toggle.sendAction(toggle.action, to: toggle.target))
             #expect(appearance.showsSelectionPopup == enabled)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            try await flushAppKitUpdates()
             let picker = try #require(root.control(NSPopUpButton.self, identifiedBy: AXID.Settings.selectionPopupScope))
             #expect(picker.isEnabled == enabled)
         }

@@ -5,6 +5,7 @@ import CodingRewindCore
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 private final class HUDInspectorMockURLProtocol: URLProtocol {
@@ -79,36 +80,6 @@ private final class HUDInspectorMockURLProtocol: URLProtocol {
         }
         return out
     }
-}
-
-@MainActor
-private func drainInspectorRunLoop(_ seconds: TimeInterval = 0.02) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
-private func settleInspectorLoop(iterations: Int = 3, slice: TimeInterval = 0.02) async throws {
-    for _ in 0..<iterations {
-        try await Task.sleep(for: .milliseconds(15))
-        drainInspectorRunLoop(slice)
-    }
-}
-
-@MainActor
-private func waitForInspector(
-    timeoutIterations: Int = 100,
-    condition: @MainActor () -> Bool
-) async throws -> Bool {
-    for _ in 0..<timeoutIterations {
-        if condition() {
-            return true
-        }
-        try await Task.sleep(for: .milliseconds(10))
-        drainInspectorRunLoop(0.01)
-    }
-    return condition()
 }
 
 @MainActor
@@ -238,9 +209,7 @@ private func setInspectorAXTextValue(_ value: String, identifier: String, in win
     guard let field = findInspectorAXElement(identifier: identifier, in: window, visited: &visited) as? NSTextField else {
         return false
     }
-    let edited = editTextField(field, in: window, value: value)
-    drainInspectorRunLoop(0.02)
-    return edited
+    return editTextField(field, in: window, value: value)
 }
 
 @MainActor
@@ -484,20 +453,20 @@ extension AppShortcutsTests {
         #expect(harness.coordinator.cards.map(\.id) == ["rw-ag", "rw-single", "rw-web", "rw-mac"])
 
         autoreleasepool { harness.panel.presentNonActivating() }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(hasInspectorAXIdentifier("hud.card.source.rw-ag", in: harness.panel))
         #expect(hasInspectorAXIdentifier("hud.card.source.rw-web", in: harness.panel))
         #expect(!hasInspectorAXIdentifier("hud.card.source.rw-mac", in: harness.panel))
 
         #expect(pressInspectorAXElement(identifier: "hud.card.source.rw-ag", in: harness.panel))
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(openedURLs.isEmpty)
         #expect(copiedTexts == [agID])
         #expect(!harness.coordinator.isErrorBanner)
 
         #expect(pressInspectorAXElement(identifier: "hud.card.source.rw-web", in: harness.panel))
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(openedURLs.map(\.absoluteString) == [w3cURL])
         #expect(harness.coordinator.isErrorBanner)
         #expect(containsInspectorAXText("未能打开链接", in: harness.panel))
@@ -507,11 +476,11 @@ extension AppShortcutsTests {
             return true
         }
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-ag", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .loaded = harness.coordinator.cardDetailState(for: "rw-ag") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
         #expect(containsInspectorAXText("Line 5 full tail", in: harness.panel))
@@ -530,29 +499,29 @@ extension AppShortcutsTests {
         #expect(wokenHosts == [.antigravity])
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-single", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .loaded = harness.coordinator.cardDetailState(for: "rw-single") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(containsInspectorAXText("前序提问", in: harness.panel))
         #expect(!containsInspectorAXText("会话开场", in: harness.panel))
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-web", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .failed = harness.coordinator.cardDetailState(for: "rw-web") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(hasInspectorAXIdentifier("hud.inspector.retry", in: harness.panel))
 
         failWebComments.withLock { $0 = false }
         #expect(pressInspectorAXElement(identifier: "hud.inspector.retry", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .loaded = harness.coordinator.cardDetailState(for: "rw-web") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(containsInspectorAXText("页面导语", in: harness.panel))
         #expect(containsInspectorAXText("Types whose values can safely be shared across concurrency domains.", in: harness.panel))
     }
@@ -562,6 +531,9 @@ extension AppShortcutsTests {
         defer { harness.tearDown() }
 
         let nowISO = MemosWireFormat.formatISO8601UTC(Date())
+        let commentsStarted = TestSignal()
+        let releaseComments = DispatchSemaphore(value: 0)
+        defer { releaseComments.signal() }
         let stallComments = OSAllocatedUnfairLock(initialState: false)
         HUDInspectorMockURLProtocol.setHandler(suiteID: harness.suiteID) { req in
             let path = req.url?.path ?? ""
@@ -574,7 +546,8 @@ extension AppShortcutsTests {
             }
             if req.httpMethod == "GET" && path.hasSuffix("/comments") {
                 if stallComments.withLock({ $0 }) {
-                    Thread.sleep(forTimeInterval: 0.35)
+                    commentsStarted.signal()
+                    #expect(releaseComments.wait(timeout: .now() + 3) == .success)
                 }
                 return (200, Data("{\"memos\":[]}".utf8))
             }
@@ -588,7 +561,7 @@ extension AppShortcutsTests {
             harness.panel.presentAndFocus()
             hudRoot = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(hudRoot != nil)
         // Dual-pane palette always shows the right provenance inspector immediately without pressing Cmd+I.
         #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
@@ -596,7 +569,7 @@ extension AppShortcutsTests {
 
         // Resign search focus to test unfocused Cmd+I and Space shortcuts.
         _ = harness.panel.makeFirstResponder(nil)
-        drainInspectorRunLoop(0.02)
+        try await flushAppKitUpdates()
 
         harness.coordinator.focusedCardID = "rw-esc-a"
         let cmdI = try makeInspectorKeyEvent(
@@ -606,7 +579,7 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdI) })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.inspectedCardID == "rw-esc-a")
         #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
 
@@ -616,7 +589,7 @@ extension AppShortcutsTests {
             characters: " "
         )
         autoreleasepool { harness.panel.sendEvent(spaceDown) }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.checkedCardIDs.contains("rw-esc-a"))
         #expect(harness.coordinator.inspectedCardID == "rw-esc-a")
 
@@ -628,16 +601,16 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         _ = autoreleasepool { harness.panel.performKeyEquivalent(with: cmdIWhileEditing) }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.inspectedCardID == "rw-esc-a")
 
         #expect(pressInspectorAXElement(identifier: "hud.card.delete.rw-esc-a", in: harness.panel))
-        #expect(try await waitForInspector { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-a"] })
-        try await settleInspectorLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-a"] })
+        try await flushAppKitUpdates()
 
         let esc1 = try makeInspectorKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: esc1) })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(harness.coordinator.inspectedCardID == "rw-esc-a")
@@ -645,7 +618,7 @@ extension AppShortcutsTests {
 
         let esc2 = try makeInspectorKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: esc2) })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.inspectedCardID == nil)
         // Right pane still renders focused clip provenance in dual-pane palette.
@@ -653,7 +626,7 @@ extension AppShortcutsTests {
 
         let esc3 = try makeInspectorKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: esc3) })
-        try await settleInspectorLoop(iterations: 4, slice: 0.02)
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(hudRoot == nil)
@@ -664,15 +637,16 @@ extension AppShortcutsTests {
             harness.panel.presentNonActivating()
             hudRoot2 = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(hudRoot2 != nil)
         harness.coordinator.toggleCardPreview(id: "rw-esc-b")
         #expect(harness.coordinator.inspectedCardID == "rw-esc-b")
+        try #require(await commentsStarted.wait(timeout: 1))
 
         autoreleasepool {
             harness.panel.orderOut(nil)
         }
-        try await settleInspectorLoop(iterations: 4, slice: 0.02)
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.coordinator.inspectedCardID == nil)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
@@ -758,14 +732,14 @@ extension AppShortcutsTests {
 
         await harness.coordinator.refresh()
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-long-single", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .loaded = harness.coordinator.cardDetailState(for: "rw-long-single") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(containsInspectorAXText("claude-proj-chat-7", in: harness.panel))
         #expect(containsInspectorAXText("unique-tail-420", in: harness.panel))
@@ -774,27 +748,27 @@ extension AppShortcutsTests {
         #expect(containsInspectorAXText("Single turn detailed answer", in: harness.panel))
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.toggleTurns", in: harness.panel))
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-multi", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             if case .loaded = harness.coordinator.cardDetailState(for: "rw-multi") { return true }
             return false
         })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(containsInspectorAXText("会话开场", in: harness.panel))
         #expect(containsInspectorAXText("Distinct multi-turn reply marker", in: harness.panel))
 
         harness.coordinator.statusFilter = .pending
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.inspectedCardID == nil)
         // Right pane seamlessly follows the remaining visible card (`rw-long-single`).
         #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
         #expect(containsInspectorAXText("Single turn detailed answer", in: harness.panel))
 
         _ = harness.panel.makeFirstResponder(nil)
-        drainInspectorRunLoop(0.02)
+        try await flushAppKitUpdates()
         let cmdDelete = try makeInspectorKeyEvent(
             windowNumber: harness.panel.windowNumber,
             keyCode: 51,
@@ -802,7 +776,7 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdDelete) })
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-long-single"])
     }
 
@@ -879,14 +853,14 @@ extension AppShortcutsTests {
 
         await harness.coordinator.refresh()
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleInspectorLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-1", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.editMetadata", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.editMetadata", in: harness.panel) })
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.editMetadata", in: harness.panel) == true)
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
         #expect(hasInspectorAXIdentifier("hud.inspector.metadata.title", in: harness.panel))
         #expect(hasInspectorAXIdentifier("hud.inspector.metadata.session", in: harness.panel))
         #expect(hasInspectorAXIdentifier("hud.inspector.metadata.context", in: harness.panel))
@@ -895,7 +869,7 @@ extension AppShortcutsTests {
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
 
         #expect(setInspectorAXTextValue("#project/alpha", identifier: "hud.inspector.metadata.tags", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
 
         #expect(setInspectorAXTextValue("HUD Edited Title", identifier: "hud.inspector.metadata.title", in: harness.panel))
@@ -911,13 +885,13 @@ extension AppShortcutsTests {
         #expect(setInspectorAXTextValue("Edited Summary", identifier: "hud.inspector.metadata.context", in: harness.panel))
         #expect(setInspectorAXTextValue("swift, hud", identifier: "hud.inspector.metadata.keywords", in: harness.panel))
         #expect(setInspectorAXTextValue("newtag", identifier: "hud.inspector.metadata.tags", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel)
                 && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
         })
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
                 && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.title == "HUD Edited Title"
         })
@@ -932,47 +906,47 @@ extension AppShortcutsTests {
         #expect(try SnippetMetadataDraft(card: updatedCard).parsedCustomTags() == ["newtag"])
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
         #expect(setInspectorAXTextValue("Discarded Title", identifier: "hud.inspector.metadata.title", in: harness.panel))
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.cancel", in: harness.panel))
-        #expect(try await waitForInspector { !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(try await waitForState { !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
         #expect(harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.title == "HUD Edited Title")
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-locked", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             harness.coordinator.inspectedCardID == "rw-meta-locked"
                 && !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
         })
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.editMetadata", in: harness.panel) == false)
 
         #expect(pressInspectorAXElement(identifier: "hud.card.preview.rw-meta-1", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             harness.coordinator.inspectedCardID == "rw-meta-1"
                 && hasInspectorAXIdentifier("hud.inspector.editMetadata", in: harness.panel)
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel) })
         for color in SnippetColor.allCases {
             #expect(hasInspectorAXIdentifier("hud.inspector.metadata.color.\(color.rawValue)", in: harness.panel))
         }
         #expect(!hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel))
 
         #expect(setInspectorAXTextValue("#color/amber", identifier: "hud.inspector.metadata.tags", in: harness.panel))
-        #expect(try await waitForInspector { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+        #expect(try await waitForState { hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
         #expect(isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == false)
         #expect(setInspectorAXTextValue("newtag", identifier: "hud.inspector.metadata.tags", in: harness.panel))
-        #expect(try await waitForInspector { !hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
+        #expect(try await waitForState { !hasInspectorAXIdentifier("hud.inspector.metadata.error", in: harness.panel) })
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.purple", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
                 && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
                 && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == .purple
         })
@@ -981,15 +955,15 @@ extension AppShortcutsTests {
         #expect(purpleCard.verbatimText == exactVerbatim)
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.rose", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
                 && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == .rose
         })
@@ -998,16 +972,16 @@ extension AppShortcutsTests {
         #expect(roseCard.places == [alphaRef])
 
         #expect(pressInspectorAXElement(identifier: "hud.inspector.editMetadata", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.color.clear", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata.color.clear", in: harness.panel)
                 && isInspectorAXEnabled(identifier: "hud.inspector.metadata.save", in: harness.panel) == true
         })
         #expect(pressInspectorAXElement(identifier: "hud.inspector.metadata.save", in: harness.panel))
-        #expect(try await waitForInspector {
+        #expect(try await waitForState {
             !hasInspectorAXIdentifier("hud.inspector.metadata", in: harness.panel)
                 && harness.coordinator.cards.first(where: { $0.id == "rw-meta-1" })?.color == nil
         })

@@ -5,6 +5,7 @@ import CodingRewindCore
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 private final class HUDOffscreenMockURLProtocol: URLProtocol {
@@ -46,21 +47,6 @@ private final class HUDOffscreenMockURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
-}
-
-@MainActor
-private func drainHUDRunLoop(_ seconds: TimeInterval = 0.02) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
-private func settleAutoreleaseAndRunLoop(iterations: Int = 3, slice: TimeInterval = 0.02) async throws {
-    for _ in 0..<iterations {
-        try await Task.sleep(for: .milliseconds(15))
-        drainHUDRunLoop(slice)
-    }
 }
 
 @MainActor
@@ -191,7 +177,6 @@ private func sendSpaceKeyPress(to panel: QuickPeekHUDPanel) throws {
         panel.sendEvent(down)
         panel.sendEvent(up)
     }
-    drainHUDRunLoop(0.04)
 }
 
 @MainActor
@@ -292,12 +277,7 @@ private struct HUDOffscreenHarness {
         let payload = try encodeMockMemosPayload(id: id, verbatimText: verbatimText)
         HUDOffscreenMockURLProtocol.setPayload(payload, for: suiteID)
         delegate.perform(.refreshHotStream)
-        for _ in 0..<100 {
-            if coordinator.cards.first?.verbatimText == verbatimText {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try #require(try await waitForState(timeout: 0.5) { coordinator.cards.first?.verbatimText == verbatimText })
         #expect(coordinator.cards.first?.verbatimText == verbatimText)
     }
 }
@@ -315,7 +295,7 @@ extension AppShortcutsTests {
 
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        drainHUDRunLoop(0.03)
+        try await flushAppKitUpdates()
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(!harness.panel.viewsNeedDisplay)
 
@@ -323,7 +303,7 @@ extension AppShortcutsTests {
             id: "rw-hidden-initial",
             verbatimText: "Offscreen refresh before first presentation"
         )
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(!harness.panel.viewsNeedDisplay)
@@ -355,7 +335,7 @@ extension AppShortcutsTests {
                     harness.panel.presentAndFocus()
                 }
             }
-            try await settleAutoreleaseAndRunLoop()
+            try await flushAppKitUpdates()
 
             #expect(harness.panel.isVisible)
             #expect(harness.panel.contentView?.subviews.count == 1)
@@ -388,7 +368,7 @@ extension AppShortcutsTests {
                 autoreleasepool { NSApplication.shared.hide(nil) }
             }
 
-            try await settleAutoreleaseAndRunLoop(iterations: 4, slice: 0.02)
+            try await flushAppKitUpdates()
             let hudRootDeallocated = (hudRoot == nil)
             #expect(!harness.panel.isVisible)
             #expect(harness.panel.contentView?.subviews.isEmpty == true)
@@ -401,18 +381,18 @@ extension AppShortcutsTests {
                 verbatimText: nextText
             )
             expectedVisibleText = nextText
-            try await settleAutoreleaseAndRunLoop()
+            try await flushAppKitUpdates()
             #expect(harness.panel.contentView?.subviews.isEmpty == true)
             #expect(!harness.panel.viewsNeedDisplay)
 
             if path == .applicationHide {
                 autoreleasepool { NSApplication.shared.unhideWithoutActivation() }
-                try await settleAutoreleaseAndRunLoop()
+                try await flushAppKitUpdates()
                 #expect(harness.panel.isVisible)
                 #expect(harness.panel.contentView?.subviews.count == 1)
                 #expect(hasAccessibilityText(expectedVisibleText, in: harness.panel))
                 autoreleasepool { harness.panel.orderOut(nil) }
-                try await settleAutoreleaseAndRunLoop()
+                try await flushAppKitUpdates()
                 #expect(!harness.panel.isVisible)
                 #expect(harness.panel.contentView?.subviews.isEmpty == true)
             }
@@ -424,23 +404,23 @@ extension AppShortcutsTests {
         defer { harness.tearDown() }
 
         autoreleasepool { harness.panel.presentNonActivating() }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         autoreleasepool { harness.panel.orderOut(nil) }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
 
         let updatedCardText = "Refreshed while hidden in English mode"
         try await harness.triggerHotStreamRefresh(id: "rw-hidden-en", verbatimText: updatedCardText)
         harness.coordinator.setLanguage(.en)
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
 
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(!harness.panel.viewsNeedDisplay)
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
 
         #expect(harness.panel.isVisible)
         #expect(harness.panel.frame.size == QuickPeekHUDPanel.defaultSize)
@@ -463,17 +443,17 @@ extension AppShortcutsTests {
             NSRect(origin: harness.panel.frame.origin, size: NSSize(width: 840, height: 600)),
             display: true
         )
-        drainHUDRunLoop(0.02)
+        try await flushAppKitUpdates()
         #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
         #expect(inspector.bounds.width > originalWidth)
         harness.panel.presentNonActivating()
-        drainHUDRunLoop(0.02)
+        try await flushAppKitUpdates()
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)
         #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
         harness.panel.presentAndFocus()
-        drainHUDRunLoop(0.02)
+        try await flushAppKitUpdates()
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)
         #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
     }
@@ -487,25 +467,25 @@ extension AppShortcutsTests {
         harness.coordinator.markSynthesizedOnLaunch = false
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
         _ = harness.panel.makeFirstResponder(nil)
-        drainHUDRunLoop(0.02)
+        try await flushAppKitUpdates()
         try sendSpaceKeyPress(to: harness.panel)
         #expect(harness.coordinator.checkedCardIDs.contains("rw-space-card"))
 
         autoreleasepool { harness.panel.performClose(nil) }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.bannerMessage == "Saved banner")
         #expect(hasAccessibilityText("Saved banner", in: harness.panel))
         #expect(!harness.coordinator.markSynthesizedOnLaunch)
         _ = harness.panel.makeFirstResponder(nil)
-        drainHUDRunLoop(0.02)
+        try await flushAppKitUpdates()
         try sendSpaceKeyPress(to: harness.panel)
         #expect(!harness.coordinator.checkedCardIDs.contains("rw-space-card"))
     }
@@ -516,34 +496,34 @@ extension AppShortcutsTests {
         try await harness.triggerHotStreamRefresh(id: "rw-project", verbatimText: "Place this clip")
         let panel = harness.panel
         panel.presentAndFocus()
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         let content = try #require(panel.contentView)
         #expect(pressAccessibilityElement(identifier: "hud.place.create", in: panel))
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         let title = try #require(content.editableField("hud.createPlace.title"))
         let input = try #require(title.currentEditor() as? NSTextView)
         #expect(panel.firstResponder === input)
         input.insertText("Summer Reading", replacementRange: input.selectedRange())
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(hasAccessibilityText("#project/summer-reading", in: panel))
         #expect(pressAccessibilityElement(identifier: "hud.createPlace.cancel", in: panel))
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(!hasAccessibilityIdentifier("hud.createPlace", in: panel))
         #expect(harness.coordinator.openPlacePicker(for: "rw-project"))
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         let query = try #require(content.editableField("hud.placePicker.field"))
         let fieldEditor = try #require(query.currentEditor() as? NSTextView)
         fieldEditor.insertText("Reading", replacementRange: fieldEditor.selectedRange())
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.placePicker?.query == "Reading")
         #expect(hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
         #expect(pressAccessibilityElement(identifier: "hud.placePicker.toggleOptions", in: panel))
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
         #expect(hasAccessibilityIdentifier("hud.placePicker.externalRef", in: panel))
         fieldEditor.selectAll(nil)
         fieldEditor.insertText(" ", replacementRange: fieldEditor.selectedRange())
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(!hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
         #expect(!hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
     }
@@ -560,14 +540,12 @@ extension AppShortcutsTests {
         ]
         HUDOffscreenMockURLProtocol.setPayload(try JSONEncoder().encode(["memos": memos]), for: harness.suiteID)
         harness.delegate.perform(.refreshHotStream)
-        for _ in 0..<200 where harness.coordinator.places.isEmpty || harness.coordinator.unplacedCount == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try #require(try await waitForState(timeout: 1) { !harness.coordinator.places.isEmpty && harness.coordinator.unplacedCount != nil })
         #expect(harness.coordinator.cards.count == 2)
         #expect(harness.coordinator.unplacedCount == 1)
 
         autoreleasepool { harness.panel.presentNonActivating() }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(hasAccessibilityIdentifier("hud.card.place.rw-placed.project/paper-02", in: harness.panel))
         #expect(hasAccessibilityText("身体预设", in: harness.panel))
         #expect(hasAccessibilityText("未落位 · 1", in: harness.panel))
@@ -590,7 +568,7 @@ extension AppShortcutsTests {
         ))
         #expect(harness.panel.performKeyEquivalent(with: commandP))
         #expect(harness.coordinator.placePicker?.targetID == "rw-unplaced")
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(hasAccessibilityIdentifier("hud.placePicker.option.project/paper-02", in: harness.panel))
         #expect(harness.panel.firstResponder is NSText)
         #expect(NSApplication.shared.windows.filter { $0 is NSPanel }.count == panelCount)
@@ -609,26 +587,24 @@ extension AppShortcutsTests {
             keyCode: 53
         ))
         autoreleasepool { harness.panel.sendEvent(escape) }
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.placePicker == nil)
         #expect(harness.panel.isVisible)
         #expect(!hasAccessibilityIdentifier("hud.placePicker", in: harness.panel))
 
         #expect(pressAccessibilityElement(identifier: "hud.section.map", in: harness.panel))
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.hudSection == .map)
         #expect(hasAccessibilityIdentifier("hud.map.column.person", in: harness.panel))
         #expect(pressAccessibilityElement(identifier: "hud.map.place.project/paper-02", in: harness.panel))
-        for _ in 0..<200 where harness.coordinator.browseRecords.isEmpty {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try await settleAutoreleaseAndRunLoop()
+        try #require(try await waitForState(timeout: 1) { !harness.coordinator.browseRecords.isEmpty })
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.hudSection == .place(paper))
         #expect(hasAccessibilityText("Placed card body", in: harness.panel))
         #expect(!hasAccessibilityText("Unplaced card body", in: harness.panel))
 
         harness.coordinator.setLanguage(.en)
-        try await settleAutoreleaseAndRunLoop()
+        try await flushAppKitUpdates()
         #expect(hasAccessibilityText("Last 72h", in: harness.panel))
         #expect(hasAccessibilityText("All History", in: harness.panel))
         #expect(hasAccessibilityText("Unplaced · 1", in: harness.panel))

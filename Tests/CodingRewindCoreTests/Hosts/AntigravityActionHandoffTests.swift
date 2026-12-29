@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import os
 import Testing
+import TestSynchronization
 
 private struct ActionTestSelectionCapturer: SelectionCapturing {
     func captureFrontmostSelection() async throws -> CapturedSelection {
@@ -61,7 +62,7 @@ struct AntigravityActionHandoffTests {
             lifetime: 5
         )
         let responder = Task.detached {
-            for _ in 0..<50 {
+            try await waitForFiles(in: [store.requestsDirectory], timeout: 0.75) {
                 let files = (try? FileManager.default.contentsOfDirectory(
                     at: store.requestsDirectory,
                     includingPropertiesForKeys: nil
@@ -84,13 +85,13 @@ struct AntigravityActionHandoffTests {
                         strategy: "fingerprint",
                         updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
                     ))
-                    return
+                    return true
                 }
-                try? await Task.sleep(for: .milliseconds(15))
+                return false
             }
         }
         let result = await client.perform(req, timeout: 2.0, pollInterval: .milliseconds(20))
-        await responder.value
+        #expect(try await responder.value)
         #expect(result == .succeeded)
         #expect(!FileManager.default.fileExists(atPath: store.requestURL(for: req.requestId).path))
 

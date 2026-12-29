@@ -366,9 +366,7 @@ extension CodingRewindCoreTests {
 
         // Release server response -> background flush completes, drains outbox, and clears isOfflinePending.
         await gate.release(0, status: 200)
-        for _ in 0..<100 where coord.outbox.loadEntries().isEmpty == false || coord.cards.first?.isOfflinePending == true {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await coord.backgroundOptimisticFlushTask?.value
         #expect(coord.outbox.loadEntries().isEmpty)
         #expect(coord.cards.first?.id == localID)
         #expect(coord.cards.first?.isOfflinePending == false)

@@ -45,17 +45,19 @@ let package = Package(
             name: "ShortcutConflictFixture",
             path: "Tests/Support/ShortcutConflictFixture"
         ),
+        .target(name: "TestSynchronization", path: "Tests/Support/TestSynchronization"),
         .testTarget(
             name: "CodingRewindAppTests",
-            dependencies: ["CodingRewindApp", "ShortcutConflictFixture", .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")]
+            dependencies: ["TestSynchronization", "CodingRewindApp", "ShortcutConflictFixture", .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")]
         ),
         .testTarget(
             name: "CodingRewindCoreTests",
-            dependencies: ["CodingRewindCore"]
+            dependencies: ["TestSynchronization", "CodingRewindCore"]
         ),
         .testTarget(
             name: "CodingRewindCLITests",
             dependencies: [
+                "TestSynchronization",
                 "CodingRewindCLI",
                 "CodingRewindCore",
                 "ConversationSidecar"

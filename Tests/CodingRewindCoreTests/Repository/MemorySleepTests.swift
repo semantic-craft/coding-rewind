@@ -902,14 +902,14 @@ struct MemorySleepTests {
         var prunedEdges: [(Int, Int, Double)] = []
 
         for _ in 0..<iters {
-            let t0Start = ContinuousClock.now
-            naiveEdges = MemorySleepEngine.matchedEdgesForTesting(inputs: inputs, threshold: threshold, usePruning: false)
-            let t0Dur = t0Start.duration(to: ContinuousClock.now)
+            let t0Dur = ContinuousClock().measure {
+                naiveEdges = MemorySleepEngine.matchedEdgesForTesting(inputs: inputs, threshold: threshold, usePruning: false)
+            }
             naiveSamples.append(Double(t0Dur.components.seconds) * 1000.0 + Double(t0Dur.components.attoseconds) / 1e15)
 
-            let t1Start = ContinuousClock.now
-            prunedEdges = MemorySleepEngine.matchedEdgesForTesting(inputs: inputs, threshold: threshold, usePruning: true)
-            let t1Dur = t1Start.duration(to: ContinuousClock.now)
+            let t1Dur = ContinuousClock().measure {
+                prunedEdges = MemorySleepEngine.matchedEdgesForTesting(inputs: inputs, threshold: threshold, usePruning: true)
+            }
             prunedSamples.append(Double(t1Dur.components.seconds) * 1000.0 + Double(t1Dur.components.attoseconds) / 1e15)
         }
 

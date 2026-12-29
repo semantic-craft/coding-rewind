@@ -666,10 +666,7 @@ struct LibraryProjectorTests {
         #expect(coord.cards.isEmpty)
         #expect(coord.libraryProjection.visibleItems.map(\.id) == ["clip-old-1"])
 
-        for _ in 0..<50 {
-            if case .loaded(let d) = coord.libraryProjection.inspectedDetailState, d.isCompleteFromServer { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await coord.detailTasks.preview?.value
         guard case .loaded(let loadedDetail) = coord.libraryProjection.inspectedDetailState else {
             Issue.record("Expected loaded detail for >72h library clip")
             return

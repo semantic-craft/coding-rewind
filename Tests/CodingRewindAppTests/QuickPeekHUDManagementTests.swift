@@ -5,6 +5,7 @@ import CodingRewindCore
 import Foundation
 import os
 import Testing
+import TestSynchronization
 @testable import CodingRewindApp
 
 private final class HUDManagementMockURLProtocol: URLProtocol {
@@ -168,36 +169,6 @@ private final class HUDManagementMockURLProtocol: URLProtocol {
         }
         return data
     }
-}
-
-@MainActor
-private func drainMgmtRunLoop(_ seconds: TimeInterval = 0.02) {
-    autoreleasepool {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
-    }
-}
-
-@MainActor
-private func settleMgmtLoop(iterations: Int = 3, slice: TimeInterval = 0.02) async throws {
-    for _ in 0..<iterations {
-        try await Task.sleep(for: .milliseconds(15))
-        drainMgmtRunLoop(slice)
-    }
-}
-
-@MainActor
-private func waitUntil(
-    timeoutIterations: Int = 100,
-    condition: @MainActor () -> Bool
-) async throws -> Bool {
-    for _ in 0..<timeoutIterations {
-        if condition() {
-            return true
-        }
-        try await Task.sleep(for: .milliseconds(10))
-        drainMgmtRunLoop(0.01)
-    }
-    return condition()
 }
 
 @MainActor
@@ -485,7 +456,7 @@ private struct HUDManagementHarness {
         }
         HUDManagementMockURLProtocol.setMemos(dtos, for: suiteID)
         await coordinator.refresh()
-        let loaded = try await waitUntil {
+        let loaded = try await waitForState {
             coordinator.cards.map(\.id) == specs.map(\.id)
         }
         #expect(loaded)
@@ -510,25 +481,25 @@ extension AppShortcutsTests {
         ])
 
         autoreleasepool { harness.panel.presentNonActivating() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-card-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-card-1", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-card-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-card-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-card-1"] })
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.cancel", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.confirm", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.confirmDelete.cancel", in: harness.panel))
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.card.archive.rw-card-1", in: harness.panel))
-        #expect(try await waitUntil { !harness.coordinator.cards.contains(where: { $0.id == "rw-card-1" }) })
+        #expect(try await waitForState { !harness.coordinator.cards.contains(where: { $0.id == "rw-card-1" }) })
         let patchRequests = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .filter { $0.method == "PATCH" }
         #expect(patchRequests.count == 1)
@@ -536,18 +507,18 @@ extension AppShortcutsTests {
         #expect(!harness.coordinator.hotCache.loadCards().contains(where: { $0.id == "rw-card-1" }))
 
         autoreleasepool { harness.panel.orderOut(nil) }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-card-2", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-card-2", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-card-2", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-card-2"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-card-2"] })
+        try await flushAppKitUpdates()
         #expect(pressMgmtAXElement(identifier: "hud.confirmDelete.confirm", in: harness.panel))
-        #expect(try await waitUntil { !harness.coordinator.cards.contains(where: { $0.id == "rw-card-2" }) })
+        #expect(try await waitForState { !harness.coordinator.cards.contains(where: { $0.id == "rw-card-2" }) })
         let deleteRequests = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .filter { $0.method == "DELETE" }
         #expect(deleteRequests.map(\.path) == ["/api/memos/rw-card-2"])
@@ -561,7 +532,7 @@ extension AppShortcutsTests {
         try await harness.seedMemos([("rw-esc-1", "Two step escape clip")])
 
         autoreleasepool { harness.panel.presentNonActivating() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         weak var hudRoot1: QuickPeekHUDRootView?
         autoreleasepool {
@@ -570,25 +541,25 @@ extension AppShortcutsTests {
         #expect(hudRoot1 != nil)
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-esc-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
         autoreleasepool { harness.panel.cancelOperation(nil) }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
         #expect(harness.coordinator.cards.contains(where: { $0.id == "rw-esc-1" }))
 
         autoreleasepool { harness.panel.cancelOperation(nil) }
-        try await settleMgmtLoop(iterations: 4, slice: 0.02)
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(hudRoot1 == nil)
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         weak var hudRoot2: QuickPeekHUDRootView?
         autoreleasepool {
@@ -597,13 +568,13 @@ extension AppShortcutsTests {
         #expect(hudRoot2 != nil)
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-esc-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
+        try await flushAppKitUpdates()
 
         let escEvent1 = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         let handled1 = autoreleasepool { harness.panel.performKeyEquivalent(with: escEvent1) }
         #expect(handled1)
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
@@ -611,7 +582,7 @@ extension AppShortcutsTests {
         let escEvent2 = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         let handled2 = autoreleasepool { harness.panel.performKeyEquivalent(with: escEvent2) }
         #expect(handled2)
-        try await settleMgmtLoop(iterations: 4, slice: 0.02)
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(hudRoot2 == nil)
@@ -628,25 +599,25 @@ extension AppShortcutsTests {
         ])
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!hasMgmtAXIdentifier("hud.archiveSelected", in: harness.panel))
         #expect(!hasMgmtAXIdentifier("hud.deleteSelected", in: harness.panel))
 
         harness.coordinator.toggleCheck(for: "rw-batch-1")
         harness.coordinator.toggleCheck(for: "rw-batch-2")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.archiveSelected", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.deleteSelected", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.archiveSelected", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.cards.map(\.id) == ["rw-batch-3"] })
+        #expect(try await waitForState { harness.coordinator.cards.map(\.id) == ["rw-batch-3"] })
         let patches = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .filter { $0.method == "PATCH" }
             .map(\.path)
         #expect(Set(patches) == ["/api/memos/rw-batch-1", "/api/memos/rw-batch-2"])
         #expect(harness.coordinator.hotCache.loadCards().map(\.id) == ["rw-batch-3"])
 
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!hasMgmtAXIdentifier("hud.archiveSelected", in: harness.panel))
         #expect(!hasMgmtAXIdentifier("hud.deleteSelected", in: harness.panel))
 
@@ -656,15 +627,15 @@ extension AppShortcutsTests {
         ])
         harness.coordinator.toggleCheck(for: "rw-batch-4")
         harness.coordinator.toggleCheck(for: "rw-batch-5")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressMgmtAXElement(identifier: "hud.deleteSelected", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-batch-4", "rw-batch-5"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-batch-4", "rw-batch-5"] })
+        try await flushAppKitUpdates()
         #expect(containsMgmtAXText("2", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.confirmDelete.confirm", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.cards.isEmpty })
+        #expect(try await waitForState { harness.coordinator.cards.isEmpty })
         let deletes = HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .filter { $0.method == "DELETE" }
             .map(\.path)
@@ -684,7 +655,7 @@ extension AppShortcutsTests {
         ])
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         // Rewind Palette auto-focuses the search field on open.
         #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
 
@@ -705,13 +676,13 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { !harness.panel.performKeyEquivalent(with: initialGuardedArchive) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
 
         // Resign search focus to test unfocused card management shortcuts.
         _ = harness.panel.makeFirstResponder(nil)
-        drainMgmtRunLoop(0.02)
+        try await flushAppKitUpdates()
 
         harness.coordinator.focusedCardID = "rw-key-1"
         let cmdE = try makeKeyEvent(
@@ -721,7 +692,7 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdE) })
-        #expect(try await waitUntil { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-1" }) })
+        #expect(try await waitForState { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-1" }) })
         #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .contains(where: { $0.method == "PATCH" && $0.path == "/api/memos/rw-key-1" }))
 
@@ -733,8 +704,8 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdDelete) })
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-key-2"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-key-2"] })
+        try await flushAppKitUpdates()
 
         let unmodifiedReturn = try makeKeyEvent(
             windowNumber: harness.panel.windowNumber,
@@ -743,7 +714,7 @@ extension AppShortcutsTests {
             modifiers: []
         )
         autoreleasepool { harness.panel.sendEvent(unmodifiedReturn) }
-        #expect(try await waitUntil { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-2" }) })
+        #expect(try await waitForState { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-2" }) })
         #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .contains(where: { $0.method == "DELETE" && $0.path == "/api/memos/rw-key-2" }))
 
@@ -755,7 +726,7 @@ extension AppShortcutsTests {
             modifiers: [.command, .option]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: optCmdDelete) })
-        #expect(try await waitUntil { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-3" }) })
+        #expect(try await waitForState { !harness.coordinator.cards.contains(where: { $0.id == "rw-key-3" }) })
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .contains(where: { $0.method == "DELETE" && $0.path == "/api/memos/rw-key-3" }))
@@ -778,14 +749,14 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { !harness.panel.performKeyEquivalent(with: guardedArchive) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
         #expect(harness.coordinator.cards.map(\.id) == ["rw-key-4"])
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-key-4", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-key-4"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-key-4"] })
+        try await flushAppKitUpdates()
 
         let confirmAfterButtonClick = try makeKeyEvent(
             windowNumber: harness.panel.windowNumber,
@@ -794,7 +765,7 @@ extension AppShortcutsTests {
             modifiers: []
         )
         autoreleasepool { harness.panel.sendEvent(confirmAfterButtonClick) }
-        #expect(try await waitUntil { harness.coordinator.cards.isEmpty })
+        #expect(try await waitForState { harness.coordinator.cards.isEmpty })
         #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID)
             .contains(where: { $0.method == "DELETE" && $0.path == "/api/memos/rw-key-4" }))
     }
@@ -809,7 +780,7 @@ extension AppShortcutsTests {
         ])
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         #expect(harness.coordinator.isCardLocked("rw-locked-1"))
         #expect(!harness.coordinator.isCardLocked("rw-unlocked-2"))
@@ -823,7 +794,7 @@ extension AppShortcutsTests {
 
         _ = pressMgmtAXElement(identifier: "hud.card.archive.rw-locked-1", in: harness.panel)
         _ = pressMgmtAXElement(identifier: "hud.card.delete.rw-locked-1", in: harness.panel)
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
 
@@ -834,17 +805,17 @@ extension AppShortcutsTests {
         #expect(!isMgmtAXEnabled(batchDeleteBtn))
 
         harness.coordinator.toggleCheck(for: "rw-unlocked-2")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         let mixedArchiveBtn = try #require(findMgmtAXElement(identifier: "hud.archiveSelected", in: harness.panel))
         let mixedDeleteBtn = try #require(findMgmtAXElement(identifier: "hud.deleteSelected", in: harness.panel))
         #expect(!isMgmtAXEnabled(mixedArchiveBtn))
         #expect(!isMgmtAXEnabled(mixedDeleteBtn))
         harness.coordinator.toggleCheck(for: "rw-unlocked-2")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         // Resign search focus so keyboard shortcuts reach locked-card guard rather than text-input guard.
         _ = harness.panel.makeFirstResponder(nil)
-        drainMgmtRunLoop(0.02)
+        try await flushAppKitUpdates()
 
         harness.coordinator.focusedCardID = "rw-locked-1"
         let cmdE = try makeKeyEvent(
@@ -866,11 +837,11 @@ extension AppShortcutsTests {
             modifiers: [.command, .option]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdE) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdDelete) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: optCmdDelete) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
         #expect(!HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).contains(where: { $0.method != "GET" }))
@@ -887,7 +858,7 @@ extension AppShortcutsTests {
         ])
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-ax-1", in: harness.panel))
@@ -895,55 +866,55 @@ extension AppShortcutsTests {
         #expect(!mgmtAXHasSelectedAncestor(identifier: "hud.card.archive.rw-ax-2", in: harness.panel))
 
         harness.coordinator.toggleCheck(for: "rw-ax-1")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-ax-1", in: harness.panel))
         #expect(mgmtAXHasSelectedAncestor(identifier: "hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(!mgmtAXHasSelectedAncestor(identifier: "hud.card.archive.rw-ax-2", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-ax-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
         #expect(focusHUDSearchField(in: harness.panel))
         let searchKey = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 0, characters: "a")
         autoreleasepool { harness.panel.sendEvent(searchKey) }
-        #expect(try await waitUntil {
+        #expect(try await waitForState {
             harness.coordinator.searchText == "a" && harness.coordinator.pendingDeleteConfirmation == nil
         })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
         harness.coordinator.searchText = ""
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-ax-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
+        try await flushAppKitUpdates()
         #expect(pressMgmtAXElement(identifier: "hud.filter.ready", in: harness.panel))
-        #expect(try await waitUntil {
+        #expect(try await waitForState {
             harness.coordinator.statusFilter == .ready && harness.coordinator.pendingDeleteConfirmation == nil
         })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: "hud.filter.all", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.statusFilter == .all })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.statusFilter == .all })
+        try await flushAppKitUpdates()
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-ax-1", in: harness.panel))
-        #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
-        try await settleMgmtLoop()
+        #expect(try await waitForState { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-ax-1"] })
+        try await flushAppKitUpdates()
 
         harness.coordinator.toggleCheck(for: "rw-ax-2")
         #expect(harness.coordinator.pendingDeleteConfirmation == nil)
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
         #expect(mgmtAXHasSelectedAncestor(identifier: "hud.card.archive.rw-ax-2", in: harness.panel))
 
         harness.coordinator.toggleCheck(for: "rw-ax-1")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(!mgmtAXHasSelectedAncestor(identifier: "hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-ax-1", in: harness.panel))
@@ -954,7 +925,7 @@ extension AppShortcutsTests {
             #expect(hudRoot != nil)
             harness.panel.orderOut(nil)
         }
-        try await settleMgmtLoop(iterations: 4, slice: 0.02)
+        try await flushAppKitUpdates()
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(hudRoot == nil)
@@ -1040,7 +1011,7 @@ extension AppShortcutsTests {
         }
 
         autoreleasepool { harness.panel.presentAndFocus() }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
 
         // 1) Centered wide dual-pane dimensions + auto-focused search + always-visible right provenance card.
         #expect(harness.panel.frame.size == QuickPeekHUDPanel.defaultSize)
@@ -1053,14 +1024,14 @@ extension AppShortcutsTests {
         // 2) Down arrow navigates to second clip EVEN while search field is focused.
         let downArrow = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 125, characters: "")
         autoreleasepool { harness.panel.sendEvent(downArrow) }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.hudFocusedCard?.id == "rw-pal-2")
         #expect(containsMgmtAXText("Discussed embodiment assumptions", in: harness.panel))
 
         // 3) Return copies focused clip WITH context while search is focused.
         let returnKey = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 36, characters: "\r")
         autoreleasepool { harness.panel.sendEvent(returnKey) }
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         let copied = try #require(copiedTexts.last)
         #expect(copied.contains("Copyright Theory"))
         #expect(copied.contains("Discussed embodiment assumptions"))
@@ -1074,16 +1045,16 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdO) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(openedURLs.map(\.absoluteString) == ["https://example.com/paper-2"])
 
         // 5) Typing search text + Esc clears search text without closing the panel.
         harness.coordinator.searchText = "Concurrency"
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.coordinator.filteredCards.map(\.id) == ["rw-pal-1"])
         let escClear = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 53, characters: "\u{1b}")
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: escClear) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(harness.panel.isVisible)
         #expect(harness.coordinator.searchText.isEmpty)
 
@@ -1097,17 +1068,17 @@ extension AppShortcutsTests {
             modifiers: [.command]
         )
         #expect(autoreleasepool { harness.panel.performKeyEquivalent(with: cmdP) })
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         harness.coordinator.updatePlacePickerQuery("论文测试")
-        try await settleMgmtLoop()
+        try await flushAppKitUpdates()
         #expect(hasMgmtAXIdentifier(AXID.PlacePicker.create, in: harness.panel))
         #expect(containsMgmtAXText("+ 新建项目「论文测试」", in: harness.panel))
 
         #expect(pressMgmtAXElement(identifier: AXID.PlacePicker.create, in: harness.panel))
-        #expect(try await waitUntil {
-            harness.coordinator.placePicker == nil
-                && harness.coordinator.places.contains(where: { $0.title == "论文测试" })
-                && harness.coordinator.cards.first(where: { $0.id == "rw-pal-1" })?.places.contains(where: { $0.slug.rawValue == "lun-wen-ce-shi" }) == true
-        })
+        let submission = try #require(harness.panel.contentView?.placePickerSubmission())
+        await submission.value
+        #expect(harness.coordinator.placePicker == nil)
+        #expect(harness.coordinator.places.contains { $0.title == "论文测试" })
+        #expect(harness.coordinator.cards.first { $0.id == "rw-pal-1" }?.places.contains { $0.slug.rawValue == "lun-wen-ce-shi" } == true)
     }
 }

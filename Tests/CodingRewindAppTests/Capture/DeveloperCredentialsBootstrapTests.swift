@@ -4,6 +4,7 @@ import CodingRewindCore
 @testable import CodingRewindApp
 import Foundation
 import Testing
+import os
 
 struct DeveloperCredentialsResolverTests {
     private static let allowFixtureExecutable: DeveloperCredentialsResolver.ExecutableValidator = { _ in true }
@@ -213,12 +214,11 @@ struct DeveloperCredentialsResolverTests {
     @Test func hungCredentialToolTimesOutAndTerminatesChildProcess() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let pidFileURL = fixture.root.appendingPathComponent("hung-op.pid")
+        let launchedPID = OSAllocatedUnfairLock<pid_t?>(initialState: nil)
         let hungOpURL = fixture.root.appendingPathComponent("hung-op")
         try """
         #!/bin/sh
-        printf '%s' "$$" > "\(pidFileURL.path)"
-        sleep 30
+        kill -STOP "$$"
         """.write(to: hungOpURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hungOpURL.path)
 
@@ -228,22 +228,23 @@ struct DeveloperCredentialsResolverTests {
             "op_executable": hungOpURL.path
         ], format: .xml, options: 0).write(to: hungConfigURL)
 
-        #expect(throws: DeveloperCredentialsResolver.Failure.credentialReadTimedOut) {
-            try DeveloperCredentialsResolver.resolveEnvironment(
-                configurationURL: hungConfigURL,
-                environment: fixture.environment,
-                timeoutSeconds: 0.15,
-                executableValidator: Self.allowFixtureExecutable
-            )
+        DeveloperCredentialsResolver.$onToolLaunch.withValue({ pid in
+            launchedPID.withLock { $0 = pid }
+        }) {
+            #expect(throws: DeveloperCredentialsResolver.Failure.credentialReadTimedOut) {
+                try DeveloperCredentialsResolver.resolveEnvironment(
+                    configurationURL: hungConfigURL,
+                    environment: fixture.environment,
+                    timeoutSeconds: 0.15,
+                    executableValidator: Self.allowFixtureExecutable
+                )
+            }
         }
         #expect(DeveloperCredentialsResolver.Failure.credentialReadTimedOut.localizedDescription(in: .en).contains("Timed out"))
         #expect(DeveloperCredentialsResolver.Failure.credentialReadTimedOut.localizedDescription(in: .zhHans).contains("超时"))
 
-        if let pidString = try? String(contentsOf: pidFileURL, encoding: .utf8),
-           let childPID = pid_t(pidString.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            usleep(50_000)
-            #expect(kill(childPID, 0) != 0)
-        }
+        let childPID = try #require(launchedPID.withLock { $0 })
+        #expect(kill(childPID, 0) != 0)
     }
 
     @MainActor
@@ -444,7 +445,7 @@ struct DeveloperCredentialsResolverTests {
 
         init(reference: String = "op://fixture-vault/fixture-item/password") throws {
             root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent(".build/developer-credentials-test-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent(".test-data/developer-credentials-test-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             configurationURL = root.appendingPathComponent("DeveloperCredentials.plist")
             argumentsURL = root.appendingPathComponent("arguments.txt")

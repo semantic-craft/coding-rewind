@@ -673,7 +673,7 @@ struct SnippetRepositoryTests {
         #!/bin/sh
         printf '%s\\n' "$@" > "\(opArgsURL.path)"
         if [ "${FAKE_OP_HANG:-0}" = "1" ]; then
-          sleep 30
+          kill -STOP "$$"
         fi
         printf '%s' "${FAKE_OP_OUTPUT:-dev-op-token}"
         exit "${FAKE_OP_EXIT:-0}"

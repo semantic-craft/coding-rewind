@@ -176,6 +176,9 @@ public enum DeveloperCredentialsResolver {
             && (flags & SecCodeSignatureFlags.runtime.rawValue) != 0
     }
 
+    /// Observe the launched PID even if timeout precedes the tool's first instruction.
+    @TaskLocal package static var onToolLaunch: (@Sendable (pid_t) -> Void)?
+
     public static func resolveEnvironment(
         configurationURL: URL?,
         externalConfigurationURL: URL? = nil,
@@ -250,6 +253,7 @@ public enum DeveloperCredentialsResolver {
 
         do {
             try process.run()
+            onToolLaunch?(process.processIdentifier)
             try? output.fileHandleForWriting.close()
         } catch {
             try? readHandle.close()

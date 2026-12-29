@@ -100,7 +100,7 @@ public final class SelectionPopupController {
     private var visibleLocalKeyDownMonitor: Any?
     private var workspaceObserver: NSObjectProtocol?
     private var activeEligibleBundleIdentifier: String?
-    private var probeTask: Task<Void, Never>?
+    private(set) var probeTask: Task<Void, Never>?
     private var probeGeneration: UInt64 = 0
     private var holdTask: Task<Void, Never>?
     private var anchorSelectionRect: CGRect?

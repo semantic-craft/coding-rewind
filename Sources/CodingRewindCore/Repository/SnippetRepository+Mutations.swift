@@ -30,7 +30,10 @@ private actor SnippetMutationQueue {
     ) async throws -> T {
         let key = Key(directory: directory, id: id)
         if let queue = queues[key] {
-            await withCheckedContinuation { queue.waiters.append($0) }
+            await withCheckedContinuation {
+                queue.waiters.append($0)
+                SnippetRepository.onMutationQueued?()
+            }
         } else {
             queues[key] = Queue(key)
         }
@@ -71,6 +74,9 @@ private actor SnippetMutationQueue {
 }
 
 extension SnippetRepository {
+    /// Scoped to the caller, so unrelated repositories and tasks never share an observer.
+    @TaskLocal static var onMutationQueued: (@Sendable () -> Void)?
+
     private var mutationDirectory: String {
         paths.dataDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
     }

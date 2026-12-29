@@ -4,9 +4,9 @@ import Foundation
 
 @MainActor
 final class CardDetailTasks {
-    fileprivate var preview: Task<Void, Never>?
+    fileprivate(set) var preview: Task<Void, Never>?
     fileprivate var generation: UInt64 = 0
-    fileprivate var bench: [String: Task<Void, Never>] = [:]
+    fileprivate(set) var bench: [String: Task<Void, Never>] = [:]
 
     fileprivate func cancelPreview() {
         generation &+= 1
