@@ -423,18 +423,10 @@ package enum SelectionPopupPhase: Equatable, Sendable {
 @MainActor
 @Observable
 package final class SelectionPlacePopoverModel {
-    package enum Row: Equatable, Identifiable {
+    package enum Row: Equatable {
         case auto
         case place(PlaceRecord)
         case create(String)
-
-        package var id: String {
-            switch self {
-            case .auto: return "__auto__"
-            case .place(let record): return record.ref.tag
-            case .create(let title): return "__create__:\(title)"
-            }
-        }
     }
 
     package var query: String = "" {
@@ -722,11 +714,7 @@ public final class SelectionPopupPanel: NSPanel {
         ignoresMouseEvents = !isInteractivePhase || !interactiveFrame.contains(mouseLocation)
     }
 
-    init(
-        onStash: @escaping @MainActor () -> Void,
-        onTogglePlacePopover: @escaping @MainActor () -> Void = {},
-        onOutsideShadowClick: (@MainActor () -> Void)? = nil
-    ) {
+    init(onOutsideShadowClick: (@MainActor () -> Void)? = nil) {
         self.panelView = SelectionPopupView()
         self.onOutsideShadowClick = onOutsideShadowClick
 
@@ -914,18 +902,10 @@ public final class SelectionPopupController {
     private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
     private let onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)?
 
-    private lazy var panel = SelectionPopupPanel(
-        onStash: { [weak self] in
-            self?.handleCapsuleClick()
-        },
-        onTogglePlacePopover: { [weak self] in
-            self?.togglePlacePopover()
-        },
-        onOutsideShadowClick: { [weak self] in
-            guard let self, self.phase != .saving else { return }
-            self.hideImmediately()
-        }
-    )
+    private lazy var panel = SelectionPopupPanel { [weak self] in
+        guard let self, self.phase != .saving else { return }
+        self.hideImmediately()
+    }
     private lazy var placePopoverPanel = SelectionPlacePopoverPanel()
 
     private var gestureEvaluator = SelectionGestureEvaluator()

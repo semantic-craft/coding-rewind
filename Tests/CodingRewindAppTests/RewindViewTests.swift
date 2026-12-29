@@ -24,9 +24,7 @@ extension AppShortcutsTests {
                       namespace: .libraryInspector, onSave: { saved.append($0) }, onCancel: {})
         window.contentView = editor
         defer { window.contentView = nil }
-        let title = try #require(WorkspaceKeyInput.findEditableTextField(
-            in: editor, matchingIdentifier: "library.inspector.metadata.title"
-        ))
+        let title = try #require(editor.editableField("library.inspector.metadata.title"))
         #expect(title.accessibilityRole() == .textField)
         #expect(title.focusRingType != .none)
         let input = try #require(title.currentEditor() as? NSTextView)

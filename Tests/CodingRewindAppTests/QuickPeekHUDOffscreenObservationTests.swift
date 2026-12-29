@@ -161,38 +161,6 @@ private func pressAccessibilityElement(identifier: String, in root: Any) -> Bool
 }
 
 @MainActor
-private func firstEditableTextField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstEditableTextField(in: subview) {
-            return match
-        }
-    }
-    return nil
-}
-
-@MainActor
-private func focusHUDSearchField(in panel: QuickPeekHUDPanel) -> Bool {
-    autoreleasepool {
-        guard let contentView = panel.contentView,
-              let field = firstEditableTextField(in: contentView) else {
-            return
-        }
-        _ = panel.makeFirstResponder(field)
-    }
-    drainHUDRunLoop(0.03)
-    return autoreleasepool {
-        guard let contentView = panel.contentView,
-              let responderView = panel.firstResponder as? NSView else {
-            return false
-        }
-        return responderView.isDescendant(of: contentView)
-    }
-}
-
-@MainActor
 private func sendSpaceKeyPress(to panel: QuickPeekHUDPanel) throws {
     let timestamp = ProcessInfo.processInfo.systemUptime
     let down = try #require(NSEvent.keyEvent(
@@ -395,12 +363,12 @@ extension AppShortcutsTests {
             #expect(hasAccessibilityIdentifier("hud.close", in: harness.panel))
             #expect(hasAccessibilityText(expectedVisibleText, in: harness.panel))
 
-            weak var weakHostedView: NSView?
-            let hadHostedView = autoreleasepool {
-                weakHostedView = harness.panel.contentView?.subviews.first
-                return weakHostedView != nil
+            weak var hudRoot: QuickPeekHUDRootView?
+            let hadHUDRoot = autoreleasepool {
+                hudRoot = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
+                return hudRoot != nil
             }
-            #expect(hadHostedView)
+            #expect(hadHUDRoot)
 
             switch path {
             case .orderOut:
@@ -421,10 +389,10 @@ extension AppShortcutsTests {
             }
 
             try await settleAutoreleaseAndRunLoop(iterations: 4, slice: 0.02)
-            let hostedViewDeallocated = (weakHostedView == nil)
+            let hudRootDeallocated = (hudRoot == nil)
             #expect(!harness.panel.isVisible)
             #expect(harness.panel.contentView?.subviews.isEmpty == true)
-            #expect(hostedViewDeallocated)
+            #expect(hudRootDeallocated)
 
             harness.panel.viewsNeedDisplay = false
             let nextText = "Hidden payload after \(path)"
@@ -480,7 +448,7 @@ extension AppShortcutsTests {
         #expect(hasAccessibilityText(AppStrings.closeHUDLabel(in: .en), in: harness.panel))
         #expect(hasAccessibilityText(AppStrings.searchAccessibilityLabel(in: .en), in: harness.panel))
 
-        let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first)
+        let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView)
         func findInspector(in view: NSView) -> HUDCardInspectorView? {
             if let inspector = view as? HUDCardInspectorView { return inspector }
             for child in view.subviews {
@@ -552,7 +520,7 @@ extension AppShortcutsTests {
         let content = try #require(panel.contentView)
         #expect(pressAccessibilityElement(identifier: "hud.place.create", in: panel))
         try await settleAutoreleaseAndRunLoop()
-        let title = try #require(WorkspaceKeyInput.findEditableTextField(in: content, matchingIdentifier: "hud.createPlace.title"))
+        let title = try #require(content.editableField("hud.createPlace.title"))
         let input = try #require(title.currentEditor() as? NSTextView)
         #expect(panel.firstResponder === input)
         input.insertText("Summer Reading", replacementRange: input.selectedRange())
@@ -563,7 +531,7 @@ extension AppShortcutsTests {
         #expect(!hasAccessibilityIdentifier("hud.createPlace", in: panel))
         #expect(harness.coordinator.openPlacePicker(for: "rw-project"))
         try await settleAutoreleaseAndRunLoop()
-        let query = try #require(WorkspaceKeyInput.findEditableTextField(in: content, matchingIdentifier: "hud.placePicker.field"))
+        let query = try #require(content.editableField("hud.placePicker.field"))
         let fieldEditor = try #require(query.currentEditor() as? NSTextView)
         fieldEditor.insertText("Reading", replacementRange: fieldEditor.selectedRange())
         try await settleAutoreleaseAndRunLoop()

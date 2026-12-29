@@ -76,25 +76,6 @@ package enum WorkspaceKeyInput {
         editor.unmarkText()
         coordinator.updateConversationDraftText(editor.string)
     }
-
-    @MainActor
-    static func findEditableTextField(in view: NSView, matchingIdentifier identifier: String? = nil) -> NSTextField? {
-        if let field = view as? NSTextField, field.isEditable {
-            if let identifier {
-                if field.accessibilityIdentifier() == identifier {
-                    return field
-                }
-            } else {
-                return field
-            }
-        }
-        for child in view.subviews {
-            if let found = findEditableTextField(in: child, matchingIdentifier: identifier) {
-                return found
-            }
-        }
-        return nil
-    }
 }
 
 package enum WorkspaceKeySurface: Equatable, Sendable {

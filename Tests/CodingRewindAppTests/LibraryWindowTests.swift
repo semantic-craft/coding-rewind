@@ -411,70 +411,23 @@ private func isLibraryAXEnabled(identifier: String, in root: Any) -> Bool? {
 }
 
 @MainActor
-@discardableResult
 private func setLibraryAXTextValue(_ value: String, identifier: String, in window: NSWindow) -> Bool {
     var visited: Set<ObjectIdentifier> = []
-    guard let element = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) else {
+    guard let field = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) as? NSTextField else {
         return false
     }
-    let resolvedField = (element as? NSTextField) ?? ((element as? NSCell)?.controlView as? NSTextField)
-    if let field = resolvedField {
-        _ = window.makeFirstResponder(field)
-        drainLibraryRunLoop(0.02)
-        if let editor = field.currentEditor() as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainLibraryRunLoop(0.02)
-            return true
-        }
-        field.setAccessibilityValue(value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    if let ax = element as? any NSAccessibilityProtocol {
-        ax.setAccessibilityFocused(true)
-        drainLibraryRunLoop(0.02)
-        if let editor = window.firstResponder as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainLibraryRunLoop(0.02)
-            return true
-        }
-        ax.setAccessibilityValue(value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    let focusSel = NSSelectorFromString("setAccessibilityFocused:")
-    if (element as AnyObject).responds(to: focusSel) {
-        _ = (element as AnyObject).perform(focusSel, with: NSNumber(value: true))
-        drainLibraryRunLoop(0.02)
-    }
-    if let editor = window.firstResponder as? NSTextView {
-        editor.string = value
-        editor.didChangeText()
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    let setSel = NSSelectorFromString("setAccessibilityValue:")
-    if (element as AnyObject).responds(to: setSel) {
-        _ = (element as AnyObject).perform(setSel, with: value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    return false
+    let edited = editTextField(field, in: window, value: value)
+    drainLibraryRunLoop(0.02)
+    return edited
 }
 
 @MainActor
-private func firstEditableLibraryField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstEditableLibraryField(in: subview) {
-            return match
-        }
-    }
-    return nil
+private func focusLibrarySearch(in window: NSWindow) throws {
+    let root = try #require(window.contentView as? LibrarySplitRootView)
+    let search = try #require(root.editableField(AXID.Library.searchField))
+    try #require(window.makeFirstResponder(search))
+    let editor = try #require(search.currentEditor() as? NSTextView)
+    #expect(window.firstResponder === editor)
 }
 
 extension AppShortcutsTests {
@@ -492,7 +445,7 @@ extension AppShortcutsTests {
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
-            let dir = repoRoot.appendingPathComponent(".build/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
+            let dir = repoRoot.appendingPathComponent(".test-data/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir
         }
@@ -684,7 +637,8 @@ extension AppShortcutsTests {
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
-            #expect(window.contentView is LibrarySplitRootView)
+            weak var mountedRoot = window.contentView as? LibrarySplitRootView
+            #expect(mountedRoot != nil)
             #expect(!(window.firstResponder is NSTextView))
             #expect(window.firstResponder == nil || window.firstResponder === window)
 
@@ -692,22 +646,28 @@ extension AppShortcutsTests {
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
+            #expect(mountedRoot == nil)
             #expect(window.contentView?.subviews.isEmpty == true)
 
             harness.controller.presentAndFocus()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
+            mountedRoot = window.contentView as? LibrarySplitRootView
+            #expect(mountedRoot != nil)
+            try focusLibrarySearch(in: window)
 
             window.close()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
+            #expect(mountedRoot == nil)
 
             harness.controller.presentAndFocus()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
+            #expect(window.contentView is LibrarySplitRootView)
         }
 
         @Test("Three-pane scope switching updates visibleItems and preserves non-nil inspectedItem across all non-empty scopes")
@@ -830,17 +790,7 @@ extension AppShortcutsTests {
             #expect(allIDsBeforeTextFocus.count >= 2)
             await harness.coordinator.handleLibraryIntent(.focusClip(allIDsBeforeTextFocus[0]))
 
-            let contentView = try #require(window.contentView)
-            if let field = firstEditableLibraryField(in: contentView) {
-                _ = window.makeFirstResponder(field)
-                drainLibraryRunLoop(0.03)
-            }
-            if !(window.firstResponder is NSTextView) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            try focusLibrarySearch(in: window)
             #expect(window.firstResponder is NSTextView)
 
             let focusedBefore = harness.coordinator.libraryFocusedClipID
@@ -1547,19 +1497,16 @@ extension AppShortcutsTests {
             let window = try #require(harness.controller.window)
             let root = try #require(window.contentView)
             typealias ID = AXID.Library.CompareBench
-            func field(_ id: String) -> NSTextField? {
-                WorkspaceKeyInput.findEditableTextField(in: root, matchingIdentifier: id)
-            }
             let enter = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 36, characters: "\r")
-            let title = try #require(field(ID.synthTitle))
+            let title = try #require(root.editableField(ID.synthTitle))
             #expect(window.makeFirstResponder(title))
             window.sendEvent(enter)
-            let body = try #require(field(ID.synthBody))
+            let body = try #require(root.editableField(ID.synthBody))
             #expect(body.currentEditor() != nil)
 
             #expect(pressLibraryAXElement(identifier: ID.tabLinks, in: window))
             try await settleLibraryLoop()
-            let reason = try #require(field(ID.linkRationale))
+            let reason = try #require(root.editableField(ID.linkRationale))
             #expect(window.makeFirstResponder(reason))
             reason.setAccessibilityValue("Return key test")
             window.sendEvent(enter)
@@ -1592,17 +1539,7 @@ extension AppShortcutsTests {
             )
 
             // Focus an editable text input while Compare Bench is closed: Option+D must NOT open it.
-            let contentView = try #require(window.contentView)
-            if let field = firstEditableLibraryField(in: contentView) {
-                _ = window.makeFirstResponder(field)
-                drainLibraryRunLoop(0.03)
-            }
-            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            try focusLibrarySearch(in: window)
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
             try await settleLibraryLoop(iterations: 2, slice: 0.01)
@@ -1621,13 +1558,7 @@ extension AppShortcutsTests {
             })
 
             // Focus a text field inside the open Compare Bench drawer: Option+D must NOT close Compare Bench.
-            _ = setLibraryAXTextValue("Draft synthesis title", identifier: "library.compareBench.synth.title", in: window)
-            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            #expect(setLibraryAXTextValue("Draft synthesis title", identifier: AXID.Library.CompareBench.synthTitle, in: window))
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
             try await settleLibraryLoop(iterations: 2, slice: 0.01)
