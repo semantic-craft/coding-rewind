@@ -604,12 +604,14 @@ public struct QuickPeekHUDRootView: View {
             }
 
             if let draft = coordinator.conversationDraft {
-                HUDConversationDraftView(
-                    coordinator: coordinator,
-                    draft: draft,
-                    language: lang,
-                    onCommand: onCommand
-                )
+                Pass1Bridge(HUDConversationDraftView(), fill: true) {
+                    $0.update(
+                        coordinator: coordinator,
+                        draft: draft,
+                        language: lang,
+                        onCommand: onCommand
+                    )
+                }
             } else {
                 // Spotlight-style search bar
                 HStack(spacing: 7) {
@@ -652,36 +654,44 @@ public struct QuickPeekHUDRootView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 9))
 
                 // Scope & active project chips + "+ 新建项目"
-                HUDSectionBar(
-                    coordinator: coordinator,
-                    language: lang,
-                    isCreatingPlace: focusModel.isShowingCreatePlace,
-                    onToggleCreatePlace: {
-                        coordinator.closePlacePicker()
-                        focusModel.isShowingCreatePlace.toggle()
-                        if focusModel.isShowingCreatePlace {
-                            onRequestKeyFocus()
-                        }
-                    }
-                )
-
-                if focusModel.isShowingCreatePlace {
-                    HUDQuickCreatePlaceView(
+                Pass1Bridge(HUDSectionBar()) {
+                    $0.update(
                         coordinator: coordinator,
                         language: lang,
-                        onDismiss: {
-                            focusModel.isShowingCreatePlace = false
+                        isCreatingPlace: focusModel.isShowingCreatePlace,
+                        onToggleCreatePlace: {
+                            coordinator.closePlacePicker()
+                            focusModel.isShowingCreatePlace.toggle()
+                            if focusModel.isShowingCreatePlace {
+                                onRequestKeyFocus()
+                            }
                         }
                     )
                 }
 
+                if focusModel.isShowingCreatePlace {
+                    Pass1Bridge(HUDQuickCreatePlaceView()) {
+                        $0.update(
+                            coordinator: coordinator,
+                            language: lang,
+                            onDismiss: {
+                                focusModel.isShowingCreatePlace = false
+                            }
+                        )
+                    }
+                }
+
                 if coordinator.placePicker != nil {
-                    HUDPlacePickerView(coordinator: coordinator, language: lang)
+                    Pass1Bridge(HUDPlacePickerView()) {
+                        $0.update(coordinator: coordinator, language: lang)
+                    }
                 }
 
                 // Main content: Map view or Dual-Pane Palette
                 if !coordinator.isHUDSearching && coordinator.hudSection == .map {
-                    HUDPlaceMapView(coordinator: coordinator, language: lang)
+                    Pass1Bridge(HUDPlaceMapView(), fill: true) {
+                        $0.update(coordinator: coordinator, language: lang)
+                    }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     HStack(alignment: .top, spacing: 10) {
@@ -946,40 +956,42 @@ public struct QuickPeekHUDRootView: View {
     @ViewBuilder
     private var rightInspectorPane: some View {
         if let inspectedCard = activeInspectorCard {
-            HUDCardInspectorView(
-                card: inspectedCard,
-                detailState: coordinator.cardDetailState(for: inspectedCard.id),
-                language: lang,
-                isLocked: coordinator.isCardLocked(inspectedCard.id),
-                showsCloseButton: coordinator.inspectedCardID != nil,
-                placeTitle: coordinator.placeTitle(for:),
-                actions: HUDCardInspectorActions(
-                    host: .live(coordinator: coordinator),
-                    copyText: { coordinator.copyClipText(inspectedCard.verbatimText) },
-                    sourceAction: { coordinator.performSourceAction(for: inspectedCard) },
-                    exportOriginal: {
-                        Task { await coordinator.exportOriginal(clipID: inspectedCard.id) }
-                    },
-                    retry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
-                    close: { coordinator.closeCardPreview() },
-                    updateMetadata: { patch in
-                        let targetID = inspectedCard.id
-                        Task { @MainActor in
-                            _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
+            Pass1Bridge(HUDCardInspectorView(), fill: true) {
+                $0.update(
+                    card: inspectedCard,
+                    detailState: coordinator.cardDetailState(for: inspectedCard.id),
+                    language: lang,
+                    isLocked: coordinator.isCardLocked(inspectedCard.id),
+                    showsCloseButton: coordinator.inspectedCardID != nil,
+                    placeTitle: coordinator.placeTitle(for:),
+                    actions: HUDCardInspectorActions(
+                        host: .live(coordinator: coordinator),
+                        copyText: { coordinator.copyClipText(inspectedCard.verbatimText) },
+                        sourceAction: { coordinator.performSourceAction(for: inspectedCard) },
+                        exportOriginal: {
+                            Task { await coordinator.exportOriginal(clipID: inspectedCard.id) }
+                        },
+                        retry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
+                        close: { coordinator.closeCardPreview() },
+                        updateMetadata: { patch in
+                            let targetID = inspectedCard.id
+                            Task { @MainActor in
+                                _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
+                            }
+                        },
+                        editingMetadataChanged: { isEditing in
+                            guard focusModel.isEditingInspectorMetadata != isEditing else { return }
+                            focusModel.isEditingInspectorMetadata = isEditing
+                            if isEditing {
+                                isSearchFocused = false
+                                onRequestKeyFocus()
+                            } else {
+                                onResignTextInput()
+                            }
                         }
-                    },
-                    editingMetadataChanged: { isEditing in
-                        guard focusModel.isEditingInspectorMetadata != isEditing else { return }
-                        focusModel.isEditingInspectorMetadata = isEditing
-                        if isEditing {
-                            isSearchFocused = false
-                            onRequestKeyFocus()
-                        } else {
-                            onResignTextInput()
-                        }
-                    }
+                    )
                 )
-            )
+            }
             .id(inspectedCard.id)
         } else {
             VStack(spacing: 8) {
@@ -1030,16 +1042,18 @@ public struct QuickPeekHUDRootView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             ForEach(records) { record in
-                                HUDRecordRowView(
-                                    record: record,
-                                    isFocused: record.id == targetID,
-                                    placeTitle: coordinator.placeTitle(for:),
-                                    language: lang,
-                                    onFocus: { coordinator.focusHUDCard(id: record.id) },
-                                    onRemovePlace: { ref in
-                                        Task { @MainActor in await coordinator.removePlace(ref, from: record.id) }
-                                    }
-                                )
+                                Pass1Bridge(HUDRecordRowView()) {
+                                    $0.update(
+                                        record: record,
+                                        isFocused: record.id == targetID,
+                                        placeTitle: coordinator.placeTitle(for:),
+                                        language: lang,
+                                        onFocus: { coordinator.focusHUDCard(id: record.id) },
+                                        onRemovePlace: { ref in
+                                            Task { @MainActor in await coordinator.removePlace(ref, from: record.id) }
+                                        }
+                                    )
+                                }
                                 .id(record.id)
                             }
                         }
@@ -1272,14 +1286,16 @@ private struct HUDCardRowView: View {
                     .lineLimit(1)
             }
 
-            HUDPlaceChipStrip(
-                snippetID: card.id,
-                refs: card.places,
-                namespace: .hud,
-                title: actions.placeTitle,
-                language: language,
-                onRemove: actions.removePlace
-            )
+            Pass1Bridge(HUDPlaceChipStrip()) {
+                $0.update(
+                    snippetID: card.id,
+                    refs: card.places,
+                    namespace: .hud,
+                    title: actions.placeTitle,
+                    language: language,
+                    onRemove: actions.removePlace
+                )
+            }
 
             Text(card.verbatimText)
                 .font(card.verbatimText.contains("```") ? .system(size: 11, design: .monospaced) : .system(size: 11.5))

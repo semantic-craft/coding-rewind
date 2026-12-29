@@ -1,282 +1,157 @@
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import CodingRewindCore
-import SwiftUI
 
-@MainActor
-struct SnippetMetadataEditorView: View {
-    let initialDraft: SnippetMetadataDraft
-    let isDisabled: Bool
-    let language: AppLanguage
-    let namespace: AXID.MetadataEditor
-    let onSave: @MainActor (SnippetMetadataPatch) -> Void
-    let onCancel: @MainActor () -> Void
+final class SnippetMetadataEditorView: RewindView {
+    private var original = SnippetMetadataDraft()
+    private var draft = SnippetMetadataDraft()
+    private var language: AppLanguage?
+    private var disabled = false
+    private var onSave: (SnippetMetadataPatch) -> Void = { _ in }
+    private var onCancel: () -> Void = {}
+    private var fields: [RewindField] = []
+    private var colors: [SnippetColor: RewindButton] = [:]
+    private var roles: [SnippetRole: RewindButton] = [:]
+    private let clearColor = RewindButton("") {}
+    private let clearRole = RewindButton("") {}
+    private let save = RewindButton("", role: .primary) {}
+    private let errorLabel = RewindUI.label("", size: 10.5, color: .systemRed, lines: 0)
+    private var patch: SnippetMetadataPatch?
 
-    @State private var draft: SnippetMetadataDraft
-    @FocusState private var focusedField: Field?
-
-    private enum Field: Hashable {
-        case title
-        case session
-        case context
-        case keywords
-        case tags
-    }
-
-    private enum DraftEvaluation {
-        case unchanged
-        case ready(SnippetMetadataPatch)
-        case invalid(String)
-    }
-
-    init(
-        initialDraft: SnippetMetadataDraft,
-        isDisabled: Bool,
-        language: AppLanguage,
-        namespace: AXID.MetadataEditor,
-        onSave: @escaping @MainActor (SnippetMetadataPatch) -> Void,
-        onCancel: @escaping @MainActor () -> Void
-    ) {
-        self.initialDraft = initialDraft
-        self.isDisabled = isDisabled
-        self.language = language
-        self.namespace = namespace
+    func update(initialDraft: SnippetMetadataDraft, isDisabled: Bool, language: AppLanguage,
+                namespace: AXID.MetadataEditor, onSave: @escaping (SnippetMetadataPatch) -> Void,
+                onCancel: @escaping () -> Void) {
         self.onSave = onSave
         self.onCancel = onCancel
-        self._draft = State(initialValue: initialDraft)
+        disabled = isDisabled
+        if self.language == nil {
+            original = initialDraft
+            draft = initialDraft
+        }
+        if self.language != language {
+            self.language = language
+            build(language, namespace)
+        }
+        validate()
     }
 
-    private var evaluation: DraftEvaluation {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if !disabled, let first = fields.first { window?.makeFirstResponder(first) }
+    }
+
+    private func build(_ lang: AppLanguage, _ ids: AXID.MetadataEditor) {
+        identified(ids.container, role: .group)
+        let form = NSStackView.column(spacing: 6)
+        let specs: [(String, String, String, WritableKeyPath<SnippetMetadataDraft, String>)] = [
+            (AppStrings.metadataTitleLabel(in: lang), AppStrings.metadataTitlePlaceholder(in: lang), ids.title, \.title),
+            (AppStrings.metadataSessionLabel(in: lang), AppStrings.metadataSessionPlaceholder(in: lang), ids.session, \.sessionTopic),
+            (AppStrings.metadataContextLabel(in: lang), AppStrings.metadataContextPlaceholder(in: lang), ids.context, \.contextSummary),
+            (AppStrings.metadataKeywordsLabel(in: lang), AppStrings.metadataKeywordsPlaceholder(in: lang), ids.keywords, \.keywordsText),
+            (AppStrings.metadataCustomTagsLabel(in: lang), AppStrings.metadataCustomTagsPlaceholder(in: lang), ids.tags, \.customTagsText)
+        ]
+        fields = specs.map { label, placeholder, id, key in
+            let field = RewindField(placeholder, id: id, label: label)
+            field.stringValue = draft[keyPath: key]
+            field.change = { [weak self] value in
+                self?.draft[keyPath: key] = value
+                self?.validate()
+            }
+            field.submit = { [weak self] in self?.submit() }
+            let heading = RewindUI.caption(label)
+            heading.widthAnchor.constraint(equalToConstant: 62).isActive = true
+            form.appendRow(NSStackView.row([heading, field]))
+            return field
+        }
+
+        let swatches = NSStackView.row([RewindUI.caption(AppStrings.metadataColorLabel(in: lang))])
+        for color in SnippetColor.allCases {
+            let name = AppStrings.snippetColorName(color, in: lang)
+            let button = RewindButton("", help: name) { [weak self] in
+                self?.chooseColor(color)
+            }
+            button.identified(ids.color(color), label: name)
+            button.imagePosition = .imageOnly
+            button.contentTintColor = color.tint
+            button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            colors[color] = button
+            swatches.addArrangedSubview(button)
+        }
+        clearColor.title = AppStrings.metadataClearColorButton(in: lang)
+        clearColor.identified(ids.clearColor, label: AppStrings.metadataClearColorLabel(in: lang))
+        clearColor.invoke = { [weak self] in self?.chooseColor(nil) }
+        swatches.addArrangedSubview(clearColor)
+        swatches.addArrangedSubview(NSView.spring())
+        form.appendRow(swatches)
+
+        clearRole.title = AppStrings.metadataClearColorButton(in: lang)
+        clearRole.identified(ids.clearRole, label: AppStrings.metadataClearRoleLabel(in: lang))
+        clearRole.invoke = { [weak self] in self?.chooseRole(nil) }
+        form.appendRow(NSStackView.row([RewindUI.caption(AppStrings.metadataRoleLabel(in: lang)), clearRole, NSView.spring()]))
+        let choices = NSStackView.row(spacing: 3)
+        choices.distribution = .fillEqually
+        for role in SnippetRole.allCases {
+            let button = RewindButton(AppStrings.snippetRoleName(role, in: lang), id: ids.role(role), role: .chip) { [weak self] in
+                self?.chooseRole(role)
+            }
+            button.font = .systemFont(ofSize: 10, weight: .medium)
+            roles[role] = button
+            choices.addArrangedSubview(button)
+        }
+        form.appendRow(choices)
+        form.appendRow(RewindUI.label(AppStrings.metadataCustomTagsPlaceHint(in: lang), size: 10, color: .secondaryLabelColor, lines: 0))
+        form.appendRow(errorLabel.identified(ids.error))
+        let cancel = RewindButton(AppStrings.cancelButton(in: lang), id: ids.cancel, role: .secondary) { [weak self] in
+            self?.onCancel()
+        }
+        save.title = AppStrings.metadataSaveButton(in: lang)
+        save.identified(ids.save)
+        save.invoke = { [weak self] in self?.submit() }
+        form.appendRow(NSStackView.row([NSView.spring(), cancel, save]))
+        install(form.surface())
+    }
+
+    private func chooseColor(_ color: SnippetColor?) {
+        draft.color = draft.color == color ? nil : color
+        validate()
+    }
+
+    private func chooseRole(_ role: SnippetRole?) {
+        draft.role = draft.role == role ? nil : role
+        validate()
+    }
+
+    private func validate() {
+        guard let language else { return }
+        for field in fields { field.isEnabled = !disabled }
+        for (color, button) in colors {
+            button.isEnabled = !disabled
+            let selected = draft.color == color
+            button.image = NSImage(systemSymbolName: selected ? "checkmark.circle.fill" : "circle.fill", accessibilityDescription: nil)
+            button.select(selected)
+        }
+        for (role, button) in roles {
+            button.isEnabled = !disabled
+            button.select(role == draft.role, tint: role.tint)
+        }
+        clearColor.isHidden = draft.color == nil
+        clearRole.isHidden = draft.role == nil
+        clearColor.isEnabled = !disabled
+        clearRole.isEnabled = !disabled
         do {
-            if let patch = try draft.diffPatch(against: initialDraft) {
-                return .ready(patch)
-            }
-            return .unchanged
-        } catch let error as RewindError {
-            return .invalid(error.localizedDescription(in: language))
+            patch = try draft.diffPatch(against: original)
+            errorLabel.isHidden = true
         } catch {
-            return .invalid(error.localizedDescription)
+            patch = nil
+            errorLabel.stringValue = (error as? RewindError)?.localizedDescription(in: language) ?? error.localizedDescription
+            errorLabel.isHidden = false
         }
-    }
-
-    private var hasChanges: Bool {
-        if case .ready = evaluation {
-            return true
-        }
-        return false
-    }
-
-    var body: some View {
-        let currentEvaluation = evaluation
-        VStack(alignment: .leading, spacing: 6) {
-            fieldRow(
-                label: AppStrings.metadataTitleLabel(in: language),
-                placeholder: AppStrings.metadataTitlePlaceholder(in: language),
-                text: $draft.title,
-                field: .title,
-                identifier: namespace.title
-            )
-            fieldRow(
-                label: AppStrings.metadataSessionLabel(in: language),
-                placeholder: AppStrings.metadataSessionPlaceholder(in: language),
-                text: $draft.sessionTopic,
-                field: .session,
-                identifier: namespace.session
-            )
-            fieldRow(
-                label: AppStrings.metadataContextLabel(in: language),
-                placeholder: AppStrings.metadataContextPlaceholder(in: language),
-                text: $draft.contextSummary,
-                field: .context,
-                identifier: namespace.context
-            )
-            fieldRow(
-                label: AppStrings.metadataKeywordsLabel(in: language),
-                placeholder: AppStrings.metadataKeywordsPlaceholder(in: language),
-                text: $draft.keywordsText,
-                field: .keywords,
-                identifier: namespace.keywords
-            )
-            fieldRow(
-                label: AppStrings.metadataCustomTagsLabel(in: language),
-                placeholder: AppStrings.metadataCustomTagsPlaceholder(in: language),
-                text: $draft.customTagsText,
-                field: .tags,
-                identifier: namespace.tags
-            )
-            colorSelectorRow
-            roleSelectorRow
-
-            Text(AppStrings.metadataCustomTagsPlaceHint(in: language))
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if case .invalid(let errorMessage) = currentEvaluation {
-                Text(errorMessage)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Color.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(namespace.error)
-            }
-
-            HStack(spacing: 8) {
-                Spacer(minLength: 4)
-                Button(AppStrings.cancelButton(in: language), action: onCancel)
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(namespace.cancel)
-                Button(AppStrings.metadataSaveButton(in: language), action: submit)
-                    .buttonStyle(RewindLaunchButtonStyle())
-                    .disabled(isDisabled || !hasChanges)
-                    .accessibilityIdentifier(namespace.save)
-            }
-            .padding(.top, 2)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.primary.opacity(0.04))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                }
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(namespace.container)
-        .onAppear {
-            focusedField = .title
-        }
-    }
-
-    private func fieldRow(
-        label: String,
-        placeholder: String,
-        text: Binding<String>,
-        field: Field,
-        identifier: String
-    ) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 60, alignment: .leading)
-                .lineLimit(1)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5))
-                .disabled(isDisabled)
-                .focused($focusedField, equals: field)
-                .onSubmit(submit)
-                .accessibilityLabel(label)
-                .accessibilityIdentifier(identifier)
-        }
-    }
-
-    private var colorSelectorRow: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Text(AppStrings.metadataColorLabel(in: language))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 60, alignment: .leading)
-                .lineLimit(1)
-            HStack(spacing: 8) {
-                ForEach(SnippetColor.allCases, id: \.self) { color in
-                    let isSelected = draft.color == color
-                    Button {
-                        draft.color = isSelected ? nil : color
-                    } label: {
-                        Circle()
-                            .fill(color.displayColor)
-                            .frame(width: 14, height: 14)
-                            .overlay {
-                                if isSelected {
-                                    Circle()
-                                        .strokeBorder(Color.primary, lineWidth: 1.5)
-                                        .padding(-2.5)
-                                }
-                            }
-                            .frame(width: 20, height: 20)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isDisabled)
-                    .accessibilityLabel(AppStrings.snippetColorName(color, in: language))
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier(namespace.color(color))
-                    .help(AppStrings.snippetColorName(color, in: language))
-                }
-                if draft.color != nil {
-                    Button(AppStrings.metadataClearColorButton(in: language)) {
-                        draft.color = nil
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .disabled(isDisabled)
-                    .accessibilityLabel(AppStrings.metadataClearColorLabel(in: language))
-                    .accessibilityIdentifier(namespace.clearColor)
-                }
-            }
-            Spacer(minLength: 4)
-        }
-    }
-
-    private var roleSelectorRow: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Text(AppStrings.metadataRoleLabel(in: language))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 60, alignment: .leading)
-                .lineLimit(1)
-            HStack(spacing: 5) {
-                ForEach(SnippetRole.allCases, id: \.self) { role in
-                    let isSelected = draft.role == role
-                    Button {
-                        draft.role = isSelected ? nil : role
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: role.symbolName)
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(AppStrings.snippetRoleName(role, in: language))
-                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(isSelected ? role.displayColor : Color.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule().fill(isSelected ? role.displayColor.opacity(0.16) : Color.primary.opacity(0.05))
-                        )
-                        .overlay {
-                            if isSelected {
-                                Capsule().strokeBorder(role.displayColor.opacity(0.45), lineWidth: 1)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isDisabled)
-                    .accessibilityLabel(AppStrings.snippetRoleName(role, in: language))
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier(namespace.role(role))
-                }
-                if draft.role != nil {
-                    Button(AppStrings.metadataClearColorButton(in: language)) {
-                        draft.role = nil
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .disabled(isDisabled)
-                    .accessibilityLabel(AppStrings.metadataClearRoleLabel(in: language))
-                    .accessibilityIdentifier(namespace.clearRole)
-                }
-            }
-            Spacer(minLength: 4)
-        }
+        save.isEnabled = !disabled && patch != nil
     }
 
     private func submit() {
-        guard !isDisabled, case .ready(let patch) = evaluation else { return }
+        guard !disabled, let patch else { return }
         onSave(patch)
     }
 }

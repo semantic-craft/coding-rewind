@@ -3,8 +3,6 @@
 import AppKit
 import CodingRewindCore
 import Observation
-import SwiftUI
-import UniformTypeIdentifiers
 
 package enum AccessibilityGuideLayout {
     package static let panelSize = CGSize(width: 368, height: 500)
@@ -139,13 +137,8 @@ package enum AccessibilityGuideStrings {
             : "No restart needed. Select text in ChatGPT, Antigravity, or Gemini to see the floating stash capsule."
     }
 
-    static func dragTileHint(isOverridePane: Bool, in language: AppLanguage) -> String {
-        switch (language, isOverridePane) {
-        case (.zhHans, true): "点 + → Choose App… 时，可直接把这个图标拖进选文件框"
-        case (.zhHans, false): "按住拖动图标，直接放进左侧系统设置列表"
-        case (.en, true): "Click + → Choose App…, then drag this icon into the file picker"
-        case (.en, false): "Drag this icon directly into the Accessibility list"
-        }
+    static func dragTileHint(in language: AppLanguage) -> String {
+        language == .zhHans ? "按住拖动图标，放进系统设置列表" : "Drag this icon into the Accessibility list"
     }
 
     static func dragBadge(in language: AppLanguage) -> String {
@@ -158,8 +151,8 @@ package enum AccessibilityGuideStrings {
 
     static func step1Detail(in language: AppLanguage) -> String {
         language == .zhHans
-            ? "选 Recently Requested（最近请求）→ Coding Rewind；若未出现，选 Choose App… 再把下方图标拖进去。"
-            : "Pick Recently Requested → Coding Rewind, or Choose App… and drop the icon below into the file dialog."
+            ? "在「最近请求」中选 Coding Rewind。未列出时，点「选取 App…」，按 ⌘⇧G 输入应用路径。"
+            : "Select Coding Rewind in Recently Requested. If missing, use Choose App… and press ⌘⇧G to enter the app path."
     }
 
     static func step2Title(in language: AppLanguage) -> String {
@@ -173,13 +166,13 @@ package enum AccessibilityGuideStrings {
     }
 
     static func step3Title(in language: AppLanguage) -> String {
-        language == .zhHans ? "逐行点亮锁图标并用 Touch ID 确认" : "Unlock Review Rows & Authenticate"
+        language == .zhHans ? "逐项确认并授权" : "Review and Authorize"
     }
 
     static func step3Detail(in language: AppLanguage) -> String {
         language == .zhHans
-            ? "在系统确认页依次点击每行锁图标后完成指纹/密码验证，几百毫秒内自动生效。"
-            : "Click each lock icon in the review sheet and confirm with Touch ID or your password."
+            ? "向下滚动，逐行点「好」，再点「允许系统与 App 保护覆盖」，用触控 ID 或密码确认。"
+            : "Scroll down and click OK for each warning. Click Allow and confirm with Touch ID or your password."
     }
 
     static func openSettingsButton(in language: AppLanguage) -> String {
@@ -333,9 +326,8 @@ public final class AccessibilityGuidePanelController: NSObject, NSWindowDelegate
             },
             onClose: { [weak self] in self?.close() }
         )
-        let hosting = NSHostingView(rootView: view)
-        hosting.frame = NSRect(origin: .zero, size: size)
-        created.contentView = hosting
+        view.frame = NSRect(origin: .zero, size: size)
+        created.contentView = view
         panel = created
         return created
     }
@@ -392,257 +384,140 @@ public final class AccessibilityGuidePanelController: NSObject, NSWindowDelegate
 }
 
 @MainActor
-public struct AccessibilityGuideView: View {
-    @Bindable public var model: AccessibilityGuideModel
+public final class AccessibilityGuideView: NSView {
+    private typealias Strings = AccessibilityGuideStrings
+    public let model: AccessibilityGuideModel
     public let onOpenSettings: @MainActor () -> Void
     public let onResetApproval: @MainActor () -> Void
     public let onRevealInFinder: @MainActor () -> Void
     public let onClose: @MainActor () -> Void
 
-    @State private var isDraggingTile = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    public init(
-        model: AccessibilityGuideModel,
-        onOpenSettings: @escaping @MainActor () -> Void,
-        onResetApproval: @escaping @MainActor () -> Void,
-        onRevealInFinder: @escaping @MainActor () -> Void,
-        onClose: @escaping @MainActor () -> Void
-    ) {
+    public init(model: AccessibilityGuideModel,
+                onOpenSettings: @escaping @MainActor () -> Void,
+                onResetApproval: @escaping @MainActor () -> Void,
+                onRevealInFinder: @escaping @MainActor () -> Void,
+                onClose: @escaping @MainActor () -> Void) {
         self.model = model
         self.onOpenSettings = onOpenSettings
         self.onResetApproval = onResetApproval
         self.onRevealInFinder = onRevealInFinder
         self.onClose = onClose
+        super.init(frame: .init(origin: .zero, size: AccessibilityGuideLayout.panelSize))
+        refresh()
     }
 
-    private var lang: AppLanguage { model.language }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(AccessibilityGuideStrings.badgeTitle(isOverridePane: model.isOverridePane, in: lang))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-
-                Spacer()
-
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(model.isTrusted ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(
-                        model.isTrusted
-                            ? AccessibilityGuideStrings.grantedStatus(in: lang)
-                            : AccessibilityGuideStrings.waitingStatus(in: lang)
-                    )
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(model.isTrusted ? Color.green : Color.secondary)
+    private func refresh() {
+        let (lang, trusted) = withObservationTracking {
+            (model.language, model.isTrusted)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.refresh() }
+        }
+        let modern = model.isOverridePane
+        let badge = RewindUI.label(Strings.badgeTitle(isOverridePane: modern, in: lang),
+                                   size: 11, weight: .semibold, color: .controlAccentColor)
+        let status = trusted ? Strings.grantedStatus(in: lang) : Strings.waitingStatus(in: lang)
+        let top = NSStackView.row([badge, NSView.spring(),
+                                   RewindUI.symbol("circle.fill", size: 7, color: trusted ? .systemGreen : .systemOrange),
+                                   RewindUI.caption(status)])
+        let stack = NSStackView.column([top], spacing: 10)
+        if trusted {
+            let headline = RewindUI.label(Strings.grantedHeadline(in: lang), size: 18, weight: .semibold)
+            headline.alignment = .center
+            let detail = RewindUI.label(Strings.grantedDetail(in: lang), size: 12.5, color: .secondaryLabelColor, lines: 0)
+            detail.alignment = .center
+            let done = RewindButton(Strings.doneButton(in: lang), role: .primary, action: onClose)
+            let above = NSView.spring()
+            let below = NSView.spring()
+            let left = NSView.spring()
+            let right = NSView.spring()
+            stack.appendRow(above)
+            stack.appendRow(RewindUI.symbol("checkmark.seal.fill", size: 46, color: .systemGreen))
+            stack.appendRow(headline)
+            stack.appendRow(detail)
+            stack.appendRow(NSStackView.row([left, done, right]))
+            stack.appendRow(below)
+            above.heightAnchor.constraint(equalTo: below.heightAnchor).isActive = true
+            left.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        } else {
+            stack.appendRow(RewindUI.label(Strings.headerTitle(isOverridePane: modern, in: lang),
+                                          size: 15, weight: .semibold, lines: 0))
+            stack.appendRow(RewindUI.label(Strings.headerSubtitle(isOverridePane: modern, in: lang),
+                                          color: .secondaryLabelColor, lines: 0))
+            if modern {
+                let steps = [(Strings.step1Title(in: lang), Strings.step1Detail(in: lang)),
+                             (Strings.step2Title(in: lang), Strings.step2Detail(in: lang)),
+                             (Strings.step3Title(in: lang), Strings.step3Detail(in: lang))]
+                for (index, step) in steps.enumerated() {
+                    let number = RewindUI.symbol("\(index + 1).circle.fill", size: 17)
+                    let description = NSStackView.column([
+                        RewindUI.label(step.0, size: 12, weight: .semibold, lines: 0),
+                        RewindUI.label(step.1, size: 11, color: .secondaryLabelColor, lines: 0)
+                    ], spacing: 3)
+                    let row = NSStackView.row([number, description], spacing: 8)
+                    row.alignment = .top
+                    stack.appendRow(row.surface(.controlBackgroundColor, opacity: 0.85))
                 }
-            }
-            .padding(.top, 14)
-
-            if model.isTrusted {
-                grantedView
+                let path = RewindUI.label(model.appBundleURL.path, size: 11, color: .secondaryLabelColor, selectable: true)
+                path.lineBreakMode = .byTruncatingMiddle
+                stack.appendRow(path)
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(AccessibilityGuideStrings.headerTitle(isOverridePane: model.isOverridePane, in: lang))
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(AccessibilityGuideStrings.headerSubtitle(isOverridePane: model.isOverridePane, in: lang))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if model.isOverridePane {
-                    VStack(alignment: .leading, spacing: 8) {
-                        stepRow(
-                            number: "1",
-                            title: AccessibilityGuideStrings.step1Title(in: lang),
-                            detail: AccessibilityGuideStrings.step1Detail(in: lang),
-                            pillText: "+  →  Recently Requested"
-                        )
-                        stepRow(
-                            number: "2",
-                            title: AccessibilityGuideStrings.step2Title(in: lang),
-                            detail: AccessibilityGuideStrings.step2Detail(in: lang),
-                            pillText: "Override System Protections"
-                        )
-                        stepRow(
-                            number: "3",
-                            title: AccessibilityGuideStrings.step3Title(in: lang),
-                            detail: AccessibilityGuideStrings.step3Detail(in: lang),
-                            pillText: "🔒 → Touch ID"
-                        )
-                    }
-                }
-
-                draggableAppTile
-
-                Spacer(minLength: 0)
-
-                Divider()
-
-                HStack(spacing: 8) {
-                    Button(AccessibilityGuideStrings.openSettingsButton(in: lang), action: onOpenSettings)
-                        .rewindButtonRole(.primary)
-                        .controlSize(.small)
-                    Button(AccessibilityGuideStrings.revealInFinderButton(in: lang), action: onRevealInFinder)
-                        .rewindButtonRole(.secondary)
-                        .controlSize(.small)
-                    Spacer(minLength: 0)
-                    Button(AccessibilityGuideStrings.resetApprovalButton(in: lang), action: onResetApproval)
-                        .rewindButtonRole(.toolbar)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                stack.appendRow(GuideDragTile(url: model.appBundleURL, language: lang))
             }
+            stack.appendRow(NSView.spring())
+            stack.appendRow(RewindUI.divider())
+            stack.appendRow(NSStackView.row([
+                RewindButton(Strings.openSettingsButton(in: lang), role: .primary, action: onOpenSettings),
+                RewindButton(Strings.revealInFinderButton(in: lang), role: .secondary, action: onRevealInFinder),
+                NSView.spring(), RewindButton(Strings.resetApprovalButton(in: lang), action: onResetApproval)
+            ]))
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 14)
-        .frame(
-            width: AccessibilityGuideLayout.panelSize.width,
-            height: AccessibilityGuideLayout.panelSize.height,
-            alignment: .topLeading
-        )
-        .background(Color(nsColor: .windowBackgroundColor))
-        .environment(\.locale, lang.locale)
+        let container = NSView()
+        container.pin(stack, inset: 15)
+        subviews.forEach { $0.removeFromSuperview() }
+        let effect = NSVisualEffectView.backdrop(container, material: .windowBackground)
+        pin(effect)
+        // Keep the full-size content view clear of the utility window's close button.
+        stack.edgeInsets = .init(top: 10, left: 0, bottom: 0, right: 0)
+    }
+}
+
+private final class GuideDragTile: NSView, NSDraggingSource {
+    let url: URL
+    let icon: NSImage
+
+    init(url: URL, language: AppLanguage) {
+        self.url = url
+        icon = NSWorkspace.shared.icon(forFile: url.path)
+        super.init(frame: .zero)
+        let image = NSImageView(image: icon)
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        image.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        let description = NSStackView.column([
+            RewindUI.label(url.lastPathComponent, size: 12.5, weight: .semibold),
+            RewindUI.label(AccessibilityGuideStrings.dragTileHint(in: language), color: .secondaryLabelColor, lines: 0)
+        ], spacing: 3)
+        let badge = RewindUI.caption(AccessibilityGuideStrings.dragBadge(in: language))
+        pin(NSStackView.row([image, description, badge]).surface(.controlAccentColor, opacity: 0.09))
+        setAccessibilityHelp(url.path)
     }
 
-    private var grantedView: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 46))
-                .foregroundStyle(Color.green)
-            Text(AccessibilityGuideStrings.grantedHeadline(in: lang))
-                .font(.system(size: 18, weight: .semibold))
-            Text(AccessibilityGuideStrings.grantedDetail(in: lang))
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
-            Button(AccessibilityGuideStrings.doneButton(in: lang), action: onClose)
-                .rewindButtonRole(.primary)
-                .padding(.top, 6)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let point = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: point.x - 19, y: point.y - 19, width: 38, height: 38), contents: icon)
+        beginDraggingSession(with: [item], event: event, source: self)
     }
 
-    private func stepRow(number: String, title: String, detail: String, pillText: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Text(number)
-                .font(.system(size: 11, weight: .bold).monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.accentColor))
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer(minLength: 0)
-                }
-                Text(pillText)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(0.11)))
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 9)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                }
-        )
-    }
-
-    private var draggableAppTile: some View {
-        let appURL = model.appBundleURL
-        let appName = appURL.lastPathComponent.isEmpty ? "CodingRewind.app" : appURL.lastPathComponent
-        let iconImage = NSWorkspace.shared.icon(forFile: appURL.path)
-
-        return HStack(spacing: 10) {
-            Image(nsImage: iconImage)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 38, height: 38)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 3, y: 1)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(appName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Text(AccessibilityGuideStrings.dragBadge(in: lang))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                }
-                Text(AccessibilityGuideStrings.dragTileHint(isOverridePane: model.isOverridePane, in: lang))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 2)
-
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.accentColor.opacity(isDraggingTile ? 0.14 : 0.06))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(
-                            Color.accentColor.opacity(0.45),
-                            style: StrokeStyle(lineWidth: 1.25, dash: [5, 3])
-                        )
-                }
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .onDrag {
-            isDraggingTile = true
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                isDraggingTile = false
-            }
-            let provider = NSItemProvider(item: appURL as NSURL, typeIdentifier: UTType.fileURL.identifier)
-            provider.suggestedName = appName
-            return provider
-        } preview: {
-            HStack(spacing: 8) {
-                Image(nsImage: iconImage)
-                    .resizable()
-                    .frame(width: 28, height: 28)
-                Text(appName)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        }
-        .help(appURL.path)
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
     }
 }

@@ -334,14 +334,16 @@ private struct LibraryBentoCardView: View {
 
             HStack(spacing: 6) {
                 if !item.places.isEmpty {
-                    HUDPlaceChipStrip(
-                        snippetID: item.id,
-                        refs: item.places,
-                        namespace: .libraryCard,
-                        title: placeTitle,
-                        language: language
-                    ) { ref in
-                        onIntent(.removePlace(clipID: item.id, ref: ref))
+                    Pass1Bridge(HUDPlaceChipStrip()) {
+                        $0.update(
+                            snippetID: item.id,
+                            refs: item.places,
+                            namespace: .libraryCard,
+                            title: placeTitle,
+                            language: language
+                        ) { ref in
+                            onIntent(.removePlace(clipID: item.id, ref: ref))
+                        }
                     }
                 } else if isInbox && !item.suggestedPlaces.isEmpty {
                     ForEach(item.suggestedPlaces.prefix(2), id: \.self) { candidate in

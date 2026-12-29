@@ -200,14 +200,16 @@ private struct LibraryTimelineStepView: View {
                             .font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                     if !clip.places.isEmpty {
-                        HUDPlaceChipStrip(
-                            snippetID: clip.id,
-                            refs: clip.places,
-                            namespace: .libraryCard,
-                            title: placeTitle,
-                            language: language
-                        ) { ref in
-                            onIntent(.removePlace(clipID: clip.id, ref: ref))
+                        Pass1Bridge(HUDPlaceChipStrip()) {
+                            $0.update(
+                                snippetID: clip.id,
+                                refs: clip.places,
+                                namespace: .libraryCard,
+                                title: placeTitle,
+                                language: language
+                            ) { ref in
+                                onIntent(.removePlace(clipID: clip.id, ref: ref))
+                            }
                         }
                     }
                     Text(previewText)

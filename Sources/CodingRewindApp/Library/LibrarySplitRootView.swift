@@ -158,7 +158,9 @@ struct LibrarySplitRootView: View {
                             coordinator.dismissConversationDraft()
                         }
                     }
-                HUDConversationDraftView(coordinator: coordinator, draft: draft, language: language, onCommand: onCommand)
+                Pass1Bridge(HUDConversationDraftView(), fill: true) {
+                    $0.update(coordinator: coordinator, draft: draft, language: language, onCommand: onCommand)
+                }
                     .padding(20)
                     .frame(maxWidth: 680, maxHeight: 460)
                     .background(
@@ -180,7 +182,9 @@ struct LibrarySplitRootView: View {
         if hasPicker || hasDelete || hasDock {
             VStack(spacing: 8) {
                 if hasPicker {
-                    HUDPlacePickerView(coordinator: coordinator, language: language)
+                    Pass1Bridge(HUDPlacePickerView()) {
+                        $0.update(coordinator: coordinator, language: language)
+                    }
                 }
                 if let pending = coordinator.pendingDeleteConfirmation {
                     LibraryDeleteConfirmBar(

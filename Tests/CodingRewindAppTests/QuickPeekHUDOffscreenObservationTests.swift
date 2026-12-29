@@ -531,6 +531,44 @@ extension AppShortcutsTests {
         #expect(!harness.coordinator.checkedCardIDs.contains("rw-space-card"))
     }
 
+    @Test func quickPeekHUDProjectFormsPreserveFocusAndRejectEmptyPlaceNames() async throws {
+        let harness = try HUDOffscreenHarness.make()
+        defer { harness.tearDown() }
+        try await harness.triggerHotStreamRefresh(id: "rw-project", verbatimText: "Place this clip")
+        let panel = harness.panel
+        panel.presentAndFocus()
+        try await settleAutoreleaseAndRunLoop()
+        let content = try #require(panel.contentView)
+        #expect(pressAccessibilityElement(identifier: "hud.place.create", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        let title = try #require(WorkspaceKeyInput.findEditableTextField(in: content, matchingIdentifier: "hud.createPlace.title"))
+        let input = try #require(title.currentEditor() as? NSTextView)
+        #expect(panel.firstResponder === input)
+        input.insertText("Summer Reading", replacementRange: input.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(hasAccessibilityText("#project/summer-reading", in: panel))
+        #expect(pressAccessibilityElement(identifier: "hud.createPlace.cancel", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        #expect(!hasAccessibilityIdentifier("hud.createPlace", in: panel))
+        #expect(harness.coordinator.openPlacePicker(for: "rw-project"))
+        try await settleAutoreleaseAndRunLoop()
+        let query = try #require(WorkspaceKeyInput.findEditableTextField(in: content, matchingIdentifier: "hud.placePicker.field"))
+        let fieldEditor = try #require(query.currentEditor() as? NSTextView)
+        fieldEditor.insertText("Reading", replacementRange: fieldEditor.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(harness.coordinator.placePicker?.query == "Reading")
+        #expect(hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
+        #expect(pressAccessibilityElement(identifier: "hud.placePicker.toggleOptions", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        #expect(hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
+        #expect(hasAccessibilityIdentifier("hud.placePicker.externalRef", in: panel))
+        fieldEditor.selectAll(nil)
+        fieldEditor.insertText(" ", replacementRange: fieldEditor.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(!hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
+        #expect(!hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
+    }
+
     @Test func quickPeekHUDShowsPlaceChipsSectionsMapAndPickerInsideTheNonActivatingPanel() async throws {
         let harness = try HUDOffscreenHarness.make()
         defer { harness.tearDown() }

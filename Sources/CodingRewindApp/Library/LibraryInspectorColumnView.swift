@@ -65,18 +65,21 @@ struct LibraryInspectorColumnView: View {
                                 .font(item.isCodeDominant ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
                                 .lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10).librarySurface(borderOpacity: 0.08)
                         }
-                        ClipProvenanceSectionView(
-                            detailState: detailState,
-                            sessionID: item.sourceLocator?.sessionID ?? resolvedDetail?.context?.sessionID,
-                            fallbackPrompt: item.precedingPromptEyebrow,
-                            fullExcerptText: nil,
-                            isTurnsExpanded: $isTurnsExpanded,
-                            language: language,
-                            namespace: .libraryInspector,
-                            style: .libraryBoxed,
-                            onCopySessionID: actions.host.copySessionID,
-                            onRetry: { actions.retryDetail(item.id) }
-                        )
+                        Pass1Bridge(ClipProvenanceSectionView()) {
+                            $0.update(
+                                detailState: detailState,
+                                sessionID: item.sourceLocator?.sessionID ?? resolvedDetail?.context?.sessionID,
+                                fallbackPrompt: item.precedingPromptEyebrow,
+                                fullExcerptText: nil,
+                                isTurnsExpanded: isTurnsExpanded,
+                                onExpansionChange: { isTurnsExpanded = $0 },
+                                language: language,
+                                namespace: .libraryInspector,
+                                style: .libraryBoxed,
+                                onCopySessionID: actions.host.copySessionID,
+                                onRetry: { actions.retryDetail(item.id) }
+                            )
+                        }
                         LibraryInspectorNotesSection(itemID: item.id, notes: resolvedDetail?.notes ?? [], isLocked: isLocked, draftNoteText: $draftNoteText, language: language, onIntent: actions.dispatchIntent)
                         if !item.resolvedLinks.isEmpty {
                             LibraryInspectorKnowledgeLinksSection(
@@ -158,19 +161,21 @@ private struct LibraryInspectorHeaderSection: View {
                 .help(AppStrings.libraryEditMetadataHelp(in: language))
             }
             if isEditingMetadata {
-                SnippetMetadataEditorView(
-                    initialDraft: SnippetMetadataDraft(item: item),
-                    isDisabled: isLocked,
-                    language: language,
-                    namespace: .libraryInspector,
-                    onSave: { patch in
-                        actions.dispatchIntent(.updateMetadata(clipID: item.id, patch: patch))
-                        isEditingMetadata = false
-                    },
-                    onCancel: {
-                        isEditingMetadata = false
-                    }
-                )
+                Pass1Bridge(SnippetMetadataEditorView()) {
+                    $0.update(
+                        initialDraft: SnippetMetadataDraft(item: item),
+                        isDisabled: isLocked,
+                        language: language,
+                        namespace: .libraryInspector,
+                        onSave: { patch in
+                            actions.dispatchIntent(.updateMetadata(clipID: item.id, patch: patch))
+                            isEditingMetadata = false
+                        },
+                        onCancel: {
+                            isEditingMetadata = false
+                        }
+                    )
+                }
             } else if hasMetadataLines {
                 VStack(alignment: .leading, spacing: 4) {
                     if let sessionTopic = item.sessionTopic, !sessionTopic.isEmpty {
@@ -233,14 +238,16 @@ private struct LibraryInspectorHeaderSection: View {
                 Text(AppStrings.snippetStatusBadge(item.status, in: language)).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                HUDPlaceChipStrip(
-                    snippetID: item.id,
-                    refs: item.places,
-                    namespace: .libraryInspector,
-                    title: placeTitle,
-                    language: language
-                ) { ref in
-                    actions.dispatchIntent(.removePlace(clipID: item.id, ref: ref))
+                Pass1Bridge(HUDPlaceChipStrip()) {
+                    $0.update(
+                        snippetID: item.id,
+                        refs: item.places,
+                        namespace: .libraryInspector,
+                        title: placeTitle,
+                        language: language
+                    ) { ref in
+                        actions.dispatchIntent(.removePlace(clipID: item.id, ref: ref))
+                    }
                 }
                 Spacer(minLength: 4)
                 Button(AppStrings.libraryChoosePlaceButton(in: language)) { actions.dispatchIntent(.openPlacePicker(clipIDs: [item.id])) }

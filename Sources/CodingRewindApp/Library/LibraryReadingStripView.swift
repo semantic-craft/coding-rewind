@@ -293,15 +293,17 @@ private struct LibraryReadingStripRowView: View {
                     .accessibilityIdentifier(AXID.Library.readingStripExpanded(item.id, scopeID: scopeID))
 
                 if !item.places.isEmpty {
-                    HUDPlaceChipStrip(
-                        snippetID: item.id,
-                        refs: item.places,
-                        namespace: .libraryCard,
-                        scopeID: scopeID,
-                        title: placeTitle,
-                        language: language
-                    ) { ref in
-                        onIntent(.removePlace(clipID: item.id, ref: ref))
+                    Pass1Bridge(HUDPlaceChipStrip()) {
+                        $0.update(
+                            snippetID: item.id,
+                            refs: item.places,
+                            namespace: .libraryCard,
+                            scopeID: scopeID,
+                            title: placeTitle,
+                            language: language
+                        ) { ref in
+                            onIntent(.removePlace(clipID: item.id, ref: ref))
+                        }
                     }
                 }
 
