@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 import AppKit
-import CodingRewindCore
 import Foundation
 import os
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
+@testable import CodingRewindCore
 @testable import KeyboardShortcuts
 
 private final class LibraryWindowMockURLProtocol: URLProtocol {
@@ -412,70 +411,23 @@ private func isLibraryAXEnabled(identifier: String, in root: Any) -> Bool? {
 }
 
 @MainActor
-@discardableResult
 private func setLibraryAXTextValue(_ value: String, identifier: String, in window: NSWindow) -> Bool {
     var visited: Set<ObjectIdentifier> = []
-    guard let element = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) else {
+    guard let field = findLibraryAXElement(identifier: identifier, in: window, visited: &visited) as? NSTextField else {
         return false
     }
-    let resolvedField = (element as? NSTextField) ?? ((element as? NSCell)?.controlView as? NSTextField)
-    if let field = resolvedField {
-        _ = window.makeFirstResponder(field)
-        drainLibraryRunLoop(0.02)
-        if let editor = field.currentEditor() as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainLibraryRunLoop(0.02)
-            return true
-        }
-        field.setAccessibilityValue(value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    if let ax = element as? any NSAccessibilityProtocol {
-        ax.setAccessibilityFocused(true)
-        drainLibraryRunLoop(0.02)
-        if let editor = window.firstResponder as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainLibraryRunLoop(0.02)
-            return true
-        }
-        ax.setAccessibilityValue(value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    let focusSel = NSSelectorFromString("setAccessibilityFocused:")
-    if (element as AnyObject).responds(to: focusSel) {
-        _ = (element as AnyObject).perform(focusSel, with: NSNumber(value: true))
-        drainLibraryRunLoop(0.02)
-    }
-    if let editor = window.firstResponder as? NSTextView {
-        editor.string = value
-        editor.didChangeText()
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    let setSel = NSSelectorFromString("setAccessibilityValue:")
-    if (element as AnyObject).responds(to: setSel) {
-        _ = (element as AnyObject).perform(setSel, with: value)
-        drainLibraryRunLoop(0.02)
-        return true
-    }
-    return false
+    let edited = editTextField(field, in: window, value: value)
+    drainLibraryRunLoop(0.02)
+    return edited
 }
 
 @MainActor
-private func firstEditableLibraryField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstEditableLibraryField(in: subview) {
-            return match
-        }
-    }
-    return nil
+private func focusLibrarySearch(in window: NSWindow) throws {
+    let root = try #require(window.contentView as? LibrarySplitRootView)
+    let search = try #require(root.editableField(AXID.Library.searchField))
+    try #require(window.makeFirstResponder(search))
+    let editor = try #require(search.currentEditor() as? NSTextView)
+    #expect(window.firstResponder === editor)
 }
 
 extension AppShortcutsTests {
@@ -493,7 +445,7 @@ extension AppShortcutsTests {
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
-            let dir = repoRoot.appendingPathComponent(".build/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
+            let dir = repoRoot.appendingPathComponent(".test-data/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir
         }
@@ -606,7 +558,10 @@ extension AppShortcutsTests {
             )
         }
 
-        private func makeSeededServer(now: Date = Date()) throws -> (
+        private func makeSeededServer(
+            now: Date = Date(),
+            chatExcerpt: String = "Hot ChatGPT excerpt inheriting session place."
+        ) throws -> (
             server: LibraryWindowMockServer,
             projectRef: PlaceRef,
             topicRef: PlaceRef
@@ -636,7 +591,7 @@ extension AppShortcutsTests {
                 ),
                 "clip-hot-chatgpt": MemoWireDTO(
                     name: "memos/clip-hot-chatgpt",
-                    content: "#rewind/ready #source/chatgpt\n\n> **Title:** ChatGPT Hot Unplaced\n> **Source:** [ChatGPT](https://chatgpt.com/c/sess-shared) · \(hotChatISO)\n\nHot ChatGPT excerpt inheriting session place.",
+                    content: "#rewind/ready #source/chatgpt\n\n> **Title:** ChatGPT Hot Unplaced\n> **Source:** [ChatGPT](https://chatgpt.com/c/sess-shared) · \(hotChatISO)\n\n\(chatExcerpt)",
                     createTime: hotChatISO
                 ),
                 "clip-hot-gemini": MemoWireDTO(
@@ -685,7 +640,8 @@ extension AppShortcutsTests {
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
-            #expect(window.contentView is NSHostingView<LibrarySplitRootView>)
+            weak var mountedRoot = window.contentView as? LibrarySplitRootView
+            #expect(mountedRoot != nil)
             #expect(!(window.firstResponder is NSTextView))
             #expect(window.firstResponder == nil || window.firstResponder === window)
 
@@ -693,22 +649,28 @@ extension AppShortcutsTests {
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
+            #expect(mountedRoot == nil)
             #expect(window.contentView?.subviews.isEmpty == true)
 
             harness.controller.presentAndFocus()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
+            mountedRoot = window.contentView as? LibrarySplitRootView
+            #expect(mountedRoot != nil)
+            try focusLibrarySearch(in: window)
 
             window.close()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == false)
             #expect(!window.isVisible)
+            #expect(mountedRoot == nil)
 
             harness.controller.presentAndFocus()
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
+            #expect(window.contentView is LibrarySplitRootView)
         }
 
         @Test("Three-pane scope switching updates visibleItems and preserves non-nil inspectedItem across all non-empty scopes")
@@ -831,17 +793,7 @@ extension AppShortcutsTests {
             #expect(allIDsBeforeTextFocus.count >= 2)
             await harness.coordinator.handleLibraryIntent(.focusClip(allIDsBeforeTextFocus[0]))
 
-            let contentView = try #require(window.contentView)
-            if let field = firstEditableLibraryField(in: contentView) {
-                _ = window.makeFirstResponder(field)
-                drainLibraryRunLoop(0.03)
-            }
-            if !(window.firstResponder is NSTextView) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            try focusLibrarySearch(in: window)
             #expect(window.firstResponder is NSTextView)
 
             let focusedBefore = harness.coordinator.libraryFocusedClipID
@@ -957,7 +909,7 @@ extension AppShortcutsTests {
             #expect(window.isVisible)
         }
 
-        @Test("Miniaturize and NSApplication hide unmount SwiftUI content, while deminiaturize and unhide remount")
+        @Test("Miniaturize and NSApplication hide unmount native content, while deminiaturize and unhide remount")
         func miniaturizeAndHideUnmountContent() async throws {
             let seeded = try makeSeededServer()
             let harness = try makeHarness(server: seeded.server, language: .en)
@@ -1534,6 +1486,159 @@ extension AppShortcutsTests {
             })
         }
 
+        @Test("Pausing global shortcuts refreshes settings without ending recording")
+        func shortcutRecordingSurvivesRefresh() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            let root = SettingsRootView(coordinator: harness.coordinator,
+                appearance: AppAppearancePreferences(defaults: AppShortcutsTests.defaults, applyPolicy: { _ in true }),
+                shortcuts: harness.shortcuts, navigationModel: SettingsNavigationModel(selectedPage: .keyboard),
+                onCommand: { _ in }, onClose: {})
+            let window = NSWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = root
+            defer { window.contentView = nil }
+            try await settleLibraryLoop()
+            let recorder = try #require(root.control(KeyboardShortcuts.RecorderCocoa.self,
+                identifiedBy: AXID.Settings.shortcutRecorder(.captureSelection)))
+            let revision = harness.shortcuts.revision
+            try #require(window.makeFirstResponder(recorder))
+            try #require(KeyboardShortcuts.isPaused)
+            try await settleLibraryLoop()
+            #expect(harness.shortcuts.revision > revision)
+            #expect(KeyboardShortcuts.isPaused)
+            #expect(recorder.currentEditor() === window.firstResponder)
+        }
+
+        enum PickerChange: CaseIterable { case unmount, remap, reopen }
+
+        @Test("Place creation follows the original picker across unmount and remap", arguments: PickerChange.allCases)
+        func placeCreationSurvivesRefresh(change: PickerChange) async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(server: seeded.server)
+            defer { harness.tearDown() }
+            let coordinator = harness.coordinator
+            let target = "clip-hot-chatgpt"
+            await coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try #require(coordinator.openPlacePicker(for: change == .remap ? "offline-id" : target))
+            coordinator.updatePlacePickerQuery("Orchard")
+            try await settleLibraryLoop()
+            let root = try #require(harness.controller.window?.contentView)
+            let create = try #require(root.control(RewindButton.self, identifiedBy: AXID.PlacePicker.create))
+            try #require(create.accessibilityPerformPress())
+            // Change state before the submitted task can resume on the main actor.
+            switch change {
+            case .remap:
+                coordinator.reconcileIDRemap(from: "offline-id", to: target)
+            case .unmount:
+                harness.controller.unmountContentIfNeeded()
+                #expect(create.window == nil)
+            case .reopen:
+                coordinator.closePlacePicker()
+                try #require(coordinator.openPlacePicker(for: target))
+                coordinator.updatePlacePickerQuery("Orchard")
+                #expect(try await waitForLibraryCondition { coordinator.activePlaces.contains { $0.title == "Orchard" } })
+                #expect(coordinator.placePicker?.targetID == target)
+                #expect(!headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
+                return
+            }
+            #expect(try await waitForLibraryCondition {
+                coordinator.currentPlaces(of: target).contains { $0.tag == "project/orchard" }
+            })
+            #expect(headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
+            #expect(coordinator.activePlaces.contains { $0.title == "Orchard" })
+            #expect(coordinator.placePicker == nil)
+        }
+
+        @Test("Compare bench retains selection and scroll offset through focus and Cmd+I", arguments: [2, 4])
+        func compareBenchPreservesReadingPosition(count: Int) async throws {
+            let excerpt = String(repeating: "Some text to compare.\n", count: 100)
+            let seeded = try makeSeededServer(chatExcerpt: excerpt)
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+            let coordinator = harness.coordinator
+            await coordinator.refreshLibraryWorkspace()
+            let ids = ["clip-hot-chatgpt", "clip-hot-gemini", "clip-old-ag", "clip-old-gemini"]
+            await coordinator.handleLibraryIntent(.openCompareBench(Array(ids.prefix(count))))
+            try #require(coordinator.libraryProjection.compareBench.items.count == count)
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            func findExcerpt(_ view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isSelectable, field.stringValue.hasPrefix("Some text to compare.") {
+                    return field
+                }
+                for child in view.subviews {
+                    if let match = findExcerpt(child) { return match }
+                }
+                return nil
+            }
+            let field = try #require(findExcerpt(root))
+            let scroll = try #require(field.enclosingScrollView)
+            field.selectText(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            let selection = NSRange(location: 220, length: 9)
+            editor.setSelectedRange(selection)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
+            let offset = scroll.contentView.bounds.origin
+            try #require(offset.y > 0)
+            func expectReadingPosition() {
+                #expect(findExcerpt(root) === field)
+                #expect(field.enclosingScrollView === scroll)
+                #expect(field.currentEditor() === editor)
+                #expect(scroll.contentView.bounds.origin == offset)
+                #expect(editor.selectedRange() == selection)
+            }
+
+            await coordinator.handleLibraryIntent(.focusClip(ids[1]))
+            try await settleLibraryLoop()
+            #expect(coordinator.libraryProjection.inspectedItem?.id == ids[1])
+            expectReadingPosition()
+
+            let cmdI = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 34,
+                                               characters: "i", modifiers: [.command])
+            for _ in 0..<2 {
+                let wasOpen = coordinator.isLibraryInspectorPresented
+                try #require(window.performKeyEquivalent(with: cmdI))
+                try await settleLibraryLoop()
+                #expect(coordinator.isLibraryInspectorPresented != wasOpen)
+                expectReadingPosition()
+            }
+        }
+
+        @Test("Return advances from the synthesis title and submits a link rationale")
+        func compareBenchReturnKey() async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            let ids = ["clip-hot-chatgpt", "clip-hot-gemini"]
+            await harness.coordinator.handleLibraryIntent(.openCompareBench(ids))
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            typealias ID = AXID.Library.CompareBench
+            let enter = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 36, characters: "\r")
+            let title = try #require(root.editableField(ID.synthTitle))
+            #expect(window.makeFirstResponder(title))
+            window.sendEvent(enter)
+            let body = try #require(root.editableField(ID.synthBody))
+            #expect(body.currentEditor() != nil)
+
+            #expect(pressLibraryAXElement(identifier: ID.tabLinks, in: window))
+            try await settleLibraryLoop()
+            let reason = try #require(root.editableField(ID.linkRationale))
+            #expect(window.makeFirstResponder(reason))
+            reason.setAccessibilityValue("Return key test")
+            window.sendEvent(enter)
+            #expect(try await waitForLibraryCondition {
+                seeded.server.memoContent(id: ids[0])?.contains("Return key test") == true
+            })
+        }
+
         @Test("Option+D does not open or close Compare Bench while editing text input, and still toggles when not editing")
         func optionDRespectsTextInputFocusForCompareBench() async throws {
             let seeded = try makeSeededServer()
@@ -1558,17 +1663,7 @@ extension AppShortcutsTests {
             )
 
             // Focus an editable text input while Compare Bench is closed: Option+D must NOT open it.
-            let contentView = try #require(window.contentView)
-            if let field = firstEditableLibraryField(in: contentView) {
-                _ = window.makeFirstResponder(field)
-                drainLibraryRunLoop(0.03)
-            }
-            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            try focusLibrarySearch(in: window)
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
             try await settleLibraryLoop(iterations: 2, slice: 0.01)
@@ -1587,13 +1682,7 @@ extension AppShortcutsTests {
             })
 
             // Focus a text field inside the open Compare Bench drawer: Option+D must NOT close Compare Bench.
-            _ = setLibraryAXTextValue("Draft synthesis title", identifier: "library.compareBench.synth.title", in: window)
-            if !WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder) {
-                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
-                contentView.addSubview(textView)
-                _ = window.makeFirstResponder(textView)
-                drainLibraryRunLoop(0.02)
-            }
+            #expect(setLibraryAXTextValue("Draft synthesis title", identifier: AXID.Library.CompareBench.synthTitle, in: window))
             #expect(WorkspaceKeyInput.isEditingTextInput(responder: window.firstResponder))
             #expect(autoreleasepool { window.performKeyEquivalent(with: optD) } == false)
             try await settleLibraryLoop(iterations: 2, slice: 0.01)

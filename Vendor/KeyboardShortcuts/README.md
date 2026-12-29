@@ -6,6 +6,8 @@ The package retains its manifest, source, localization resources and tests. The 
 
 Local changes:
 
+- The vendored package is AppKit-only. Use `RecorderCocoa` for recording and `NSMenuItem` for menu bindings.
+
 - Carbon registration uses `kEventHotKeyExclusive` at the existing registration call. Upstream passes zero, which permits the same key to be shared across processes. An existing exclusive registration causes a real failure. Existing shared registrations are accepted by macOS but are suppressed while the exclusive registration is active; this API does not enumerate or report every other application binding. This applies to initial registration and resume.
 
 - `HotKey.swift` and `KeyboardShortcuts.swift` report `.active`, `.paused`, `.failed(OSStatus)` and `.unassigned` through `registrationState(for:)` and `registrationStateDidChange`. Initial registration, event-handler installation and resume failures preserve their status. `retryRegistration(for:)` retries a failed binding without changing its stored value. `isEnabled(for:)` now reflects the effective registration.

@@ -2,7 +2,7 @@
 
 import AppKit
 import CodingRewindCore
-import SwiftUI
+import Observation
 
 @MainActor
 final class StatusTextDropView: NSView {
@@ -88,7 +88,7 @@ final class StatusTextTray {
         backing: .buffered,
         defer: true
     )
-    @ObservationIgnored private var hosting: NSView?
+    @ObservationIgnored private var body: StatusTextTrayBody?
     @ObservationIgnored private var globalMouseMonitor: Any?
     @ObservationIgnored private var globalKeyMonitor: Any?
     @ObservationIgnored private var localMonitor: Any?
@@ -143,14 +143,13 @@ final class StatusTextTray {
         refreshPanelAccessibilityValue()
 
         let surface = StatusTextDropView(frame: panel.contentLayoutRect)
-        let hostingView = NSHostingView(rootView: StatusTextTrayBody(tray: self).preferredColorScheme(.light))
-        hostingView.sizingOptions = []
-        hostingView.frame = surface.bounds
-        hostingView.autoresizingMask = [.width, .height]
-        surface.addSubview(hostingView)
+        let trayBody = StatusTextTrayBody(tray: self)
+        trayBody.frame = surface.bounds
+        trayBody.autoresizingMask = [.width, .height]
+        surface.addSubview(trayBody)
         configureDrop(on: surface)
         panel.contentView = surface
-        self.hosting = hostingView
+        self.body = trayBody
     }
 
     isolated deinit {
@@ -290,14 +289,7 @@ final class StatusTextTray {
     }
 
     private func measureBodyHeight() -> CGFloat {
-        guard let hosting else { return measuredBodyHeight > 1 ? measuredBodyHeight : 220 }
-        hosting.invalidateIntrinsicContentSize()
-        hosting.layoutSubtreeIfNeeded()
-        let fitted = hosting.fittingSize.height - resolvedPlacement.arrowHeight
-        if fitted > 1 {
-            return ceil(fitted)
-        }
-        return measuredBodyHeight > 1 ? measuredBodyHeight : 220
+        body?.measure() ?? 220
     }
 
     private func applyPlacement() {
@@ -314,6 +306,7 @@ final class StatusTextTray {
         if panel.frame != placement.panelFrame {
             panel.setFrame(placement.panelFrame, display: true)
         }
+        body?.needsDisplay = true
         panel.invalidateShadow()
     }
 
@@ -492,669 +485,13 @@ final class StatusTextTray {
     }
 }
 
-private struct TrayBodyHeightPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 {
-            value = next
-        }
-    }
-}
+final class StatusTrayCardButton: NSButton, NSDraggingSource {
+    private weak var tray: StatusTextTray?
+    private let cardID: String
 
-private struct StatusTrayPopoverShape: InsettableShape {
-    let cornerRadius: CGFloat
-    let arrowWidth: CGFloat
-    let arrowHeight: CGFloat
-    let arrowCenterX: CGFloat
-    let showsArrow: Bool
-    var insetAmount: CGFloat = 0
+    // A body edit can leave the menu preview unchanged. Resolve it at drag time.
+    var original: String? { tray?.original(for: cardID) }
 
-    func inset(by amount: CGFloat) -> StatusTrayPopoverShape {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-
-    func path(in rect: CGRect) -> Path {
-        guard rect.width > 0, rect.height > 0 else { return Path() }
-
-        let inset = max(0, insetAmount)
-        let effectiveArrowHeight: CGFloat = showsArrow ? arrowHeight : 0
-        let bodyMinX = rect.minX + inset
-        let bodyMaxX = rect.maxX - inset
-        let bodyMinY = rect.minY + effectiveArrowHeight + inset
-        let bodyMaxY = rect.maxY - inset
-        let bodyWidth = bodyMaxX - bodyMinX
-        let bodyHeight = bodyMaxY - bodyMinY
-        guard bodyWidth > 0, bodyHeight > 0 else { return Path() }
-
-        let radius = max(0, min(cornerRadius - inset, min(bodyWidth, bodyHeight) / 2))
-        let halfArrow = max(2, arrowWidth / 2 - inset * 0.5)
-        let tipY = rect.minY + inset
-        let minCenter = bodyMinX + radius + halfArrow + 2
-        let maxCenter = bodyMaxX - radius - halfArrow - 2
-        let canDrawArrow = showsArrow && effectiveArrowHeight > 0 && minCenter <= maxCenter
-        let cx = min(max(rect.minX + arrowCenterX, minCenter), maxCenter)
-
-        var path = Path()
-        path.move(to: CGPoint(x: bodyMinX + radius, y: bodyMinY))
-
-        if canDrawArrow {
-            path.addLine(to: CGPoint(x: cx - halfArrow, y: bodyMinY))
-            path.addCurve(
-                to: CGPoint(x: cx, y: tipY),
-                control1: CGPoint(x: cx - halfArrow * 0.45, y: bodyMinY),
-                control2: CGPoint(x: cx - halfArrow * 0.18, y: tipY)
-            )
-            path.addCurve(
-                to: CGPoint(x: cx + halfArrow, y: bodyMinY),
-                control1: CGPoint(x: cx + halfArrow * 0.18, y: tipY),
-                control2: CGPoint(x: cx + halfArrow * 0.45, y: bodyMinY)
-            )
-        }
-
-        path.addLine(to: CGPoint(x: bodyMaxX - radius, y: bodyMinY))
-        path.addArc(
-            tangent1End: CGPoint(x: bodyMaxX, y: bodyMinY),
-            tangent2End: CGPoint(x: bodyMaxX, y: bodyMinY + radius),
-            radius: radius
-        )
-        path.addLine(to: CGPoint(x: bodyMaxX, y: bodyMaxY - radius))
-        path.addArc(
-            tangent1End: CGPoint(x: bodyMaxX, y: bodyMaxY),
-            tangent2End: CGPoint(x: bodyMaxX - radius, y: bodyMaxY),
-            radius: radius
-        )
-        path.addLine(to: CGPoint(x: bodyMinX + radius, y: bodyMaxY))
-        path.addArc(
-            tangent1End: CGPoint(x: bodyMinX, y: bodyMaxY),
-            tangent2End: CGPoint(x: bodyMinX, y: bodyMaxY - radius),
-            radius: radius
-        )
-        path.addLine(to: CGPoint(x: bodyMinX, y: bodyMinY + radius))
-        path.addArc(
-            tangent1End: CGPoint(x: bodyMinX, y: bodyMinY),
-            tangent2End: CGPoint(x: bodyMinX + radius, y: bodyMinY),
-            radius: radius
-        )
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct StatusTrayPrimaryButtonStyle: ButtonStyle {
-    let height: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        StatusTrayPrimaryButtonSurface(configuration: configuration, height: height)
-    }
-}
-
-private struct StatusTrayPrimaryButtonSurface: View {
-    let configuration: ButtonStyle.Configuration
-    let height: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
-    private var fillColor: Color {
-        guard isEnabled else { return Color.black.opacity(0.08) }
-        if configuration.isPressed {
-            return Color(red: 0, green: 79 / 255, blue: 170 / 255)
-        }
-        if isHovered {
-            return Color(red: 0, green: 92 / 255, blue: 196 / 255)
-        }
-        return Color(red: 0, green: 104 / 255, blue: 217 / 255)
-    }
-
-    var body: some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(isEnabled ? Color.white : Color(white: 0.45))
-            .padding(.horizontal, 12)
-            .frame(height: height)
-            .background(fillColor, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-            .onHover { isHovered = $0 }
-    }
-}
-
-private struct StatusTraySecondaryButtonStyle: ButtonStyle {
-    let height: CGFloat
-    var horizontalPadding: CGFloat = 10
-    var fontSize: CGFloat = 12
-    var cornerRadius: CGFloat = 7
-
-    func makeBody(configuration: Configuration) -> some View {
-        StatusTraySecondaryButtonSurface(
-            configuration: configuration,
-            height: height,
-            horizontalPadding: horizontalPadding,
-            fontSize: fontSize,
-            cornerRadius: cornerRadius
-        )
-    }
-}
-
-private struct StatusTraySecondaryButtonSurface: View {
-    let configuration: ButtonStyle.Configuration
-    let height: CGFloat
-    let horizontalPadding: CGFloat
-    let fontSize: CGFloat
-    let cornerRadius: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
-    private var fillColor: Color {
-        guard isEnabled else { return Color.black.opacity(0.04) }
-        if configuration.isPressed {
-            return Color(red: 0.894, green: 0.914, blue: 0.941)
-        }
-        if isHovered {
-            return Color(red: 0.945, green: 0.957, blue: 0.973)
-        }
-        return Color.white
-    }
-
-    var body: some View {
-        configuration.label
-            .font(.system(size: fontSize, weight: .medium))
-            .foregroundStyle(isEnabled ? Color.primary : Color(white: 0.48))
-            .padding(.horizontal, horizontalPadding)
-            .frame(height: height)
-            .background(fillColor, in: RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .strokeBorder(Color.black.opacity(isHovered ? 0.24 : 0.16), lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .onHover { isHovered = $0 }
-    }
-}
-
-private struct StatusTrayFooterButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        StatusTrayFooterButtonSurface(configuration: configuration)
-    }
-}
-
-private struct StatusTrayFooterButtonSurface: View {
-    let configuration: ButtonStyle.Configuration
-    @State private var isHovered = false
-
-    private var fillColor: Color {
-        if configuration.isPressed {
-            return Color.black.opacity(0.11)
-        }
-        if isHovered {
-            return Color.black.opacity(0.06)
-        }
-        return Color.clear
-    }
-
-    var body: some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Color(white: 0.22))
-            .padding(.horizontal, 6)
-            .frame(height: 24)
-            .background(fillColor, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(RoundedRectangle(cornerRadius: 6))
-            .onHover { isHovered = $0 }
-    }
-}
-
-private struct StatusTrayAttentionButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        StatusTrayAttentionButtonSurface(configuration: configuration)
-    }
-}
-
-private struct StatusTrayAttentionButtonSurface: View {
-    let configuration: ButtonStyle.Configuration
-    @State private var isHovered = false
-
-    private var fillOpacity: Double {
-        if configuration.isPressed { return 0.24 }
-        if isHovered { return 0.18 }
-        return 0.12
-    }
-
-    var body: some View {
-        configuration.label
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Color(red: 0.56, green: 0.28, blue: 0))
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(
-                Color(red: 0.96, green: 0.62, blue: 0.04).opacity(fillOpacity),
-                in: RoundedRectangle(cornerRadius: 6)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(red: 0.72, green: 0.40, blue: 0).opacity(0.32), lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 6))
-            .onHover { isHovered = $0 }
-    }
-}
-
-private struct StatusTextTrayBody: View {
-    unowned let tray: StatusTextTray
-    private var language: AppLanguage { tray.snapshot?.language ?? .zhHans }
-
-    private func label(_ chinese: String, _ english: String) -> String {
-        language == .zhHans ? chinese : english
-    }
-
-    private var popoverShape: StatusTrayPopoverShape {
-        StatusTrayPopoverShape(
-            cornerRadius: StatusTrayMetrics.cornerRadius,
-            arrowWidth: StatusTrayMetrics.arrowSize.width,
-            arrowHeight: StatusTrayMetrics.arrowSize.height,
-            arrowCenterX: tray.resolvedPlacement.arrowCenterX,
-            showsArrow: tray.resolvedPlacement.showsArrow
-        )
-    }
-
-    private var visibleCards: [(card: MenuStatusSnapshot.RecentCardItem, original: String)] {
-        guard tray.showsRecentClips, let cards = tray.snapshot?.recentCards else { return [] }
-        return cards.prefix(3).compactMap { card in
-            guard let original = tray.original(for: card.id) else { return nil }
-            return (card, original)
-        }
-    }
-
-    var body: some View {
-        contentBody
-            .padding(.top, tray.resolvedPlacement.arrowHeight)
-            .frame(width: StatusTrayMetrics.panelWidth, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background {
-                popoverShape
-                    .fill(Color(nsColor: .windowBackgroundColor))
-                    .overlay {
-                        popoverShape.strokeBorder(Color.black.opacity(0.14), lineWidth: 1)
-                    }
-            }
-            .overlay {
-                if tray.highlighted {
-                    dropHighlightOverlay
-                }
-            }
-            .onPreferenceChange(TrayBodyHeightPreferenceKey.self) { height in
-                tray.updateMeasuredBodyHeight(height)
-            }
-            .onChange(of: visibleCards.count) { _, _ in
-                tray.refreshPanelAccessibilityValue()
-            }
-    }
-
-    private var contentBody: some View {
-        VStack(alignment: .leading, spacing: StatusTrayMetrics.sectionSpacing) {
-            headerRow
-            actionRow
-            recentSection
-            footerSection
-        }
-        .padding(.horizontal, StatusTrayMetrics.horizontalPadding)
-        .padding(.vertical, StatusTrayMetrics.verticalPadding)
-        .frame(width: StatusTrayMetrics.panelWidth, alignment: .topLeading)
-        .fixedSize(horizontal: false, vertical: true)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: TrayBodyHeightPreferenceKey.self, value: proxy.size.height)
-            }
-        }
-    }
-
-    private var headerRow: some View {
-        HStack(alignment: .center, spacing: StatusTrayMetrics.itemSpacing) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Coding Rewind")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Text(tray.showsRecentClips
-                    ? label("拖入文本暂存 · 拖出卡片使用原文", "Drop text to save · Drag a card for its original text")
-                    : label("拖入文本暂存", "Drop text to save"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(white: 0.35))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: StatusTrayMetrics.itemSpacing)
-            HStack(spacing: 6) {
-                Button(AppStrings.openLibraryMenu(in: language)) {
-                    tray.run(.openLibraryWindow)
-                }
-                .buttonStyle(StatusTraySecondaryButtonStyle(height: 26, horizontalPadding: 10, fontSize: 12))
-                .accessibilityIdentifier(AXID.StatusTray.openLibrary)
-
-                Button { tray.more() } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(width: 26, height: 26)
-                }
-                .buttonStyle(StatusTraySecondaryButtonStyle(height: 26, horizontalPadding: 0, fontSize: 12))
-                .accessibilityLabel(label("更多操作", "More actions"))
-                .accessibilityIdentifier(AXID.StatusTray.more)
-            }
-        }
-    }
-
-    private var actionRow: some View {
-        HStack(spacing: StatusTrayMetrics.itemSpacing) {
-            Button { tray.run(.captureSelection) } label: {
-                Label(label("保存所选文本", "Save Selection"), systemImage: "selection.pin.in.out")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(StatusTrayPrimaryButtonStyle(height: 34))
-            .disabled(tray.isCaptureBusy)
-            .accessibilityIdentifier(AXID.StatusTray.captureSelection)
-
-            Button { tray.run(.quickCapture) } label: {
-                Label(label("写一条", "Write a Clip"), systemImage: "square.and.pencil")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(StatusTraySecondaryButtonStyle(height: 34, horizontalPadding: 12, fontSize: 13, cornerRadius: 8))
-            .accessibilityIdentifier(AXID.StatusTray.quickCapture)
-        }
-    }
-
-    private var recentSection: some View {
-        VStack(alignment: .leading, spacing: StatusTrayMetrics.itemSpacing) {
-            if tray.showsRecentClips {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(AppStrings.recentClips(in: language))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text(label("近 72 小时", "Last 72 hours"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.38))
-                }
-            }
-            let cards = visibleCards
-            if !cards.isEmpty {
-                HStack(spacing: StatusTrayMetrics.cardSpacing) {
-                    ForEach(cards, id: \.card.id) { entry in
-                        StatusTrayCardView(
-                            card: entry.card,
-                            original: entry.original,
-                            hint: label("点按打开片段，拖动以复制原文", "Click to open, or drag to copy original text"),
-                            onOpen: { tray.run(.selectRecentCard(entry.card.id)) }
-                        )
-                    }
-                }
-            } else {
-                dropWell
-            }
-        }
-    }
-
-    private var dropWell: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.down.doc")
-                .font(.system(size: 13, weight: .medium))
-            Text(label("把选中的文字拖到这里", "Drag selected text here"))
-                .font(.system(size: 12.5, weight: .medium))
-        }
-        .foregroundStyle(Color(white: 0.36))
-        .frame(maxWidth: .infinity, minHeight: 56)
-        .background(Color.black.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    Color.black.opacity(0.22),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                )
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(AXID.StatusTray.dropWell)
-    }
-
-    private var footerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Rectangle()
-                .fill(Color.black.opacity(0.08))
-                .frame(height: 1)
-            footerContent
-        }
-    }
-
-    @ViewBuilder
-    private var footerContent: some View {
-        switch tray.captureState {
-        case .idle:
-            HStack(alignment: .center, spacing: StatusTrayMetrics.itemSpacing) {
-                Button { tray.run(.toggleHUD) } label: {
-                    Label(
-                        tray.snapshot?.toggleHUDTitle ?? label("显示片段浮窗", "Show Snippet HUD"),
-                        systemImage: "rectangle.on.rectangle"
-                    )
-                }
-                .buttonStyle(StatusTrayFooterButtonStyle())
-                .padding(.leading, -6)
-                .accessibilityIdentifier(AXID.StatusTray.toggleHUD)
-
-                Spacer(minLength: StatusTrayMetrics.itemSpacing)
-
-                if let attention = tray.snapshot?.attentionTitle {
-                    Button { tray.run(.openSettingsPage(.integrations)) } label: {
-                        Label(attention, systemImage: "exclamationmark.triangle.fill")
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(StatusTrayAttentionButtonStyle())
-                    .accessibilityIdentifier(AXID.StatusTray.attention)
-                } else if let pending = tray.snapshot?.pendingOutboxCount, pending > 0 {
-                    Label(
-                        label("待同步 \(pending) 条", "\(pending) pending sync"),
-                        systemImage: "arrow.triangle.2.circlepath"
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color(red: 0.60, green: 0.31, blue: 0))
-                    .lineLimit(1)
-                    .accessibilityIdentifier(AXID.StatusTray.pendingSync)
-                } else {
-                    Text(label("Esc 关闭", "Esc to close"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.44))
-                        .accessibilityHidden(true)
-                }
-            }
-        case .saving:
-            HStack(spacing: StatusTrayMetrics.itemSpacing) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(label("正在暂存…", "Saving…"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(tray.isDismissAttemptHighlighted
-                        ? Color(red: 0, green: 104 / 255, blue: 217 / 255).opacity(0.12)
-                        : Color.clear)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(
-                        tray.isDismissAttemptHighlighted
-                            ? Color(red: 0, green: 104 / 255, blue: 217 / 255).opacity(0.45)
-                            : Color.clear,
-                        lineWidth: 1
-                    )
-            }
-            .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(AXID.StatusTray.savingStatus)
-        case .retry(let text, let message):
-            HStack(spacing: StatusTrayMetrics.itemSpacing) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.78, green: 0.14, blue: 0.16))
-                Text(message)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color(red: 0.78, green: 0.14, blue: 0.16))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                Button(label("重试", "Retry")) { tray.save(text) }
-                    .buttonStyle(StatusTraySecondaryButtonStyle(height: 24, horizontalPadding: 8, fontSize: 11.5, cornerRadius: 6))
-                    .accessibilityIdentifier(AXID.StatusTray.retrySave)
-                Button(label("放弃", "Discard")) { tray.discardFailedDrop() }
-                    .buttonStyle(StatusTraySecondaryButtonStyle(height: 24, horizontalPadding: 8, fontSize: 11.5, cornerRadius: 6))
-                    .accessibilityIdentifier(AXID.StatusTray.discardDrop)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color(red: 0.78, green: 0.14, blue: 0.16).opacity(tray.isDismissAttemptHighlighted ? 0.18 : 0.08))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(
-                        Color(red: 0.78, green: 0.14, blue: 0.16).opacity(tray.isDismissAttemptHighlighted ? 0.60 : 0.22),
-                        lineWidth: 1
-                    )
-            }
-            .animation(.easeOut(duration: 0.18), value: tray.isDismissAttemptHighlighted)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(AXID.StatusTray.retryStatus)
-        }
-    }
-
-    private var dropHighlightOverlay: some View {
-        popoverShape
-            .fill(Color(red: 0.92, green: 0.97, blue: 0.91).opacity(0.96))
-            .overlay {
-                popoverShape.strokeBorder(Color(red: 0.13, green: 0.56, blue: 0.24), lineWidth: 2)
-            }
-            .overlay {
-                Label(label("松开以暂存文本", "Release to save text"), systemImage: "arrow.down.to.line")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.09, green: 0.36, blue: 0.16))
-                    .padding(.top, tray.resolvedPlacement.arrowHeight)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-private struct StatusTrayCardView: View {
-    let card: MenuStatusSnapshot.RecentCardItem
-    let original: String
-    let hint: String
-    let onOpen: () -> Void
-
-    @State private var isHovered = false
-    @State private var isPressed = false
-    @State private var isFocused = false
-
-    private var fillColor: Color {
-        if isPressed {
-            return Color(red: 0.902, green: 0.933, blue: 0.976)
-        }
-        if isHovered {
-            return Color(red: 0.941, green: 0.957, blue: 0.980)
-        }
-        return Color.white
-    }
-
-    private var borderColor: Color {
-        if isFocused || isHovered {
-            return Color(red: 0, green: 104 / 255, blue: 217 / 255)
-        }
-        return Color.black.opacity(0.14)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(card.titlePreview)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            HStack(spacing: 4) {
-                Text(card.sourcePlatform)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(white: 0.38))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color(white: 0.50))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(
-            maxWidth: .infinity,
-            minHeight: StatusTrayMetrics.cardHeight,
-            maxHeight: StatusTrayMetrics.cardHeight,
-            alignment: .topLeading
-        )
-        .background(fillColor, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(borderColor, lineWidth: isFocused ? 1.5 : 1)
-        }
-        .accessibilityHidden(true)
-        .overlay {
-            StatusTrayCardControl(
-                identifier: AXID.StatusTray.card(card.id),
-                label: "\(card.titlePreview) · \(card.sourcePlatform)",
-                hint: hint,
-                original: original,
-                open: onOpen,
-                onInteractionChange: { hovered, pressed, focused in
-                    if isHovered != hovered { isHovered = hovered }
-                    if isPressed != pressed { isPressed = pressed }
-                    if isFocused != focused { isFocused = focused }
-                }
-            )
-        }
-    }
-}
-
-private struct StatusTrayCardControl: NSViewRepresentable {
-    let identifier: String
-    let label: String
-    let hint: String
-    let original: String
-    let open: () -> Void
-    let onInteractionChange: (Bool, Bool, Bool) -> Void
-
-    func makeNSView(context: Context) -> StatusTrayCardButton {
-        StatusTrayCardButton()
-    }
-
-    func updateNSView(_ button: StatusTrayCardButton, context: Context) {
-        button.setAccessibilityIdentifier(identifier)
-        button.setAccessibilityLabel(label)
-        button.setAccessibilityHelp(hint)
-        if let cell = button.cell {
-            cell.setAccessibilityIdentifier(identifier)
-            cell.setAccessibilityLabel(label)
-            cell.setAccessibilityHelp(hint)
-        }
-        button.original = original
-        button.open = open
-        button.onInteractionChange = onInteractionChange
-    }
-}
-
-private final class StatusTrayCardButton: NSButton, NSDraggingSource {
-    var original = ""
-    var open: () -> Void = {}
     var onInteractionChange: (Bool, Bool, Bool) -> Void = { _, _, _ in }
 
     private var pressed: NSPoint?
@@ -1163,7 +500,9 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
     private var isPressedState = false
     private var isFocusedState = false
 
-    init() {
+    init(tray: StatusTextTray, cardID: String) {
+        self.tray = tray
+        self.cardID = cardID
         super.init(frame: .zero)
         isBordered = false
         title = ""
@@ -1175,7 +514,7 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    @objc private func openCard() { open() }
+    @objc private func openCard() { tray?.run(.selectRecentCard(cardID)) }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -1256,6 +595,7 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
         self.pressed = nil
         isPressedState = false
         notifyInteraction()
+        guard let original else { return }
         let payload = NSPasteboardItem()
         payload.setString(original, forType: .string)
         payload.setData(Data(), forType: StatusTextDropView.cardMarker)
@@ -1308,6 +648,169 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
         }
         for child in view.subviews {
             collectCardButtons(in: child, into: &result)
+        }
+    }
+}
+
+private final class StatusTextTrayBody: RewindView {
+    private typealias ID = AXID.StatusTray
+    private typealias Metrics = StatusTrayMetrics
+    private weak var tray: StatusTextTray?
+    private let column = NSStackView.column(spacing: Metrics.sectionSpacing)
+    private let recent = NSStackView.column()
+    private lazy var observation = ViewObservation { [weak self] in self?.render() }
+    private var previousCards: [MenuStatusSnapshot.RecentCardItem]?
+    private var previousLanguage: AppLanguage?
+    private var language: AppLanguage { tray?.snapshot?.language ?? .zhHans }
+
+    init(tray: StatusTextTray) {
+        self.tray = tray
+        super.init(frame: .zero)
+        addSubview(column)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        column.widthAnchor.constraint(equalToConstant: Metrics.panelWidth - Metrics.horizontalPadding * 2).isActive = true
+        column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metrics.horizontalPadding).isActive = true
+        column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Metrics.verticalPadding).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func measure() -> CGFloat {
+        observation.refresh()
+        return ceil(column.fittingSize.height) + Metrics.verticalPadding * 2
+    }
+
+    private func label(_ zh: String, _ en: String) -> String { language == .zhHans ? zh : en }
+
+    private func render() {
+        guard let tray else { return }
+        let description = tray.showsRecentClips
+            ? label("拖入文本暂存 · 拖出卡片使用原文", "Drop text to save · Drag a card for its original text")
+            : label("拖入文本暂存", "Drop text to save")
+        let library = RewindButton(AppStrings.openLibraryMenu(in: language), id: ID.openLibrary, role: .secondary) {
+            [weak tray] in tray?.run(.openLibraryWindow)
+        }
+        library.setContentHuggingPriority(.required, for: .horizontal)
+        let header = NSStackView.row([
+            NSStackView.column([RewindUI.label("Coding Rewind", size: 15, weight: .semibold),
+                                RewindUI.label(description, size: 10.5, color: .secondaryLabelColor, lines: 2)], spacing: 2),
+            library,
+            RewindUI.icon("ellipsis", label("更多操作", "More actions"), ID.more) { [weak tray] in
+                tray?.more()
+            }.sized(width: 24, height: 22)
+        ])
+        header.distribution = .fill
+        let actions = NSStackView.row([
+            RewindButton(label("保存所选文本", "Save Selection"), id: ID.captureSelection, role: .primary) {
+                [weak tray] in tray?.run(.captureSelection)
+            }.enabled(!tray.isCaptureBusy),
+            RewindButton(label("写一条", "Write a Clip"), id: ID.quickCapture, role: .secondary,
+                         symbol: "square.and.pencil") { [weak tray] in tray?.run(.quickCapture) }
+        ])
+        actions.distribution = .fillEqually
+        let cards = (tray.snapshot?.recentCards ?? []).prefix(3).filter { tray.original(for: $0.id) != nil }
+        if previousCards != Array(cards) || previousLanguage != language || recent.arrangedSubviews.count != (tray.showsRecentClips ? 2 : 1) {
+            previousLanguage = language
+            previousCards = Array(cards)
+            recent.clearRows()
+            if tray.showsRecentClips {
+                recent.appendRow(NSStackView.row([RewindUI.caption(AppStrings.recentClips(in: language)), NSView.spring(),
+                                                  RewindUI.caption(label("近 72 小时", "Last 72 hours"))]))
+            }
+            if cards.isEmpty || !tray.showsRecentClips {
+                let message = label("把选中的文字拖到这里", "Drag selected text here")
+                let well = RewindUI.label(message, color: .secondaryLabelColor)
+                well.alignment = .center
+                recent.appendRow(well.padded(12).surface(inset: 2).identified(ID.dropWell, label: message, role: .group))
+            } else {
+                let row = NSStackView.row(spacing: Metrics.cardSpacing)
+                row.distribution = .fillEqually
+                for card in cards {
+                    let button = StatusTrayCardButton(tray: tray, cardID: card.id)
+                    button.identified(ID.card(card.id), label: card.titlePreview + " · " + card.sourcePlatform)
+                    button.setAccessibilityHelp(label("点按打开片段，拖动以复制原文", "Click to open, or drag to copy original text"))
+                    let content = NSStackView.column([RewindUI.label(card.titlePreview, weight: .medium, lines: 3),
+                        NSView.spring(), NSStackView.row([RewindUI.caption(card.sourcePlatform), NSView.spring(),
+                        RewindUI.symbol("line.3.horizontal", size: 10, color: .secondaryLabelColor)])], spacing: 2)
+                    let box = content.surface(.white, opacity: 1)
+                    box.borderColor = .separatorColor
+                    box.pin(button)
+                    button.onInteractionChange = { [weak box] hover, pressed, focus in
+                        box?.borderColor = hover || focus ? .systemBlue : .separatorColor
+                        box?.fillColor = NSColor.white.blended(withFraction: pressed ? 0.13 : hover ? 0.07 : 0, of: .systemBlue) ?? .white
+                    }
+                    row.addArrangedSubview(box.sized(height: Metrics.cardHeight))
+                }
+                recent.appendRow(row)
+            }
+        }
+        column.display([header, actions, recent, RewindUI.divider(), footer(tray)])
+        column.alphaValue = tray.highlighted ? 0.14 : 1
+        needsDisplay = true
+        tray.refreshPanelAccessibilityValue()
+        tray.updateMeasuredBodyHeight(column.fittingSize.height + Metrics.verticalPadding * 2)
+    }
+
+    private func footer(_ tray: StatusTextTray) -> NSView {
+        switch tray.captureState {
+        case .idle:
+            let toggle = tray.snapshot?.toggleHUDTitle ?? label("显示片段浮窗", "Show Snippet HUD")
+            let row = NSStackView.row([RewindButton(toggle, id: ID.toggleHUD, symbol: "rectangle.on.rectangle") {
+                [weak tray] in tray?.run(.toggleHUD)
+            }, NSView.spring()])
+            if let attention = tray.snapshot?.attentionTitle {
+                let button = RewindButton(attention, id: ID.attention, symbol: "exclamationmark.triangle.fill") {
+                    [weak tray] in tray?.run(.openSettingsPage(.integrations))
+                }
+                button.setAccessibilityLabel(attention)
+                row.addArrangedSubview(button)
+            } else if let count = tray.snapshot?.pendingOutboxCount, count > 0 {
+                row.addArrangedSubview(RewindUI.caption(label("待同步 \(count) 条", "\(count) pending sync")).identified(ID.pendingSync))
+            } else {
+                row.addArrangedSubview(RewindUI.caption(label("Esc 关闭", "Esc to close")))
+            }
+            return row
+        case .saving:
+            let text = label("正在暂存…", "Saving…")
+            return NSStackView.row([RewindUI.spinner(), RewindUI.label(text), NSView.spring()])
+                .surface(.systemBlue, opacity: tray.isDismissAttemptHighlighted ? 0.15 : 0)
+                .identified(ID.savingStatus, label: text, role: .group)
+        case .retry(let text, let message):
+            return NSStackView.row([
+                RewindUI.symbol("exclamationmark.circle.fill", color: .systemRed),
+                RewindUI.label(message, lines: 2),
+                RewindButton(label("重试", "Retry"), id: ID.retrySave, role: .secondary) { [weak tray] in tray?.save(text) },
+                RewindButton(label("放弃", "Discard"), id: ID.discardDrop) { [weak tray] in tray?.discardFailedDrop() }
+            ]).surface(.systemRed, opacity: tray.isDismissAttemptHighlighted ? 0.2 : 0.08)
+                .identified(ID.retryStatus, role: .group)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let tray else { return }
+        let placement = tray.resolvedPlacement
+        let top = placement.arrowHeight + 0.5
+        let rect = NSRect(x: 0.5, y: top, width: bounds.width - 1, height: bounds.height - top - 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Metrics.cornerRadius, yRadius: Metrics.cornerRadius)
+        let fill = tray.highlighted ? NSColor.systemGreen.blended(withFraction: 0.9, of: .white) ?? .white : .windowBackgroundColor
+        let stroke = tray.highlighted ? NSColor.systemGreen : .separatorColor
+        fill.setFill()
+        stroke.setStroke()
+        path.fill()
+        path.stroke()
+        if placement.showsArrow {
+            let arrow = NSBezierPath()
+            let x = placement.arrowCenterX
+            arrow.move(to: .init(x: x - Metrics.arrowSize.width / 2, y: top + 1))
+            arrow.line(to: .init(x: x, y: 0.7))
+            arrow.line(to: .init(x: x + Metrics.arrowSize.width / 2, y: top + 1))
+            arrow.fill()
+            arrow.stroke()
+        }
+        if tray.highlighted {
+            let text = NSAttributedString(string: label("松开以暂存文本", "Release to save text"),
+                                          attributes: [.font: NSFont.boldSystemFont(ofSize: 15), .foregroundColor: NSColor.systemGreen])
+            text.draw(at: NSPoint(x: bounds.midX - text.size().width / 2, y: bounds.midY - 8))
         }
     }
 }

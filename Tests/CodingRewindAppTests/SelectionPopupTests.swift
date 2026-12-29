@@ -3,7 +3,6 @@
 import AppKit
 import ApplicationServices
 import CodingRewindCore
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -375,7 +374,7 @@ struct SelectionPopupTests {
         #expect(SelectionPopupPhase.saved(offline: false).labelText(in: .en) == "Synced")
         #expect(SelectionPopupPhase.saved(offline: true).labelText(in: .en) == "Pending Sync")
 
-        let panel = SelectionPopupPanel(onStash: {})
+        let panel = SelectionPopupPanel()
         defer { panel.orderOut(nil) }
         #expect(!panel.hasShadow)
 
@@ -393,23 +392,40 @@ struct SelectionPopupTests {
         for language in [AppLanguage.zhHans, .en] {
             for placement in placements {
                 for phase in phases {
+                    var stashCount = 0
+                    var toggleCount = 0
                     panel.render(
                         phase: phase,
                         language: language,
                         selectionRect: selectionRect,
                         releasePoint: releasePoint,
                         verticalPlacement: placement,
-                        onStash: {}
+                        onStash: { stashCount += 1 },
+                        onTogglePlacePopover: { toggleCount += 1 }
                     )
                     #expect(panel.isVisible)
                     #expect(panel.interactiveFrame.height == 26)
                     #expect(panel.frame.height == 42)
                     #expect(panel.interactiveFrame.width >= SelectionPopupStyleMetrics.minPillWidth)
-                    let contentView = try #require(panel.contentView)
+                    let contentView = try #require(panel.contentView as? SelectionPopupView)
                     #expect(contentView.fittingSize.width - SelectionPopupStyleMetrics.shadowOutset * 2 >= SelectionPopupStyleMetrics.minPillWidth)
                     #expect(panel.frame.width == panel.interactiveFrame.width + SelectionPopupStyleMetrics.shadowOutset * 2)
 
                     let isInteractivePhase = if case .ready = phase { true } else { false }
+                    let stash = try #require(contentView.control(NSButton.self, identifiedBy: AXID.SelectionPopup.stash))
+                    #expect(stash.accessibilityLabel() == phase.labelText(in: language))
+                    #expect(stash.isEnabled == isInteractivePhase)
+                    #expect(stash.accessibilityPerformPress() == isInteractivePhase)
+                    #expect(stashCount == (isInteractivePhase ? 1 : 0))
+
+                    let badge = contentView.control(NSButton.self, identifiedBy: AXID.SelectionPopup.placeBadge)
+                    if isInteractivePhase {
+                        let button = try #require(badge)
+                        #expect(button.accessibilityPerformPress())
+                        #expect(toggleCount == 1)
+                    } else {
+                        #expect(badge == nil)
+                    }
                     let shadowPoint = CGPoint(x: panel.frame.minX + 4, y: panel.frame.midY)
                     let centerPoint = CGPoint(x: panel.interactiveFrame.midX, y: panel.interactiveFrame.midY)
 
@@ -806,6 +822,40 @@ struct SelectionPopupTests {
             visibleFrame: visibleFrame
         )
         #expect(flippedOrigin.y == bottomCapsule.maxY + SelectionPopupStyleMetrics.placePopoverGap)
+    }
+
+    @Test @MainActor func placePopoverFitsCreateRowAndFailureWithoutMovingAnchor() async throws {
+        enum Offline: Error { case disconnected }
+        let panel = SelectionPlacePopoverPanel()
+        defer { panel.dismiss() }
+        let screen = try #require(NSScreen.main).visibleFrame
+        let anchor = NSRect(x: screen.midX, y: screen.minY + 20, width: 165, height: 30)
+        var attempts: [String] = []
+        panel.present(anchoredTo: anchor, places: [], currentPlace: nil, language: .en,
+                      onSelect: { _ in Issue.record("Failed creation selected a place") },
+                      onCreate: { title in
+                          attempts.append(title)
+                          throw Offline.disconnected
+                      }, onDismiss: { Issue.record("Failed creation dismissed the popover") })
+        let root = try #require(panel.contentView as? SelectionPlacePopoverView)
+        let initial = panel.interactiveFrame
+        #expect(editTextField(root.search, in: panel, value: "New project"))
+        for _ in 0..<100 where panel.interactiveFrame.height == initial.height {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let creating = panel.interactiveFrame
+        #expect(creating.height > initial.height)
+        let create = try #require(root.control(NSButton.self, identifiedBy: AXID.SelectionPopup.placeCreate))
+        #expect(create.accessibilityPerformPress())
+        for _ in 0..<100 where panel.model.errorMessage == nil || panel.interactiveFrame.height == creating.height {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(attempts == ["New project"])
+        #expect(panel.model.errorMessage == Offline.disconnected.localizedDescription)
+        #expect(panel.isVisible)
+        #expect(panel.interactiveFrame.height > creating.height)
+        #expect(panel.interactiveFrame.maxX == initial.maxX)
+        #expect(panel.interactiveFrame.minY == initial.minY)
     }
 
     @Test @MainActor func placePopoverModelFiltersFuzzilySwitchesAutoAndCreatesProject() async throws {
@@ -1544,7 +1594,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -1552,7 +1602,7 @@ extension AppShortcutsTests {
             navigationModel: nav,
             onCommand: { _ in },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)
@@ -1585,6 +1635,19 @@ extension AppShortcutsTests {
         #expect(ids.contains(AXID.Settings.selectionPopup))
         #expect(ids.contains(AXID.Settings.selectionPopupScope))
         #expect(ids.contains(AXID.Settings.chatGPTWebBacklink))
+
+        let root = try #require(window.contentView as? SettingsRootView)
+        let original = appearance.showsSelectionPopup
+        defer { appearance.setShowsSelectionPopup(original) }
+        for enabled in [false, true] {
+            let toggle = try #require(root.control(NSSwitch.self, identifiedBy: AXID.Settings.selectionPopup))
+            toggle.state = enabled ? .on : .off
+            #expect(toggle.sendAction(toggle.action, to: toggle.target))
+            #expect(appearance.showsSelectionPopup == enabled)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            let picker = try #require(root.control(NSPopUpButton.self, identifiedBy: AXID.Settings.selectionPopupScope))
+            #expect(picker.isEnabled == enabled)
+        }
     }
 
     @Test func selectionPopupDoesNotSuppressWhenOwnWindowIsOccludedBehindFrontmostHost() async throws {

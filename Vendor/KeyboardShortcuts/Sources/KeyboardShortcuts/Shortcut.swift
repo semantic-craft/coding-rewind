@@ -1,7 +1,6 @@
 #if os(macOS)
 import AppKit
 import Carbon.HIToolbox
-import SwiftUI
 
 extension KeyboardShortcuts {
 	/**
@@ -200,7 +199,7 @@ extension KeyboardShortcuts.Shortcut {
 	@MainActor
 	func menuItemTakenByMainMenu(currentShortcut: Self?) -> NSMenuItem? {
 		/*
-		Accepting the unchanged shortcut introduces no new menu conflict. It may preserve an existing conflict with an unrelated item, which is an intentional tradeoff: do not track menu-item ownership just to revalidate an unchanged value. This also handles SwiftUI menu items whose displayed shortcut is stale while recording. System shortcut validation remains the recorder's responsibility, even for unchanged shortcuts.
+		Accepting the unchanged shortcut introduces no new menu conflict. It may preserve an existing conflict with an unrelated item, which is an intentional tradeoff: do not track menu-item ownership just to revalidate an unchanged value. System shortcut validation remains the recorder's responsibility, even for unchanged shortcuts.
 		*/
 		guard
 			self != currentShortcut,
@@ -214,7 +213,7 @@ extension KeyboardShortcuts.Shortcut {
 }
 
 /*
-An enumeration of special keys requiring specific handling when used with `RecorderCocoa`, AppKit’s `NSMenuItem`, and SwiftUI’s `.keyboardShortcut(_:modifiers:)`.
+An enumeration of special keys requiring specific handling when used with `RecorderCocoa` and AppKit’s `NSMenuItem`.
 
 Using an enumeration ensures all cases are exhaustively addressed in all three contexts, providing compile-time safety and reducing the risk of unhandled keys.
 */
@@ -447,122 +446,6 @@ extension SpecialKey {
 		}
 	}
 
-	@available(macOS 11.0, *)
-	fileprivate var swiftUIKeyEquivalent: SwiftUI.KeyEquivalent? {
-		switch self {
-		case .return:
-			.return
-		case .delete:
-			.delete
-		case .deleteForward:
-			.deleteForward
-		case .end:
-			.end
-		case .escape:
-			.escape
-		case .help:
-			KeyEquivalent(unicodeScalarValue: NSHelpFunctionKey)
-		case .home:
-			.home
-		case .space:
-			.space
-		case .tab:
-			.tab
-		case .pageUp:
-			.pageUp
-		case .pageDown:
-			.pageDown
-		case .upArrow:
-			.upArrow
-		case .rightArrow:
-			.rightArrow
-		case .downArrow:
-			.downArrow
-		case .leftArrow:
-			.leftArrow
-		case .f1:
-			KeyEquivalent(unicodeScalarValue: NSF1FunctionKey)
-		case .f2:
-			KeyEquivalent(unicodeScalarValue: NSF2FunctionKey)
-		case .f3:
-			KeyEquivalent(unicodeScalarValue: NSF3FunctionKey)
-		case .f4:
-			KeyEquivalent(unicodeScalarValue: NSF4FunctionKey)
-		case .f5:
-			KeyEquivalent(unicodeScalarValue: NSF5FunctionKey)
-		case .f6:
-			KeyEquivalent(unicodeScalarValue: NSF6FunctionKey)
-		case .f7:
-			KeyEquivalent(unicodeScalarValue: NSF7FunctionKey)
-		case .f8:
-			KeyEquivalent(unicodeScalarValue: NSF8FunctionKey)
-		case .f9:
-			KeyEquivalent(unicodeScalarValue: NSF9FunctionKey)
-		case .f10:
-			KeyEquivalent(unicodeScalarValue: NSF10FunctionKey)
-		case .f11:
-			KeyEquivalent(unicodeScalarValue: NSF11FunctionKey)
-		case .f12:
-			KeyEquivalent(unicodeScalarValue: NSF12FunctionKey)
-		case .f13:
-			KeyEquivalent(unicodeScalarValue: NSF13FunctionKey)
-		case .f14:
-			KeyEquivalent(unicodeScalarValue: NSF14FunctionKey)
-		case .f15:
-			KeyEquivalent(unicodeScalarValue: NSF15FunctionKey)
-		case .f16:
-			KeyEquivalent(unicodeScalarValue: NSF16FunctionKey)
-		case .f17:
-			KeyEquivalent(unicodeScalarValue: NSF17FunctionKey)
-		case .f18:
-			KeyEquivalent(unicodeScalarValue: NSF18FunctionKey)
-		case .f19:
-			KeyEquivalent(unicodeScalarValue: NSF19FunctionKey)
-		case .f20:
-			KeyEquivalent(unicodeScalarValue: NSF20FunctionKey)
-		// Neither the " ⃣" enclosed characters (e.g. "7⃣") nor regular
-		// characters with the `.numpad` modifier produce `SwiftUI` buttons that
-		// will capture the only the number pad's keys (last checked: MacOS 14).
-		// Return `nil` to prevent definition of incorrect shortcuts.
-		case .keypad0:
-			nil
-		case .keypad1:
-			nil
-		case .keypad2:
-			nil
-		case .keypad3:
-			nil
-		case .keypad4:
-			nil
-		case .keypad5:
-			nil
-		case .keypad6:
-			nil
-		case .keypad7:
-			nil
-		case .keypad8:
-			nil
-		case .keypad9:
-			nil
-		case .keypadClear:
-			nil
-		case .keypadDecimal:
-			nil
-		case .keypadDivide:
-			nil
-		case .keypadEnter:
-			nil
-		case .keypadEquals:
-			nil
-		case .keypadMinus:
-			nil
-		case .keypadMultiply:
-			nil
-		case .keypadPlus:
-			nil
-		}
-	}
-
 	fileprivate var appKitMenuItemKeyEquivalent: Character? {
 		switch self {
 		case .return:
@@ -777,42 +660,4 @@ extension KeyboardShortcuts.Shortcut: CustomStringConvertible {
 	}
 }
 
-extension KeyboardShortcuts.Shortcut {
-	/**
-	Converts this shortcut to a SwiftUI `KeyboardShortcut`.
-
-	Use this to apply a user-defined shortcut to a SwiftUI view using the `.keyboardShortcut(_:)` modifier.
-
-	Returns `nil` if the shortcut cannot be represented in SwiftUI (for example, certain special keys).
-
-	```swift
-	Button("Perform Action") {
-		performAction()
-	}
-	.keyboardShortcut(shortcut.toSwiftUI)
-	```
-	*/
-	@available(macOS 11, *)
-	@MainActor
-	public var toSwiftUI: KeyboardShortcut? {
-		if let specialKey {
-			if let keyEquivalent = specialKey.swiftUIKeyEquivalent {
-				if #available(macOS 12.0, *) {
-					// We do `localization: .custom)` since the KeyboardShortcuts shortcuts are not localized.
-					return KeyboardShortcut(keyEquivalent, modifiers: modifiers.toEventModifiers, localization: .custom)
-				} else {
-					return KeyboardShortcut(keyEquivalent, modifiers: modifiers.toEventModifiers)
-				}
-			}
-		} else if let character = keyToCharacter() {
-			if #available(macOS 12.0, *) {
-				return KeyboardShortcut(KeyEquivalent(character), modifiers: modifiers.toEventModifiers, localization: .custom)
-			} else {
-				return KeyboardShortcut(KeyEquivalent(character), modifiers: modifiers.toEventModifiers)
-			}
-		}
-
-		return nil
-	}
-}
 #endif

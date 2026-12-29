@@ -11,7 +11,9 @@ public enum HUDSection: Equatable, Hashable, Sendable {
 }
 
 public struct PlacePickerState: Equatable, Sendable {
-    public let targetIDs: [String]
+    // An outbox flush may change the targets without opening a new picker.
+    package let sessionID = UUID()
+    public internal(set) var targetIDs: [String]
     public var query: String
 
     public var targetID: String {

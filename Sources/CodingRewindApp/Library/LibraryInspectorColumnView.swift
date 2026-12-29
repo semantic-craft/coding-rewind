@@ -1,515 +1,199 @@
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import CodingRewindCore
-import SwiftUI
 
-@MainActor
-struct LibraryInspectorActions {
-    let host: ClipHostActions
-    let copyExcerpt: @MainActor (String) -> Void
-    let retryDetail: @MainActor (String) -> Void
-    let dispatchIntent: @MainActor (LibraryUserIntent) -> Void
-}
+final class LibraryInspectorColumnView: RewindView {
+    private typealias ID = AXID.Library.Inspector
+    private let rows = NSStackView.column(spacing: 12)
+    private lazy var scroll = NSScrollView.scrolling(rows.padded(15))
+    private let note = RewindField()
+    private let add = RewindButton("", id: ID.addNote, role: .secondary) {}
+    private lazy var input = NSStackView.row([note, add])
+    private var editor: SnippetMetadataEditorView?
+    private var currentID: String?
+    private var turnsExpanded = true
 
-@MainActor
-struct LibraryInspectorColumnView: View {
-    let item: LibraryClipItem?
-    let detailState: CardDetailLoadState
-    let relatedItems: [LibraryClipItem]
-    let checkedIDs: Set<String>
-    let isLocked: Bool
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let actions: LibraryInspectorActions
-
-    @State private var draftNoteText = ""
-    @State private var isTurnsExpanded = true
-    @State private var isEditingMetadata = false
-
-    var body: some View {
-        let resolvedDetail = detailState.resolvedDetail
-        Group {
-            if let item {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        LibraryInspectorHeaderSection(
-                            item: item,
-                            isLocked: isLocked,
-                            isEditingMetadata: $isEditingMetadata,
-                            placeTitle: placeTitle,
-                            language: language,
-                            actions: actions
-                        )
-                        if let supersededBy = item.supersededBy, let peerTitle = supersededBy.peerTitle {
-                            LibraryInspectorSupersededBanner(
-                                itemID: item.id,
-                                peerID: supersededBy.peerID,
-                                peerTitle: peerTitle,
-                                rationale: supersededBy.rationale,
-                                isArchived: item.status == .synthesized,
-                                isLocked: isLocked,
-                                language: language,
-                                onIntent: actions.dispatchIntent
-                            )
-                        }
-                        Divider()
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(AppStrings.libraryVerbatimExcerptLabel(in: language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                                Spacer()
-                                Button(AppStrings.libraryCopyExcerptButton(in: language)) { actions.copyExcerpt(item.verbatimMarkdown) }
-                                    .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11))
-                                    .accessibilityIdentifier(AXID.Library.Inspector.copyExcerpt)
-                            }
-                            Text(item.verbatimMarkdown)
-                                .font(item.isCodeDominant ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
-                                .lineSpacing(3).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10).librarySurface(borderOpacity: 0.08)
-                        }
-                        ClipProvenanceSectionView(
-                            detailState: detailState,
-                            sessionID: item.sourceLocator?.sessionID ?? resolvedDetail?.context?.sessionID,
-                            fallbackPrompt: item.precedingPromptEyebrow,
-                            fullExcerptText: nil,
-                            isTurnsExpanded: $isTurnsExpanded,
-                            language: language,
-                            namespace: .libraryInspector,
-                            style: .libraryBoxed,
-                            onCopySessionID: actions.host.copySessionID,
-                            onRetry: { actions.retryDetail(item.id) }
-                        )
-                        LibraryInspectorNotesSection(itemID: item.id, notes: resolvedDetail?.notes ?? [], isLocked: isLocked, draftNoteText: $draftNoteText, language: language, onIntent: actions.dispatchIntent)
-                        if !item.resolvedLinks.isEmpty {
-                            LibraryInspectorKnowledgeLinksSection(
-                                itemID: item.id,
-                                links: item.resolvedLinks,
-                                isLocked: isLocked,
-                                language: language,
-                                onIntent: actions.dispatchIntent
-                            )
-                        }
-                        if !relatedItems.isEmpty {
-                            LibraryInspectorRelatedSection(itemID: item.id, relatedItems: relatedItems, checkedIDs: checkedIDs, language: language, onIntent: actions.dispatchIntent)
-                        }
-                        Divider()
-                        HStack(spacing: 8) {
-                            Button(item.status == .synthesized ? AppStrings.libraryUnarchiveButton(in: language) : AppStrings.libraryArchiveButton(in: language)) {
-                                actions.dispatchIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
-                            }
-                            .rewindButtonRole(.secondary).disabled(isLocked)
-                            .accessibilityIdentifier(AXID.Library.Inspector.archive)
-                            Spacer()
-                            Button(AppStrings.libraryDeleteButton(in: language), role: .destructive) { actions.dispatchIntent(.requestDelete([item.id], immediate: false)) }
-                                .rewindButtonRole(.secondary).disabled(isLocked)
-                                .accessibilityIdentifier(AXID.Library.Inspector.delete)
-                        }
-                    }.padding(18)
-                }
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "sidebar.right").font(.system(size: 26)).foregroundStyle(.secondary)
-                    Text(AppStrings.libraryEmptyInspectorHint(in: language)).font(.system(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+    func update(_ context: LibraryContext) {
+        if subviews.isEmpty {
+            identified(ID.container, role: .group)
+            install(scroll)
+        }
+        let c = context.coordinator
+        let p = context.projection
+        let lang = context.lang
+        if currentID != p.inspectedItem?.id {
+            currentID = p.inspectedItem?.id
+            editor = nil
+            note.stringValue = ""
+            scroll.contentView.scroll(to: .zero)
+        }
+        guard let item = p.inspectedItem else {
+            rows.display([RewindUI.symbol("sidebar.right", size: 26),
+                          RewindUI.label(AppStrings.libraryEmptyInspectorHint(in: lang), color: .secondaryLabelColor, lines: 0)])
+            return
+        }
+        let id = item.id
+        let locked = c.isCardLocked(id)
+        if locked { editor = nil }
+        let host = ClipHostActions.live(coordinator: c)
+        let edit = RewindButton(AppStrings.inspectorEditMetadataButton(in: lang), id: ID.editMetadata,
+                                help: AppStrings.libraryEditMetadataHelp(in: lang)) { [weak self] in
+            guard let self else { return }
+            editor = editor == nil ? SnippetMetadataEditorView() : nil
+            update(context)
+        }
+        edit.select(editor != nil)
+        var sections: [NSView] = [NSStackView.row([RewindUI.label(item.title, size: 15, weight: .semibold, lines: 0, selectable: true),
+                                                   NSView.spring(), edit.enabled(!locked)])]
+        if let editor {
+            editor.update(initialDraft: .init(item: item), isDisabled: locked, language: lang, namespace: .libraryInspector,
+                          onSave: { [weak self] patch in
+                self?.editor = nil
+                self?.update(context)
+                context.dispatch(.updateMetadata(clipID: id, patch: patch))
+            }, onCancel: { [weak self] in
+                self?.editor = nil
+                self?.update(context)
+            })
+            sections.append(editor)
+        } else {
+            let metadata = NSStackView.column(spacing: 4)
+            func line(_ label: String, _ value: String?) {
+                guard let value, !value.isEmpty else { return }
+                metadata.appendRow(RewindUI.label(label + "  " + value, lines: 0, selectable: true))
+            }
+            line(AppStrings.metadataSessionLabel(in: lang), item.sessionTopic)
+            line(AppStrings.metadataContextLabel(in: lang), item.contextSummary)
+            line(AppStrings.metadataKeywordsLabel(in: lang), item.keywords.joined(separator: ", "))
+            line(AppStrings.metadataCustomTagsLabel(in: lang), item.customTags.map { "#" + $0 }.joined(separator: " "))
+            if !metadata.arrangedSubviews.isEmpty { sections.append(metadata.surface()) }
+        }
+        let badges = NSStackView.row([context.source(item.source, item.sourcePlatform), RewindUI.caption(item.sourceTitle), NSView.spring()])
+        if let role = item.role { badges.addArrangedSubview(context.role(role, id: ID.rolePill)) }
+        if let color = item.color {
+            badges.addArrangedSubview(RewindUI.label(AppStrings.snippetColorName(color, in: lang), size: 10, color: color.tint)
+                .identified(ID.colorPill))
+        }
+        badges.addArrangedSubview(RewindUI.caption(AppStrings.snippetStatusBadge(item.status, in: lang)))
+        sections.append(badges)
+        let places = NSStackView.row()
+        if !item.places.isEmpty { places.addArrangedSubview(context.chips(item, namespace: .libraryInspector)) }
+        places.addArrangedSubview(NSView.spring())
+        places.addArrangedSubview(context.button(AppStrings.libraryChoosePlaceButton(in: lang), ID.choosePlace,
+                                                .openPlacePicker(clipIDs: [id]), role: .secondary))
+        sections.append(places)
+        if item.hasOriginal {
+            sections.append(context.button(AppStrings.exportOriginal(in: lang), ID.exportOriginal, .exportOriginal(clipID: id), role: .secondary))
+        }
+        if let locator = item.sourceLocator {
+            let actions = NSStackView.row([context.button(AppStrings.sourceActionButton(for: locator, in: lang),
+                                                         ID.sourceAction, .triggerSourceAction(item), role: .secondary)])
+            if case .antigravitySession = locator {
+                actions.addArrangedSubview(RewindButton(AppStrings.wakeAntigravityButton(in: lang), id: ID.wakeAntigravity,
+                                                        action: host.wakeAntigravity))
+            } else if case .dshSession(let sid) = locator {
+                actions.addArrangedSubview(RewindButton(AppStrings.wakeDSHButton(in: lang), id: ID.wakeDSH, action: host.wakeDSH))
+                actions.addArrangedSubview(RewindButton(AppStrings.copySessionIDButton(in: lang), id: ID.copySessionID) {
+                    host.copySessionID(sid)
+                })
+            }
+            sections.append(NSScrollView.scrolling(actions, horizontal: true))
+        }
+        let archived = item.status == .synthesized
+        if let peer = item.supersededBy, let title = peer.peerTitle {
+            let banner = NSStackView.column([RewindUI.label(AppStrings.librarySupersededBannerText(title, in: lang), lines: 0)])
+            if let reason = peer.rationale, !reason.isEmpty { banner.appendRow(RewindUI.label(reason, lines: 0)) }
+            let actions = NSStackView.row([context.button(AppStrings.libraryViewSupersedingClipButton(in: lang),
+                                                         ID.supersededView, .focusClip(peer.peerID)), NSView.spring()])
+            if !archived {
+                actions.addArrangedSubview(context.button(AppStrings.libraryArchiveButton(in: lang), ID.supersededArchive,
+                                                          .archiveClips([id])).enabled(!locked))
+            }
+            banner.appendRow(actions)
+            sections.append(banner.surface(.systemOrange, opacity: 0.1).identified(ID.supersededBanner, role: .group))
+        }
+        sections.append(RewindUI.divider())
+        sections.append(NSStackView.row([RewindUI.caption(AppStrings.libraryVerbatimExcerptLabel(in: lang)), NSView.spring(),
+            RewindButton(AppStrings.libraryCopyExcerptButton(in: lang), id: ID.copyExcerpt) { c.copyClipText(item.verbatimMarkdown) }]))
+        sections.append(context.excerpt(item, lines: 0).surface())
+        let detail = p.inspectedDetailState.resolvedDetail
+        let provenance = ClipProvenanceSectionView()
+        provenance.update(detailState: p.inspectedDetailState, sessionID: item.sourceLocator?.sessionID ?? detail?.context?.sessionID,
+            fallbackPrompt: item.precedingPromptEyebrow, fullExcerptText: nil, isTurnsExpanded: turnsExpanded,
+            onExpansionChange: { [weak self] in self?.turnsExpanded = $0 }, language: lang,
+            namespace: .libraryInspector, style: .libraryBoxed, onCopySessionID: host.copySessionID,
+            onRetry: { c.reloadCardDetail(id: id) })
+        sections.append(provenance)
+        let notes = detail?.notes ?? []
+        sections.append(RewindUI.caption(AppStrings.libraryNotesSectionLabel(notes.count, in: lang)))
+        for entry in notes {
+            let date = entry.createdAt.formatted(.dateTime.month().day().hour().minute().locale(lang.locale))
+            sections.append(RewindUI.message(entry.author + " · " + date, text: entry.content))
+        }
+        note.configure(AppStrings.libraryNotePlaceholder(in: lang), id: ID.noteField)
+        add.title = AppStrings.libraryAddNoteButton(in: lang)
+        note.change = { [weak add] in add?.isEnabled = !locked && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        note.change?(note.stringValue)
+        add.invoke = { [weak self] in
+            guard let self, !c.isCardLocked(id), add.isEnabled else { return }
+            context.dispatch(.appendNote(clipID: id, text: note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)))
+            note.stringValue = ""
+            add.isEnabled = false
+        }
+        note.submit = add.invoke
+        sections.append(input)
+        if !item.resolvedLinks.isEmpty { sections.append(links(item, context, locked)) }
+        let related = p.relatedPlaceItems
+        if !related.isEmpty {
+            sections.append(NSStackView.row([RewindUI.caption(AppStrings.libraryRelatedClipsLabel(related.count, in: lang)), NSView.spring(),
+                context.button(AppStrings.libraryMergeStartChatButton(in: lang), ID.mergeStartChat,
+                               .stageAndOpenHandoff(clipIDs: [id] + related.map(\.id)), role: .secondary)]))
+            for peer in related {
+                let symbol = c.checkedCardIDs.contains(peer.id) ? "checkmark.circle.fill" : "doc.text"
+                sections.append(NSStackView.row([context.button(peer.title, ID.related(peer.id), .focusClip(peer.id), symbol: symbol),
+                    NSView.spring(), RewindUI.caption(peer.createdAt.formatted(.dateTime.month().day().locale(lang.locale)))]))
             }
         }
-        .onChange(of: item?.id) { _, _ in
-            draftNoteText = ""
-            isEditingMetadata = false
-        }
-        .onChange(of: isLocked) { _, locked in
-            if locked {
-                isEditingMetadata = false
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.Inspector.container)
-    }
-}
-
-@MainActor
-private struct LibraryInspectorHeaderSection: View {
-    let item: LibraryClipItem
-    let isLocked: Bool
-    @Binding var isEditingMetadata: Bool
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let actions: LibraryInspectorActions
-
-    private var hasMetadataLines: Bool {
-        (item.sessionTopic?.isEmpty == false)
-            || (item.contextSummary?.isEmpty == false)
-            || !item.keywords.isEmpty
-            || !item.customTags.isEmpty
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.title).font(.title3.weight(.semibold)).textSelection(.enabled)
-                Spacer(minLength: 4)
-                Button(AppStrings.inspectorEditMetadataButton(in: language)) {
-                    isEditingMetadata.toggle()
-                }
-                .rewindButtonRole(.toolbar)
-                .focusEffectDisabled()
-                .font(.system(size: 11, weight: isEditingMetadata ? .semibold : .medium))
-                .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.secondary)
-                .disabled(isLocked)
-                .accessibilityIdentifier(AXID.Library.Inspector.editMetadata)
-                .help(AppStrings.libraryEditMetadataHelp(in: language))
-            }
-            if isEditingMetadata {
-                SnippetMetadataEditorView(
-                    initialDraft: SnippetMetadataDraft(item: item),
-                    isDisabled: isLocked,
-                    language: language,
-                    namespace: .libraryInspector,
-                    onSave: { patch in
-                        actions.dispatchIntent(.updateMetadata(clipID: item.id, patch: patch))
-                        isEditingMetadata = false
-                    },
-                    onCancel: {
-                        isEditingMetadata = false
-                    }
-                )
-            } else if hasMetadataLines {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let sessionTopic = item.sessionTopic, !sessionTopic.isEmpty {
-                        metadataLine(label: AppStrings.metadataSessionLabel(in: language), value: sessionTopic)
-                    }
-                    if let contextSummary = item.contextSummary, !contextSummary.isEmpty {
-                        metadataLine(label: AppStrings.metadataContextLabel(in: language), value: contextSummary)
-                    }
-                    if !item.keywords.isEmpty {
-                        metadataLine(
-                            label: AppStrings.metadataKeywordsLabel(in: language),
-                            value: item.keywords.joined(separator: ", ")
-                        )
-                    }
-                    if !item.customTags.isEmpty {
-                        metadataLine(
-                            label: AppStrings.metadataCustomTagsLabel(in: language),
-                            value: item.customTags.map { "#\($0)" }.joined(separator: " ")
-                        )
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .librarySurface(cornerRadius: 7, fillOpacity: 0.04)
-            }
-            HStack(spacing: 6) {
-                LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
-                Text(item.sourceTitle).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 4)
-                if let role = item.role {
-                    HStack(spacing: 4) {
-                        Image(systemName: role.symbolName)
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(AppStrings.snippetRoleName(role, in: language))
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(role.displayColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(role.displayColor.opacity(0.14)))
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(AXID.Library.Inspector.rolePill)
-                }
-                if let color = item.color {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(color.displayColor)
-                            .frame(width: 7, height: 7)
-                        Text(AppStrings.snippetColorName(color, in: language))
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(color.displayColor.opacity(0.14)))
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(AXID.Library.Inspector.colorPill)
-                }
-                Text(AppStrings.snippetStatusBadge(item.status, in: language)).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                HUDPlaceChipStrip(
-                    snippetID: item.id,
-                    refs: item.places,
-                    namespace: .libraryInspector,
-                    title: placeTitle,
-                    language: language
-                ) { ref in
-                    actions.dispatchIntent(.removePlace(clipID: item.id, ref: ref))
-                }
-                Spacer(minLength: 4)
-                Button(AppStrings.libraryChoosePlaceButton(in: language)) { actions.dispatchIntent(.openPlacePicker(clipIDs: [item.id])) }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Library.Inspector.choosePlace)
-            }
-            if item.hasOriginal {
-                Button(AppStrings.exportOriginal(in: language)) { actions.dispatchIntent(.exportOriginal(clipID: item.id)) }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Library.Inspector.exportOriginal)
-            }
-            if let locator = item.sourceLocator {
-                HStack(spacing: 6) {
-                    Button(AppStrings.sourceActionButton(for: locator, in: language)) { actions.dispatchIntent(.triggerSourceAction(item)) }
-                        .rewindButtonRole(.secondary).accessibilityIdentifier(AXID.Library.Inspector.sourceAction)
-                    if case .antigravitySession = locator {
-                        Button(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity)
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier(AXID.Library.Inspector.wakeAntigravity)
-                    } else if case .dshSession(let sid) = locator {
-                        Button(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH)
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier(AXID.Library.Inspector.wakeDSH)
-                        Button(AppStrings.copySessionIDButton(in: language)) { actions.host.copySessionID(sid) }
-                            .rewindButtonRole(.toolbar).focusEffectDisabled()
-                            .accessibilityIdentifier(AXID.Library.Inspector.copySessionID)
-                    }
-                }
-            }
-        }
+        let archive = archived ? AppStrings.libraryUnarchiveButton(in: lang) : AppStrings.libraryArchiveButton(in: lang)
+        sections.append(RewindUI.divider())
+        sections.append(NSStackView.row([
+            context.button(archive, ID.archive, archived ? .unarchiveClips([id]) : .archiveClips([id]), role: .secondary).enabled(!locked),
+            NSView.spring(),
+            context.button(AppStrings.libraryDeleteButton(in: lang), ID.delete, .requestDelete([id], immediate: false),
+                           role: .secondary).enabled(!locked)
+        ]))
+        rows.display(sections)
     }
 
-    private func metadataLine(label: String, value: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .leading)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 11))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private func links(_ item: LibraryClipItem, _ context: LibraryContext, _ locked: Bool) -> NSView {
+        let lang = context.lang
+        let links = item.resolvedLinks
+        let peers = links.filter { !$0.isDangling }.map(\.peerID)
+        let header = NSStackView.row([RewindUI.caption(AppStrings.libraryKnowledgeLinksLabel(links.count, in: lang)), NSView.spring()])
+        if !peers.isEmpty {
+            header.addArrangedSubview(context.button(AppStrings.libraryMergeStartChatButton(in: lang), ID.linksStartChat,
+                                                   .stageAndOpenHandoff(clipIDs: [item.id] + peers), role: .secondary))
         }
-    }
-}
-
-@MainActor
-private struct LibraryInspectorNotesSection: View {
-    let itemID: String
-    let notes: [SnippetNote]
-    let isLocked: Bool
-    @Binding var draftNoteText: String
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(AppStrings.libraryNotesSectionLabel(notes.count, in: language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            ForEach(notes) { note in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(note.author).font(.system(size: 10, weight: .semibold))
-                        Spacer()
-                        Text(note.createdAt, format: .dateTime.month().day().hour().minute()).font(.system(size: 10))
-                    }.foregroundStyle(.secondary)
-                    Text(note.content).font(.system(size: 11.5)).textSelection(.enabled)
-                }.padding(7).frame(maxWidth: .infinity, alignment: .leading).librarySurface(cornerRadius: 6, fillOpacity: 0.04)
+        let column = NSStackView.column([header])
+        for link in links {
+            let title = AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: link.direction, in: lang)
+            let peer = link.peerTitle ?? AppStrings.libraryDanglingLinkTitle(link.peerID, in: lang)
+            let focus = context.button(title + " · " + peer, ID.linkFocus(link.id), .focusClip(link.peerID), symbol: link.kind.symbolName)
+            focus.contentTintColor = link.kind.tint
+            let row = NSStackView.row([focus.enabled(!link.isDangling), NSView.spring()])
+            if !link.isDangling {
+                row.addArrangedSubview(RewindUI.icon("rectangle.split.2x1", AppStrings.libraryCompareWithPeerHelp(in: lang),
+                    ID.linkCompare(link.id)) { context.dispatch(.openCompareBench([item.id, link.peerID])) })
             }
-            HStack(spacing: 6) {
-                TextField(AppStrings.libraryNotePlaceholder(in: language), text: $draftNoteText).textFieldStyle(.roundedBorder).font(.system(size: 11.5)).onSubmit(submitNote).accessibilityIdentifier(AXID.Library.Inspector.noteField)
-                Button(AppStrings.libraryAddNoteButton(in: language), action: submitNote).rewindButtonRole(.secondary).disabled(isLocked || draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier(AXID.Library.Inspector.addNote)
-            }
+            row.addArrangedSubview(RewindUI.icon("minus.circle", AppStrings.libraryRemoveLinkHelp(in: lang), ID.linkRemove(link.id)) {
+                let outgoing = link.direction == .outgoing
+                context.dispatch(.removeLink(sourceID: outgoing ? item.id : link.peerID,
+                                             targetID: outgoing ? link.peerID : item.id, kind: link.kind))
+            }.enabled(!locked))
+            column.appendRow(row)
+            if let rationale = link.rationale, !rationale.isEmpty { column.appendRow(RewindUI.label(rationale, lines: 0)) }
         }
-    }
-
-    private func submitNote() {
-        let trimmed = draftNoteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isLocked, !trimmed.isEmpty else { return }
-        onIntent(.appendNote(clipID: itemID, text: trimmed))
-        draftNoteText = ""
-    }
-}
-
-@MainActor
-private struct LibraryInspectorSupersededBanner: View {
-    let itemID: String
-    let peerID: String
-    let peerTitle: String
-    let rationale: String?
-    let isArchived: Bool
-    let isLocked: Bool
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color(red: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0))
-                Text(AppStrings.librarySupersededBannerText(peerTitle, in: language))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(2)
-            }
-            if let rationale, !rationale.isEmpty {
-                Text(rationale)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                Button(AppStrings.libraryViewSupersedingClipButton(in: language)) {
-                    onIntent(.focusClip(peerID))
-                }
-                .rewindButtonRole(.secondary)
-                .controlSize(.mini)
-                .accessibilityIdentifier(AXID.Library.Inspector.supersededView)
-                if !isArchived {
-                    Button(AppStrings.libraryArchiveButton(in: language)) {
-                        onIntent(.archiveClips([itemID]))
-                    }
-                    .rewindButtonRole(.secondary)
-                    .controlSize(.mini)
-                    .disabled(isLocked)
-                    .accessibilityIdentifier(AXID.Library.Inspector.supersededArchive)
-                }
-            }
-        }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.10)))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.28), lineWidth: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.Inspector.supersededBanner)
-    }
-}
-
-@MainActor
-private struct LibraryInspectorKnowledgeLinksSection: View {
-    let itemID: String
-    let links: [ResolvedSnippetLink]
-    let isLocked: Bool
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(AppStrings.libraryKnowledgeLinksLabel(links.count, in: language))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                let linkedExistingIDs = links.filter { !$0.isDangling }.map(\.peerID)
-                if !linkedExistingIDs.isEmpty {
-                    Button(AppStrings.libraryMergeStartChatButton(in: language)) {
-                        onIntent(.stageAndOpenHandoff(clipIDs: [itemID] + linkedExistingIDs))
-                    }
-                    .rewindButtonRole(.secondary)
-                    .controlSize(.mini)
-                    .accessibilityIdentifier(AXID.Library.Inspector.linksStartChat)
-                }
-            }
-            ForEach(links) { link in
-                HStack(alignment: .top, spacing: 6) {
-                    Button {
-                        guard !link.isDangling else { return }
-                        onIntent(.focusClip(link.peerID))
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 5) {
-                                Image(systemName: link.kind.symbolName)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(link.kind.displayColor)
-                                Text(AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: link.direction, in: language))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(link.kind.displayColor)
-                                Text(link.peerTitle ?? AppStrings.libraryDanglingLinkTitle(link.peerID, in: language))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(link.isDangling ? .secondary : .primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                            }
-                            if let rationale = link.rationale, !rationale.isEmpty {
-                                Text(rationale)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .disabled(link.isDangling)
-                    .accessibilityIdentifier(AXID.Library.Inspector.linkFocus(link.id))
-
-                    if !link.isDangling {
-                        Button {
-                            onIntent(.openCompareBench([itemID, link.peerID]))
-                        } label: {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 18, height: 18)
-                        }
-                        .rewindButtonRole(.toolbar)
-                        .focusEffectDisabled()
-                        .help(AppStrings.libraryCompareWithPeerHelp(in: language))
-                        .accessibilityLabel(AppStrings.libraryCompareWithPeerHelp(in: language))
-                        .accessibilityIdentifier(AXID.Library.Inspector.linkCompare(link.id))
-                    }
-
-                    Button {
-                        let sourceID = link.direction == .outgoing ? itemID : link.peerID
-                        let targetID = link.direction == .outgoing ? link.peerID : itemID
-                        onIntent(.removeLink(sourceID: sourceID, targetID: targetID, kind: link.kind))
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18, height: 18)
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .disabled(isLocked)
-                    .help(AppStrings.libraryRemoveLinkHelp(in: language))
-                    .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
-                    .accessibilityIdentifier(AXID.Library.Inspector.linkRemove(link.id))
-                }
-                .padding(7)
-                .librarySurface(cornerRadius: 6, fillOpacity: 0.04)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.Inspector.knowledgeLinks)
-    }
-}
-
-@MainActor
-private struct LibraryInspectorRelatedSection: View {
-    let itemID: String
-    let relatedItems: [LibraryClipItem]
-    let checkedIDs: Set<String>
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(AppStrings.libraryRelatedClipsLabel(relatedItems.count, in: language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Button(AppStrings.libraryMergeStartChatButton(in: language)) { onIntent(.stageAndOpenHandoff(clipIDs: [itemID] + relatedItems.map(\.id))) }.rewindButtonRole(.secondary).accessibilityIdentifier(AXID.Library.Inspector.mergeStartChat)
-            }
-            ForEach(relatedItems) { rel in
-                Button { onIntent(.focusClip(rel.id)) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: checkedIDs.contains(rel.id) ? "checkmark.circle.fill" : "doc.text").font(.system(size: 11)).foregroundStyle(checkedIDs.contains(rel.id) ? Color.accentColor : Color.secondary)
-                        Text(rel.title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                        Spacer()
-                        Text(rel.createdAt, format: .dateTime.month().day()).font(.system(size: 10)).foregroundStyle(.secondary)
-                    }.padding(7).librarySurface(cornerRadius: 6, fillOpacity: 0.035).contentShape(Rectangle())
-                }
-                .rewindButtonRole(.toolbar).focusEffectDisabled()
-                .accessibilityIdentifier(AXID.Library.Inspector.related(rel.id))
-            }
-        }
+        return column.identified(ID.knowledgeLinks, role: .group)
     }
 }

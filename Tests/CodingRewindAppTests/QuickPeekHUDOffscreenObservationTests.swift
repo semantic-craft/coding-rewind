@@ -161,38 +161,6 @@ private func pressAccessibilityElement(identifier: String, in root: Any) -> Bool
 }
 
 @MainActor
-private func firstEditableTextField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstEditableTextField(in: subview) {
-            return match
-        }
-    }
-    return nil
-}
-
-@MainActor
-private func focusHUDSearchField(in panel: QuickPeekHUDPanel) -> Bool {
-    autoreleasepool {
-        guard let contentView = panel.contentView,
-              let field = firstEditableTextField(in: contentView) else {
-            return
-        }
-        _ = panel.makeFirstResponder(field)
-    }
-    drainHUDRunLoop(0.03)
-    return autoreleasepool {
-        guard let contentView = panel.contentView,
-              let responderView = panel.firstResponder as? NSView else {
-            return false
-        }
-        return responderView.isDescendant(of: contentView)
-    }
-}
-
-@MainActor
 private func sendSpaceKeyPress(to panel: QuickPeekHUDPanel) throws {
     let timestamp = ProcessInfo.processInfo.systemUptime
     let down = try #require(NSEvent.keyEvent(
@@ -361,7 +329,7 @@ extension AppShortcutsTests {
         #expect(!harness.panel.viewsNeedDisplay)
     }
 
-    @Test func quickPeekHUDUnmountsAndDeallocatesHostingViewAcrossAllDismissPaths() async throws {
+    @Test func quickPeekHUDUnmountsAndDeallocatesNativeViewAcrossAllDismissPaths() async throws {
         let harness = try HUDOffscreenHarness.make()
         defer { harness.tearDown() }
 
@@ -395,12 +363,12 @@ extension AppShortcutsTests {
             #expect(hasAccessibilityIdentifier("hud.close", in: harness.panel))
             #expect(hasAccessibilityText(expectedVisibleText, in: harness.panel))
 
-            weak var weakHostedView: NSView?
-            let hadHostedView = autoreleasepool {
-                weakHostedView = harness.panel.contentView?.subviews.first
-                return weakHostedView != nil
+            weak var hudRoot: QuickPeekHUDRootView?
+            let hadHUDRoot = autoreleasepool {
+                hudRoot = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
+                return hudRoot != nil
             }
-            #expect(hadHostedView)
+            #expect(hadHUDRoot)
 
             switch path {
             case .orderOut:
@@ -421,10 +389,10 @@ extension AppShortcutsTests {
             }
 
             try await settleAutoreleaseAndRunLoop(iterations: 4, slice: 0.02)
-            let hostedViewDeallocated = (weakHostedView == nil)
+            let hudRootDeallocated = (hudRoot == nil)
             #expect(!harness.panel.isVisible)
             #expect(harness.panel.contentView?.subviews.isEmpty == true)
-            #expect(hostedViewDeallocated)
+            #expect(hudRootDeallocated)
 
             harness.panel.viewsNeedDisplay = false
             let nextText = "Hidden payload after \(path)"
@@ -480,7 +448,17 @@ extension AppShortcutsTests {
         #expect(hasAccessibilityText(AppStrings.closeHUDLabel(in: .en), in: harness.panel))
         #expect(hasAccessibilityText(AppStrings.searchAccessibilityLabel(in: .en), in: harness.panel))
 
-        let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first)
+        let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView)
+        func findInspector(in view: NSView) -> HUDCardInspectorView? {
+            if let inspector = view as? HUDCardInspectorView { return inspector }
+            for child in view.subviews {
+                if let inspector = findInspector(in: child) { return inspector }
+            }
+            return nil
+        }
+        let inspector = try #require(findInspector(in: mountedBeforeResize))
+        let originalWidth = inspector.bounds.width
+        #expect(originalWidth > mountedBeforeResize.bounds.width / 2)
         harness.panel.setFrame(
             NSRect(origin: harness.panel.frame.origin, size: NSSize(width: 840, height: 600)),
             display: true
@@ -488,6 +466,7 @@ extension AppShortcutsTests {
         drainHUDRunLoop(0.02)
         #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
+        #expect(inspector.bounds.width > originalWidth)
         harness.panel.presentNonActivating()
         drainHUDRunLoop(0.02)
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)
@@ -529,6 +508,44 @@ extension AppShortcutsTests {
         drainHUDRunLoop(0.02)
         try sendSpaceKeyPress(to: harness.panel)
         #expect(!harness.coordinator.checkedCardIDs.contains("rw-space-card"))
+    }
+
+    @Test func quickPeekHUDProjectFormsPreserveFocusAndRejectEmptyPlaceNames() async throws {
+        let harness = try HUDOffscreenHarness.make()
+        defer { harness.tearDown() }
+        try await harness.triggerHotStreamRefresh(id: "rw-project", verbatimText: "Place this clip")
+        let panel = harness.panel
+        panel.presentAndFocus()
+        try await settleAutoreleaseAndRunLoop()
+        let content = try #require(panel.contentView)
+        #expect(pressAccessibilityElement(identifier: "hud.place.create", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        let title = try #require(content.editableField("hud.createPlace.title"))
+        let input = try #require(title.currentEditor() as? NSTextView)
+        #expect(panel.firstResponder === input)
+        input.insertText("Summer Reading", replacementRange: input.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(hasAccessibilityText("#project/summer-reading", in: panel))
+        #expect(pressAccessibilityElement(identifier: "hud.createPlace.cancel", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        #expect(!hasAccessibilityIdentifier("hud.createPlace", in: panel))
+        #expect(harness.coordinator.openPlacePicker(for: "rw-project"))
+        try await settleAutoreleaseAndRunLoop()
+        let query = try #require(content.editableField("hud.placePicker.field"))
+        let fieldEditor = try #require(query.currentEditor() as? NSTextView)
+        fieldEditor.insertText("Reading", replacementRange: fieldEditor.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(harness.coordinator.placePicker?.query == "Reading")
+        #expect(hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
+        #expect(pressAccessibilityElement(identifier: "hud.placePicker.toggleOptions", in: panel))
+        try await settleAutoreleaseAndRunLoop()
+        #expect(hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
+        #expect(hasAccessibilityIdentifier("hud.placePicker.externalRef", in: panel))
+        fieldEditor.selectAll(nil)
+        fieldEditor.insertText(" ", replacementRange: fieldEditor.selectedRange())
+        try await settleAutoreleaseAndRunLoop()
+        #expect(!hasAccessibilityIdentifier("hud.placePicker.create", in: panel))
+        #expect(!hasAccessibilityIdentifier("hud.placePicker.aliases", in: panel))
     }
 
     @Test func quickPeekHUDShowsPlaceChipsSectionsMapAndPickerInsideTheNonActivatingPanel() async throws {

@@ -443,7 +443,7 @@ struct CorePerfAndResilienceTests {
         #expect(baselineComputes == 1)
         #expect(first.visibleItems.count == 2)
 
-        // Repeated reads during SwiftUI body evaluation must be O(1) with ZERO recomputation
+        // Repeated reads during view updates must be O(1) with ZERO recomputation
         for _ in 0..<25 {
             let repeated = coordinator.libraryProjection
             #expect(repeated == first)

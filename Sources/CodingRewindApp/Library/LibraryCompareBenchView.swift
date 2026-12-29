@@ -1,39 +1,41 @@
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import CodingRewindCore
-import SwiftUI
 
-@MainActor
-struct LibraryCompareBenchView: View {
-    private enum DrawerTab: String {
-        case synthesis
-        case links
-    }
-
-    private enum DrawerField: Hashable {
-        case synthesisTitle
-        case synthesisBody
-        case linkRationale
-    }
-
+final class LibraryCompareBenchView: RewindView {
+    private typealias ID = AXID.Library.CompareBench
+    private enum DrawerTab: String { case synthesis, links }
     private static let synthesisRoles: [SnippetRole] = [.claim, .decision, .question, .evidence]
 
-    let bench: LibraryCompareBenchProjection
-    let focusedID: String?
-    let lockedIDs: Set<String>
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
+    private struct ColumnContent: Equatable {
+        let bench: LibraryCompareBenchProjection
+        let language: AppLanguage
+        let lockedIDs: Set<String>
+    }
 
-    @State private var activeTab: DrawerTab = .synthesis
-    @State private var synthesisRole: SnippetRole = .claim
-    @State private var synthesisTitle: String = ""
-    @State private var synthesisBody: String = ""
-    @State private var linkSourceID: String = ""
-    @State private var linkTargetID: String = ""
-    @State private var linkKind: SnippetLinkKind = .supports
-    @State private var linkRationale: String = ""
-    @FocusState private var focusedField: DrawerField?
+    private let content = NSStackView.column()
+    private var renderedColumns: ColumnContent?
+    private var columnBoxes: [String: NSBox] = [:]
+    private let columnArea = RewindView()
+    private let drawer = NSStackView.column()
+    private let titleField = RewindField()
+    private let bodyField = RewindField()
+    private let rationale = RewindField()
+    private let create = RewindButton("", id: ID.synthCreate, role: .primary) {}
+    private let linkRow = NSStackView.row()
+    private var context: LibraryContext!
+    private var bench: LibraryCompareBenchProjection { context.projection.compareBench }
+    private var lockedIDs: Set<String> { context.coordinator.lockedConversationCardIDs }
+    private var language: AppLanguage { context.lang }
+    private var synthesisTitle: String { titleField.stringValue }
+    private var synthesisBody: String { bodyField.stringValue }
+    private var linkRationale: String { rationale.stringValue }
+    private var activeTab: DrawerTab = .synthesis
+    private var synthesisRole: SnippetRole = .claim
+    private var linkSourceID = ""
+    private var linkTargetID = ""
+    private var linkKind: SnippetLinkKind = .supports
 
     private var benchItemIDs: [String] {
         bench.items.map(\.id)
@@ -69,479 +71,185 @@ struct LibraryCompareBenchView: View {
         return source.isEmpty || target.isEmpty || source == target || lockedIDs.contains(source)
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            columnsArea
-            Divider()
-            bottomWorkbenchDrawer
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .textBackgroundColor))
-        .onAppear { syncLinkEndpoints() }
-        .onChange(of: benchItemIDs) { _, _ in syncLinkEndpoints() }
-        .onChange(of: linkSourceID) { _, newSource in
-            if newSource == linkTargetID {
-                linkTargetID = bench.items.first(where: { $0.id != newSource })?.id ?? ""
+    func update(_ context: LibraryContext) {
+        self.context = context
+        if subviews.isEmpty {
+            identified(ID.container, role: .group)
+            install(content)
+            titleField.submit = { [weak bodyField] in
+                guard let bodyField else { return }
+                bodyField.window?.makeFirstResponder(bodyField)
             }
+            rationale.submit = { [weak self] in self?.submitLink() }
+            bodyField.usesSingleLineMode = false
+            bodyField.cell?.wraps = true
+            bodyField.cell?.isScrollable = false
+            bodyField.maximumNumberOfLines = 4
+            bodyField.sized(height: 58)
+            bodyField.change = { [weak self] _ in
+                guard let self else { return }
+                create.isEnabled = !isSynthesisDisabled
+            }
+            create.invoke = { [weak self] in self?.submitSynthesis() }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.CompareBench.container)
-        .accessibilityValue(
-            AXID.SemanticValue.libraryCompareBench(
-                itemCount: bench.items.count,
-                tab: activeTab.rawValue
-            )
-        )
+        syncLinkEndpoints()
+        let heading = AppStrings.libraryCompareBenchTitle(count: bench.items.count, in: language)
+        let header = NSStackView.row([RewindUI.symbol("rectangle.split.2x1"), RewindUI.label(heading, size: 13, weight: .semibold)])
+        for ref in bench.sharedPlaces {
+            header.addArrangedSubview(RewindUI.caption(context.coordinator.placeTitle(for: ref)))
+        }
+        header.addArrangedSubview(NSView.spring())
+        header.addArrangedSubview(context.button(AppStrings.libraryCompareSendToChatButton(in: language), ID.handoff,
+                                                .stageAndOpenHandoff(clipIDs: benchItemIDs), role: .secondary))
+        header.addArrangedSubview(context.button(AppStrings.libraryCompareCloseButton(in: language), ID.close, .closeCompareBench))
+        updateColumns()
+        content.display([header, columnArea, RewindUI.divider(), drawer])
+        renderDrawer()
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "rectangle.split.2x1")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-            Text(AppStrings.libraryCompareBenchTitle(count: bench.items.count, in: language))
-                .font(.system(size: 13.5, weight: .semibold))
-            if !bench.sharedPlaces.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(bench.sharedPlaces, id: \.self) { ref in
-                        Text(placeTitle(ref))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    }
-                }
-            }
-            Spacer(minLength: 8)
-            Button(AppStrings.libraryCompareSendToChatButton(in: language)) {
-                onIntent(.stageAndOpenHandoff(clipIDs: benchItemIDs))
-            }
-            .rewindButtonRole(.secondary)
-            .controlSize(.small)
-            .accessibilityIdentifier(AXID.Library.CompareBench.handoff)
-
-            Button(AppStrings.libraryCompareCloseButton(in: language)) {
-                onIntent(.closeCompareBench)
-            }
-            .rewindButtonRole(.secondary)
-            .controlSize(.small)
-            .accessibilityIdentifier(AXID.Library.CompareBench.close)
+    private func updateColumns() {
+        // Leave the scroll views and AppKit field editor attached during focus and inspector changes.
+        let next = ColumnContent(bench: bench, language: language, lockedIDs: lockedIDs)
+        if renderedColumns == next {
+            for (id, box) in columnBoxes { context.updateCardStyle(box, clipID: id) }
+            return
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.8))
-    }
-
-    @ViewBuilder
-    private var columnsArea: some View {
+        renderedColumns = next
+        columnBoxes.removeAll()
+        let columns = NSStackView.panes(bench.items.map(column))
+        columns.distribution = .fillEqually
+        let area: NSView
         if bench.items.count > 3 {
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(bench.items) { item in
-                        columnView(for: item)
-                            .frame(minWidth: 260, maxWidth: 340, maxHeight: .infinity)
-                    }
-                }
-                .padding(14)
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasHorizontalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.documentView = columns
+            columns.translatesAutoresizingMaskIntoConstraints = false
+            let clip = scroll.contentView
+            NSLayoutConstraint.activate([columns.heightAnchor.constraint(equalTo: clip.heightAnchor),
+                columns.topAnchor.constraint(equalTo: clip.topAnchor), columns.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+                columns.widthAnchor.constraint(equalToConstant: CGFloat(bench.items.count) * 290)])
+            area = scroll
+        } else { area = columns }
+        columnArea.install(area)
+    }
+
+    private func column(_ item: LibraryClipItem) -> NSView {
+        let id = item.id
+        let header = NSStackView.row(spacing: 4)
+        if let role = item.role {
+            header.addArrangedSubview(RewindUI.symbol(role.symbolName, size: 11, color: role.tint))
+            header.addArrangedSubview(RewindUI.label(AppStrings.snippetRoleName(role, in: language), size: 10, color: role.tint))
+        }
+        header.addArrangedSubview(context.button(item.title, ID.focus(id), .focusClip(id)))
+        header.addArrangedSubview(NSView.spring())
+        if item.sourceLocator != nil {
+            header.addArrangedSubview(RewindUI.icon("arrow.up.right", AppStrings.libraryReadingStripOpenSource(in: language),
+                ID.source(id)) { [weak self] in self?.context.dispatch(.triggerSourceAction(item)) })
+        }
+        header.addArrangedSubview(RewindUI.icon("xmark", AppStrings.libraryCompareRemoveClipHelp(in: language),
+            ID.remove(id)) { [weak self] in self?.context.dispatch(.removeFromCompareBench(id)) })
+        let text = NSStackView.column()
+        if let prompt = item.precedingPromptEyebrow, !prompt.isEmpty {
+            text.appendRow(RewindUI.label(prompt, color: .secondaryLabelColor, lines: 0))
+        }
+        text.appendRow(context.excerpt(item, lines: 0))
+        for link in bench.internalLinks where link.sourceID == id || link.targetID == id {
+            let outgoing = link.sourceID == id
+            let peer = outgoing ? link.targetID : link.sourceID
+            let kind = AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: outgoing ? .outgoing : .incoming, in: language)
+            let title = kind + " · " + (itemsByID[peer]?.title ?? peer)
+            let button = remove(link, id: ID.linkRemove(id: link.id, isOutgoing: outgoing))
+            text.appendRow(NSStackView.row([RewindUI.label(title, color: link.kind.tint, lines: 0), button]))
+            if let reason = link.rationale, !reason.isEmpty { text.appendRow(RewindUI.label(reason, lines: 0)) }
+        }
+        let date = item.createdAt.formatted(.dateTime.month().day().hour().minute().locale(language.locale))
+        let source = NSStackView.row([context.source(item.source, item.sourcePlatform), NSView.spring(), RewindUI.caption(date)])
+        let body = NSStackView.column([header, source, RewindUI.divider(), NSScrollView.scrolling(text.padded(2))])
+        let card = context.framedCard(item, id: ID.column(id), content: body)
+        columnBoxes[id] = card.box
+        return card.view
+    }
+
+    private func remove(_ link: LibraryBenchLink, id: String) -> NSView {
+        RewindUI.icon("minus.circle", AppStrings.libraryRemoveLinkHelp(in: language), id) { [weak self] in
+            self?.context.dispatch(.removeLink(sourceID: link.sourceID, targetID: link.targetID, kind: link.kind))
+        }.enabled(!lockedIDs.contains(link.sourceID))
+    }
+
+    private func renderDrawer() {
+        setAccessibilityValue(AXID.SemanticValue.libraryCompareBench(itemCount: bench.items.count, tab: activeTab.rawValue))
+        let tabs = NSStackView.row()
+        for tab in [DrawerTab.synthesis, .links] {
+            let synth = tab == .synthesis
+            let title = synth ? AppStrings.libraryCompareTabSynthesis(in: language) : AppStrings.libraryCompareTabLinks(in: language)
+            let button = RewindButton(title, id: synth ? ID.tabSynthesis : ID.tabLinks, role: .chip) { [weak self] in
+                self?.activeTab = tab
+                self?.renderDrawer()
             }
+            button.select(activeTab == tab)
+            tabs.addArrangedSubview(button)
+        }
+        tabs.addArrangedSubview(NSView.spring())
+        if activeTab == .synthesis {
+            let roles = NSStackView.row()
+            for role in Self.synthesisRoles {
+                let button = RewindButton(AppStrings.snippetRoleName(role, in: language), id: ID.synthRole(role), role: .chip) {
+                    [weak self] in
+                    self?.synthesisRole = role
+                    self?.renderDrawer()
+                }
+                button.select(synthesisRole == role, tint: role.tint)
+                roles.addArrangedSubview(button)
+            }
+            roles.addArrangedSubview(NSView.spring())
+            create.title = AppStrings.libraryCompareSynthCreateButton(in: language)
+            create.isEnabled = !isSynthesisDisabled
+            roles.addArrangedSubview(create)
+            titleField.configure(AppStrings.libraryCompareSynthTitlePlaceholder(in: language), id: ID.synthTitle)
+            bodyField.configure(AppStrings.libraryCompareSynthBodyPlaceholder(in: language), id: ID.synthBody)
+            drawer.display([tabs, roles, titleField, bodyField])
         } else {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(bench.items) { item in
-                    columnView(for: item)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .padding(14)
+            displayLinks(tabs)
         }
     }
 
-    private func columnView(for item: LibraryClipItem) -> some View {
-        let isFocused = focusedID == item.id
-        let itemLinks = bench.internalLinks.filter { $0.sourceID == item.id || $0.targetID == item.id }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let role = item.role {
-                    HStack(spacing: 3) {
-                        Image(systemName: role.symbolName)
-                            .font(.system(size: 9, weight: .semibold))
-                        Text(AppStrings.snippetRoleName(role, in: language))
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(role.displayColor)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(role.displayColor.opacity(0.14)))
-                    .fixedSize()
-                }
-                Button {
-                    onIntent(.focusClip(item.id))
-                } label: {
-                    Text(item.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .rewindButtonRole(.toolbar)
-                .focusEffectDisabled()
-                .accessibilityIdentifier(AXID.Library.CompareBench.focus(item.id))
-
-                if item.sourceLocator != nil {
-                    Button {
-                        onIntent(.triggerSourceAction(item))
-                    } label: {
-                        Image(systemName: "arrow.up.forward.square")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .accessibilityLabel(AppStrings.libraryReadingStripOpenSource(in: language))
-                    .accessibilityIdentifier(AXID.Library.CompareBench.source(item.id))
-                    .help(AppStrings.libraryReadingStripOpenSource(in: language))
-                }
-
-                Button {
-                    onIntent(.removeFromCompareBench(item.id))
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                }
-                .rewindButtonRole(.toolbar)
-                .focusEffectDisabled()
-                .accessibilityLabel(AppStrings.libraryCompareRemoveClipHelp(in: language))
-                .help(AppStrings.libraryCompareRemoveClipHelp(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.remove(item.id))
+    private func displayLinks(_ tabs: NSView) {
+        let source = RewindPicker(benchItemIDs, selected: effectiveSourceID, id: ID.linkSource,
+            label: AppStrings.libraryCompareLinkSourceLabel(in: language), title: { itemsByID[$0]?.title ?? $0 }) { [weak self] in
+                self?.linkSourceID = $0
+                self?.syncLinkEndpoints()
+                self?.renderDrawer()
             }
-
-            HStack(spacing: 6) {
-                LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
-                Spacer(minLength: 4)
-                Text(item.createdAt, format: .dateTime.month().day().hour().minute())
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+        let kind = RewindPicker(SnippetLinkKind.allCases, selected: linkKind, id: ID.linkKind,
+            label: AppStrings.libraryCompareLinkKindLabel(in: language),
+            title: { AppStrings.libraryLinkDirectionLabel(kind: $0, direction: .outgoing, in: language) }) {
+                [weak self] in self?.linkKind = $0
             }
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let prompt = item.precedingPromptEyebrow, !prompt.isEmpty {
-                        Label(prompt, systemImage: "text.bubble")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .librarySurface(cornerRadius: 6, fillOpacity: 0.04)
-                    }
-
-                    Text(item.verbatimMarkdown)
-                        .font(item.isCodeDominant ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !itemLinks.isEmpty {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(itemLinks) { link in
-                                let isOutgoing = link.sourceID == item.id
-                                let peerID = isOutgoing ? link.targetID : link.sourceID
-                                let peerTitle = itemsByID[peerID]?.title ?? peerID
-                                let direction: SnippetLinkDirection = isOutgoing ? .outgoing : .incoming
-                                HStack(alignment: .top, spacing: 5) {
-                                    Image(systemName: link.kind.symbolName)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(link.kind.displayColor)
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 4) {
-                                            Text(AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: direction, in: language))
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(link.kind.displayColor)
-                                            Text(peerTitle)
-                                                .font(.system(size: 10.5, weight: .medium))
-                                                .lineLimit(1)
-                                        }
-                                        if let rationale = link.rationale, !rationale.isEmpty {
-                                            Text(rationale)
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        }
-                                    }
-                                    Spacer(minLength: 4)
-                                    Button {
-                                        onIntent(.removeLink(sourceID: link.sourceID, targetID: link.targetID, kind: link.kind))
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 16, height: 16)
-                                    }
-                                    .rewindButtonRole(.toolbar)
-                                    .focusEffectDisabled()
-                                    .disabled(lockedIDs.contains(link.sourceID))
-                                    .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
-                                    .accessibilityIdentifier(
-                                        AXID.Library.CompareBench.linkRemove(id: link.id, isOutgoing: isOutgoing)
-                                    )
-                                }
-                                .padding(6)
-                                .librarySurface(cornerRadius: 6, fillOpacity: 0.04)
-                            }
-                        }
-                    }
-                }
+        let target = RewindPicker(benchItemIDs.filter { $0 != effectiveSourceID }, selected: effectiveTargetID, id: ID.linkTarget,
+            label: AppStrings.libraryCompareLinkTargetLabel(in: language), title: { itemsByID[$0]?.title ?? $0 }) { [weak self] in
+                self?.linkTargetID = $0
             }
+        let endpoints = NSStackView.row([source, kind, target])
+        endpoints.distribution = .fillEqually
+        rationale.configure(AppStrings.libraryCompareLinkRationalePlaceholder(in: language), id: ID.linkRationale)
+        linkRow.display([rationale, RewindButton(AppStrings.libraryCompareLinkAddButton(in: language), id: ID.linkAdd, role: .primary) {
+            [weak self] in self?.submitLink()
+        }.enabled(!isAddLinkDisabled)])
+        var rows = [tabs, endpoints, linkRow]
+        if !bench.internalLinks.isEmpty {
+            let links = NSStackView.row([RewindUI.caption(AppStrings.libraryCompareExistingLinksLabel(bench.internalLinks.count, in: language))])
+            for link in bench.internalLinks {
+                let from = itemsByID[link.sourceID]?.title ?? link.sourceID
+                let to = itemsByID[link.targetID]?.title ?? link.targetID
+                let name = AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: .outgoing, in: language)
+                links.addArrangedSubview(RewindUI.label(from + " " + name + " " + to, color: link.kind.tint))
+                links.addArrangedSubview(remove(link, id: ID.drawerLinkRemove(link.id)))
+            }
+            rows.append(NSScrollView.scrolling(links, horizontal: true))
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor).opacity(0.65)))
-        .overlay(alignment: .leading) {
-            if let color = item.color {
-                Rectangle()
-                    .fill(color.displayColor)
-                    .frame(width: 3)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(
-                    isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.10),
-                    lineWidth: isFocused ? 1.5 : 1
-                )
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.CompareBench.column(item.id))
-    }
-
-    private var bottomWorkbenchDrawer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                drawerTabButton(
-                    tab: .synthesis,
-                    title: AppStrings.libraryCompareTabSynthesis(in: language),
-                    identifier: AXID.Library.CompareBench.tabSynthesis
-                )
-                drawerTabButton(
-                    tab: .links,
-                    title: AppStrings.libraryCompareTabLinks(in: language),
-                    identifier: AXID.Library.CompareBench.tabLinks
-                )
-                Spacer(minLength: 4)
-            }
-
-            switch activeTab {
-            case .synthesis:
-                synthesisDrawerContent
-            case .links:
-                linksDrawerContent
-            }
-        }
-        .padding(12)
-        .background(.bar)
-    }
-
-    private func drawerTabButton(tab: DrawerTab, title: String, identifier: String) -> some View {
-        let selected = activeTab == tab
-        return Button {
-            activeTab = tab
-        } label: {
-            Text(title)
-                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule().fill(selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
-                )
-        }
-        .rewindButtonRole(.toolbar)
-        .focusEffectDisabled()
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var synthesisDrawerContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(Self.synthesisRoles, id: \.self) { role in
-                    let selected = synthesisRole == role
-                    Button {
-                        synthesisRole = role
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: role.symbolName)
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(AppStrings.snippetRoleName(role, in: language))
-                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(selected ? role.displayColor : Color.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule().fill(selected ? role.displayColor.opacity(0.16) : Color.primary.opacity(0.05))
-                        )
-                        .overlay {
-                            if selected {
-                                Capsule().strokeBorder(role.displayColor.opacity(0.45), lineWidth: 1)
-                            }
-                        }
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier(AXID.Library.CompareBench.synthRole(role))
-                }
-                Spacer(minLength: 4)
-                Button(AppStrings.libraryCompareSynthCreateButton(in: language)) {
-                    submitSynthesis()
-                }
-                .rewindButtonRole(.primary)
-                .controlSize(.small)
-                .disabled(isSynthesisDisabled)
-                .accessibilityIdentifier(AXID.Library.CompareBench.synthCreate)
-            }
-
-            TextField(AppStrings.libraryCompareSynthTitlePlaceholder(in: language), text: $synthesisTitle)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
-                .focused($focusedField, equals: .synthesisTitle)
-                .onSubmit { focusedField = .synthesisBody }
-                .accessibilityLabel(AppStrings.libraryCompareSynthTitlePlaceholder(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.synthTitle)
-
-            TextField(
-                AppStrings.libraryCompareSynthBodyPlaceholder(in: language),
-                text: $synthesisBody,
-                axis: .vertical
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(.system(size: 12))
-            .lineLimit(2...4)
-            .focused($focusedField, equals: .synthesisBody)
-            .accessibilityLabel(AppStrings.libraryCompareSynthBodyPlaceholder(in: language))
-            .accessibilityIdentifier(AXID.Library.CompareBench.synthBody)
-        }
-    }
-
-    private var linksDrawerContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Picker(
-                    "",
-                    selection: Binding(
-                        get: { effectiveSourceID },
-                        set: { linkSourceID = $0 }
-                    )
-                ) {
-                    ForEach(bench.items) { item in
-                        Text(item.title).tag(item.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(minWidth: 120, maxWidth: 180)
-                .accessibilityLabel(AppStrings.libraryCompareLinkSourceLabel(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.linkSource)
-
-                Picker(
-                    "",
-                    selection: $linkKind
-                ) {
-                    ForEach(SnippetLinkKind.allCases, id: \.self) { kind in
-                        Text(AppStrings.libraryLinkDirectionLabel(kind: kind, direction: .outgoing, in: language))
-                            .tag(kind)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 110)
-                .accessibilityLabel(AppStrings.libraryCompareLinkKindLabel(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.linkKind)
-
-                Picker(
-                    "",
-                    selection: Binding(
-                        get: { effectiveTargetID },
-                        set: { linkTargetID = $0 }
-                    )
-                ) {
-                    ForEach(bench.items.filter { $0.id != effectiveSourceID }) { item in
-                        Text(item.title).tag(item.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(minWidth: 120, maxWidth: 180)
-                .accessibilityLabel(AppStrings.libraryCompareLinkTargetLabel(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.linkTarget)
-
-                TextField(
-                    AppStrings.libraryCompareLinkRationalePlaceholder(in: language),
-                    text: $linkRationale
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5))
-                .focused($focusedField, equals: .linkRationale)
-                .onSubmit { submitLink() }
-                .accessibilityLabel(AppStrings.libraryCompareLinkRationalePlaceholder(in: language))
-                .accessibilityIdentifier(AXID.Library.CompareBench.linkRationale)
-
-                Button(AppStrings.libraryCompareLinkAddButton(in: language)) {
-                    submitLink()
-                }
-                .rewindButtonRole(.primary)
-                .controlSize(.small)
-                .disabled(isAddLinkDisabled)
-                .accessibilityIdentifier(AXID.Library.CompareBench.linkAdd)
-            }
-
-            if !bench.internalLinks.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(AppStrings.libraryCompareExistingLinksLabel(bench.internalLinks.count, in: language))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(bench.internalLinks) { link in
-                                let sourceTitle = itemsByID[link.sourceID]?.title ?? link.sourceID
-                                let targetTitle = itemsByID[link.targetID]?.title ?? link.targetID
-                                HStack(spacing: 5) {
-                                    Text(sourceTitle)
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .lineLimit(1)
-                                    Text(AppStrings.libraryLinkDirectionLabel(kind: link.kind, direction: .outgoing, in: language))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(link.kind.displayColor)
-                                    Text(targetTitle)
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .lineLimit(1)
-                                    Button {
-                                        onIntent(.removeLink(sourceID: link.sourceID, targetID: link.targetID, kind: link.kind))
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .rewindButtonRole(.toolbar)
-                                    .focusEffectDisabled()
-                                    .disabled(lockedIDs.contains(link.sourceID))
-                                    .accessibilityLabel(AppStrings.libraryRemoveLinkHelp(in: language))
-                                    .accessibilityIdentifier(AXID.Library.CompareBench.drawerLinkRemove(link.id))
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        drawer.display(rows)
     }
 
     private func syncLinkEndpoints() {
@@ -564,22 +272,23 @@ struct LibraryCompareBenchView: View {
         guard !trimmedBody.isEmpty else { return }
         let trimmedTitle = synthesisTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedTitle = trimmedTitle.isEmpty ? nil : trimmedTitle
-        onIntent(.createSynthesisClip(
+        context.dispatch(.createSynthesisClip(
             title: cleanedTitle,
             text: trimmedBody,
             role: synthesisRole,
             sourceClipIDs: benchItemIDs
         ))
-        synthesisTitle = ""
-        synthesisBody = ""
+        titleField.stringValue = ""
+        bodyField.stringValue = ""
+        create.isEnabled = false
     }
 
     private func submitLink() {
         let source = effectiveSourceID
         let target = effectiveTargetID
-        guard !source.isEmpty, !target.isEmpty, source != target else { return }
+        guard !isAddLinkDisabled else { return }
         let cleanedRationale = SnippetLink.sanitizeRationale(linkRationale)
-        onIntent(.addLink(sourceID: source, targetID: target, kind: linkKind, rationale: cleanedRationale))
-        linkRationale = ""
+        context.dispatch(.addLink(sourceID: source, targetID: target, kind: linkKind, rationale: cleanedRationale))
+        rationale.stringValue = ""
     }
 }

@@ -1,6 +1,4 @@
 #if os(macOS)
-import SwiftUI
-
 extension KeyboardShortcuts {
 	/**
 	The behavior when a keyboard shortcut conflicts with an existing assignment.
@@ -67,7 +65,7 @@ extension KeyboardShortcuts {
 		/**
 		A policy that silently allows all shortcuts regardless of conflicts.
 
-		- Important: Only use this if you use completely custom validation with ``Recorder/shortcutValidation(_:)``.
+		- Important: Only use this if you use completely custom validation with ``RecorderCocoa/validateShortcut``.
 		*/
 		public static let allowAll = Self(
 			menuItem: .allow,
@@ -77,25 +75,4 @@ extension KeyboardShortcuts {
 	}
 }
 
-extension EnvironmentValues {
-	@Entry
-	var keyboardShortcutsConflictPolicy = KeyboardShortcuts.ConflictPolicy.default
-}
-
-extension View {
-	/**
-	Controls how all `KeyboardShortcuts.Recorder` views in this view hierarchy handle keyboard shortcut conflicts.
-
-	```swift
-	// Warn on menu item conflicts, keep other defaults.
-	Form {
-		KeyboardShortcuts.Recorder("Toggle Unicorn Mode:", name: .toggleUnicornMode)
-	}
-	.keyboardShortcutsConflictPolicy(.init(menuItem: .warn))
-	```
-	*/
-	public func keyboardShortcutsConflictPolicy(_ policy: KeyboardShortcuts.ConflictPolicy) -> some View {
-		environment(\.keyboardShortcutsConflictPolicy, policy)
-	}
-}
 #endif

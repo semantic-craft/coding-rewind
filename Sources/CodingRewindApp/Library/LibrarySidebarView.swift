@@ -1,103 +1,52 @@
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import CodingRewindCore
-import SwiftUI
 
-@MainActor
-struct LibrarySidebarView: View {
-    let selectedScope: LibraryScope
-    let scopeCounts: [LibraryScope: Int]
-    let highSeverityTensionCount: Int
-    let activePlaces: [PlaceRecord]
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let onSelectScope: @MainActor (LibraryScope) -> Void
+final class LibrarySidebarView: RewindView {
+    private let rows = NSStackView.column(spacing: 5)
 
-    private static let smartViews: [LibraryScope] = [.all, .unplacedInbox, .tensions, .hot72Hours, .archived]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                sidebarSection(title: AppStrings.librarySidebarSectionViews(in: language)) {
-                    ForEach(Self.smartViews, id: \.self) { scope in
-                        LibrarySidebarRow(
-                            title: AppStrings.libraryScopeTitle(scope, placeTitle: placeTitle, in: language),
-                            systemImage: iconName(for: scope),
-                            count: scopeCounts[scope] ?? 0,
-                            isSelected: selectedScope == scope,
-                            accentBadge: scope == .unplacedInbox,
-                            warningBadge: scope == .tensions && highSeverityTensionCount > 0,
-                            identifier: AXID.Library.scope(scope),
-                            action: { onSelectScope(scope) }
-                        )
-                    }
-                }
-
-                sidebarSection(title: AppStrings.librarySidebarSectionSources(in: language)) {
-                    ForEach(CaptureSourceKind.allCases, id: \.self) { kind in
-                        let scope = LibraryScope.source(kind)
-                        LibrarySidebarRow(
-                            title: AppStrings.libraryScopeTitle(scope, placeTitle: placeTitle, in: language),
-                            systemImage: iconName(for: kind),
-                            count: scopeCounts[scope] ?? 0,
-                            isSelected: selectedScope == scope,
-                            accentBadge: false,
-                            identifier: AXID.Library.scopeSource(kind),
-                            action: { onSelectScope(scope) }
-                        )
-                    }
-                }
-
-                if activePlaces.isEmpty {
-                    sidebarSection(title: AppStrings.librarySidebarSectionPlaces(.project, in: language)) {
-                        Text(AppStrings.placeMapEmpty(in: language))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    }
-                } else {
-                    ForEach(PlaceKind.allCases, id: \.self) { kind in
-                        let placesForKind = activePlaces.filter { $0.ref.kind == kind }
-                        if !placesForKind.isEmpty {
-                            sidebarSection(title: AppStrings.librarySidebarSectionPlaces(kind, in: language)) {
-                                ForEach(placesForKind, id: \.ref) { place in
-                                    let scope = LibraryScope.place(place.ref)
-                                    LibrarySidebarRow(
-                                        title: place.title,
-                                        systemImage: iconName(for: kind),
-                                        count: scopeCounts[scope] ?? 0,
-                                        isSelected: selectedScope == scope,
-                                        accentBadge: false,
-                                        identifier: AXID.Library.scopePlace(place.ref.tag),
-                                        action: { onSelectScope(scope) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 18)
+    func update(_ context: LibraryContext) {
+        if subviews.isEmpty {
+            install(NSVisualEffectView.backdrop(NSScrollView.scrolling(rows.padded(10)), material: .sidebar))
+            identified(AXID.Library.sidebar, role: .group)
         }
-        .frame(minWidth: 200, idealWidth: 220, maxWidth: 260, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.sidebar)
-    }
-
-    private func sidebarSection<Content: View>(
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 2)
-            content()
+        let c = context.coordinator
+        let lang = c.language
+        rows.clearRows()
+        func add(_ scope: LibraryScope, id: String) {
+            let title = AppStrings.libraryScopeTitle(scope, placeTitle: c.placeTitle(for:), in: lang)
+            let count = context.projection.scopeCounts[scope] ?? 0
+            let button = context.button(title, id, .selectScope(scope), symbol: iconName(for: scope))
+            button.alignment = .left
+            button.font = .systemFont(ofSize: 12, weight: scope == c.libraryScope ? .semibold : .regular)
+            button.setAccessibilitySelected(scope == c.libraryScope)
+            let row = NSStackView.row([button, NSView.spring()])
+            if count > 0 {
+                let warning = scope == .tensions && context.projection.highSeverityTensionCount > 0
+                let color: NSColor = warning ? .systemOrange : scope == .unplacedInbox ? .controlAccentColor : .secondaryLabelColor
+                row.addArrangedSubview(RewindUI.label(String(count), size: 10, weight: .semibold, color: color))
+            }
+            let selected = scope == c.libraryScope
+            let background = row.surface(.controlAccentColor, opacity: selected ? 0.14 : 0, inset: 4)
+            if !selected { background.borderColor = .clear }
+            rows.appendRow(background)
+        }
+        rows.appendRow(RewindUI.caption(AppStrings.librarySidebarSectionViews(in: lang)))
+        for scope in [LibraryScope.all, .unplacedInbox, .tensions, .hot72Hours, .archived] {
+            add(scope, id: AXID.Library.scope(scope))
+        }
+        rows.appendRow(RewindUI.caption(AppStrings.librarySidebarSectionSources(in: lang)))
+        for kind in CaptureSourceKind.allCases { add(.source(kind), id: AXID.Library.scopeSource(kind)) }
+        if c.activePlaces.isEmpty {
+            rows.appendRow(RewindUI.caption(AppStrings.librarySidebarSectionPlaces(.project, in: lang)))
+            rows.appendRow(RewindUI.label(AppStrings.placeMapEmpty(in: lang), color: .secondaryLabelColor, lines: 0))
+        }
+        for kind in PlaceKind.allCases {
+            let places = c.activePlaces.filter { $0.ref.kind == kind }
+            if places.isEmpty { continue }
+            rows.appendRow(RewindUI.caption(AppStrings.librarySidebarSectionPlaces(kind, in: lang)))
+            for place in places { add(.place(place.ref), id: AXID.Library.scopePlace(place.ref.tag)) }
         }
     }
 
@@ -128,72 +77,5 @@ struct LibrarySidebarView: View {
         case .topic: return "tag"
         case .person: return "person"
         }
-    }
-}
-
-@MainActor
-private struct LibrarySidebarRow: View {
-    let title: String
-    let systemImage: String
-    let count: Int
-    let isSelected: Bool
-    let accentBadge: Bool
-    var warningBadge: Bool = false
-    let identifier: String
-    let action: @MainActor () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                    .frame(width: 16)
-                Text(title)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(badgeForeground)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(badgeBackground))
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(isSelected ? Color.primary.opacity(0.085) : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .rewindButtonRole(.toolbar)
-        .focusEffectDisabled()
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var badgeForeground: Color {
-        if warningBadge && count > 0 {
-            return Color(red: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0)
-        }
-        if accentBadge && count > 0 {
-            return .accentColor
-        }
-        return .secondary
-    }
-
-    private var badgeBackground: Color {
-        if warningBadge && count > 0 {
-            return Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.18)
-        }
-        if accentBadge && count > 0 {
-            return Color.accentColor.opacity(0.16)
-        }
-        return Color.primary.opacity(0.06)
     }
 }

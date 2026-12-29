@@ -4,7 +4,6 @@ import AppKit
 import CodingRewindCore
 import KeyboardShortcuts
 import Observation
-import SwiftUI
 
 @MainActor
 @Observable
@@ -156,23 +155,22 @@ enum SettingsLayout {
 }
 
 @MainActor
-public struct SettingsRootView: View {
-    @Bindable public var coordinator: AppCoordinator
-    @Bindable public var appearance: AppAppearancePreferences
-    @Bindable public var shortcuts: AppShortcuts
+public final class SettingsRootView: NSView, NSTextFieldDelegate {
+    public var coordinator: AppCoordinator
+    public let preferences: AppAppearancePreferences
+    public var shortcuts: AppShortcuts
     public var loginItemController: LoginItemController?
     public var updater: AppUpdater?
-    @Bindable public var permissionState: AccessibilityPermissionState
-    @Bindable public var connectionDraft: SettingsConnectionDraft
-    @Bindable public var navigationModel: SettingsNavigationModel
+    public var permissionState: AccessibilityPermissionState
+    public var connectionDraft: SettingsConnectionDraft
+    public var navigationModel: SettingsNavigationModel
     public var onCopyText: (@MainActor (String) -> Void)?
     public let onCommand: @MainActor (AppCommand) -> Void
     public let onClose: @MainActor () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var didCopyMCPConfig = false
-    @State private var copyFeedbackResetTask: Task<Void, Never>?
-    @State private var didCopyCDPLaunchCommand = false
-    @State private var cdpCopyFeedbackResetTask: Task<Void, Never>?
+    private var didCopyMCPConfig = false { didSet { observation.refresh() } }
+    private var copyFeedbackResetTask: Task<Void, Never>?
+    private var didCopyCDPLaunchCommand = false { didSet { observation.refresh() } }
+    private var cdpCopyFeedbackResetTask: Task<Void, Never>?
 
     public init(
         coordinator: AppCoordinator,
@@ -188,7 +186,7 @@ public struct SettingsRootView: View {
         onClose: @escaping @MainActor () -> Void
     ) {
         self.coordinator = coordinator
-        self.appearance = appearance
+        self.preferences = appearance
         self.shortcuts = shortcuts
         self.loginItemController = loginItemController
         self.updater = updater
@@ -198,399 +196,17 @@ public struct SettingsRootView: View {
         self.onCopyText = onCopyText
         self.onCommand = onCommand
         self.onClose = onClose
+        super.init(frame: NSRect(origin: .zero, size: SettingsLayout.contentSize))
+        token.delegate = self
+        let sidebar = NSVisualEffectView.backdrop(NSScrollView.scrolling(navigation.padded(12)), material: .sidebar)
+        sidebar.sized(width: SettingsLayout.sidebarWidth)
+        let detail = NSStackView.column([titleLabel.padded(16), scroll], spacing: 0)
+        pin(NSStackView.panes([sidebar, detail], spacing: 0))
+        observation.refresh()
     }
 
     private var lang: AppLanguage {
-        appearance.effectiveLanguage
-    }
-
-    public var body: some View {
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(SettingsPage.allCases) { page in
-                        if page == .connection || page == .about {
-                            Divider().padding(.vertical, 6).padding(.horizontal, 8)
-                        }
-                        let selected = navigationModel.selectedPage == page
-                        Button {
-                            navigationModel.selectedPage = page
-                        } label: {
-                            Label {
-                                Text(page.title(in: lang))
-                                    .fontWeight(selected ? .semibold : .regular)
-                            } icon: {
-                                Image(systemName: page.systemImage)
-                                    .frame(width: 19)
-                                    .foregroundStyle(selected ? Color.primary : Color.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .background {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(Color.primary.opacity(0.075))
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier(AXID.Settings.navigation(page))
-                    }
-                }
-                .padding(12)
-            }
-            .accessibilityLabel(AppStrings.settingsCategoriesLabel(in: lang))
-            .frame(width: SettingsLayout.sidebarWidth)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text(navigationModel.selectedPage.title(in: lang))
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, 26)
-                    .padding(.top, 20)
-                    .padding(.bottom, 12)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        switch navigationModel.selectedPage {
-                        case .general: general
-                        case .capture: capture
-                        case .menuBar: menuBar
-                        case .agents: agents
-                        case .connection: connection
-                        case .keyboard: keyboard
-                        case .integrations: integrations
-                        case .about: about
-                        }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.top, 4)
-                    .padding(.bottom, 22)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(navigationModel.selectedPage)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .controlBackgroundColor))
-        }
-        .environment(\.locale, lang.locale)
-        .tint(colorScheme == .light
-            ? Color(red: 0.24, green: 0.40, blue: 0.34)
-            : Color(red: 0.42, green: 0.65, blue: 0.54))
-        .frame(width: SettingsLayout.contentSize.width, height: SettingsLayout.contentSize.height)
-        .onDisappear {
-            copyFeedbackResetTask?.cancel()
-            copyFeedbackResetTask = nil
-            cdpCopyFeedbackResetTask?.cancel()
-            cdpCopyFeedbackResetTask = nil
-        }
-        .onExitCommand(perform: onClose)
-    }
-
-    private var general: some View {
-        Group {
-            SettingsSection(AppStrings.languageSectionTitle(in: lang)) {
-                SettingsRow(
-                    AppStrings.displayLanguageTitle(in: lang),
-                    help: AppStrings.displayLanguageHelp(in: lang)
-                ) {
-                    Picker(
-                        "",
-                        selection: Binding(
-                            get: { appearance.languagePreference },
-                            set: { appearance.setLanguagePreference($0) }
-                        )
-                    ) {
-                        ForEach(AppLanguagePreference.allCases) { option in
-                            Text(AppStrings.languagePreferenceTitle(option, in: lang))
-                                .tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(minWidth: 136)
-                    .accessibilityLabel(AppStrings.displayLanguageTitle(in: lang))
-                    .accessibilityIdentifier(AXID.Settings.language)
-                }
-            }
-
-            SettingsSection(lang == .zhHans ? "启动与显示" : "Startup & Visibility") {
-                if let loginItemController {
-                    let itemState = loginItemController.state
-                    let isUnavailable: Bool = {
-                        if case .unavailable = itemState { return true }
-                        return false
-                    }()
-                    SettingsRow(
-                        AppStrings.launchAtLoginTitle(in: lang),
-                        help: AppStrings.launchAtLoginHelp(itemState, in: lang)
-                    ) {
-                        HStack(spacing: 8) {
-                            if itemState == .requiresApproval {
-                                Button(AppStrings.openLoginItemsSettingsButton(in: lang)) {
-                                    loginItemController.openSystemSettings()
-                                }
-                                .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier(AXID.Settings.openLoginItems)
-                            }
-                            Toggle(
-                                AppStrings.launchAtLoginTitle(in: lang),
-                                isOn: Binding(
-                                    get: { itemState.isToggleOn },
-                                    set: { loginItemController.setEnabled($0) }
-                                )
-                            )
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .disabled(isUnavailable)
-                            .accessibilityIdentifier(AXID.Settings.launchAtLogin)
-                        }
-                    }
-                    if let error = loginItemController.errorMessage {
-                        Text(error).foregroundStyle(.red)
-                    }
-                    Divider()
-                }
-
-                SettingsRow(
-                    AppStrings.showInDockTitle(in: lang),
-                    help: AppStrings.showInDockHelp(in: lang)
-                ) {
-                    Toggle(AppStrings.showInDockTitle(in: lang), isOn: Binding(
-                        get: { appearance.showsDockIcon },
-                        set: { appearance.setShowsDockIcon($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.dock)
-                }
-                if let error = appearance.errorMessage {
-                    Text(error).foregroundStyle(.red)
-                }
-            }
-        }
-    }
-
-    private var menuBar: some View {
-        Group {
-            SettingsSection(lang == .zhHans ? "托盘内容" : "Tray Content") {
-                let title = lang == .zhHans ? "显示最近片段" : "Show Recent Clips"
-                SettingsRow(title, help: lang == .zhHans
-                    ? "关闭后，菜单栏托盘及其更多菜单会隐藏最近片段。仍可拖入文字暂存。"
-                    : "Hide recent clips in the menu bar tray and its More menu. You can still drop text to save it."
-                ) {
-                    Toggle(title, isOn: Binding(
-                        get: { appearance.showsRecentTrayClips },
-                        set: { appearance.setShowsRecentTrayClips($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.menuBarRecentClips)
-                }
-            }
-            SettingsSection(AppStrings.menuBarSectionTitle(in: lang)) {
-                SettingsRow(
-                    AppStrings.menuBarIconTitle(in: lang),
-                    help: AppStrings.menuBarIconHelp(in: lang)
-                ) {
-                    Button(AppStrings.openMenuBarSettingsButton(in: lang)) {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension"),
-                           !SystemURLOpener.open(url) {
-                            NSSound.beep()
-                        }
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Settings.openMenuBarSettings)
-                }
-            }
-        }
-    }
-
-    private var capture: some View {
-        Group {
-            SettingsSection(lang == .zhHans ? "快速采集" : "Quick Capture") {
-                SettingsShortcutRow(action: .quickCapture, shortcuts: shortcuts, language: lang)
-                Divider()
-                SettingsRow(
-                    AppStrings.showSelectionPopupTitle(in: lang),
-                    help: AppStrings.showSelectionPopupHelp(in: lang)
-                ) {
-                    Toggle(AppStrings.showSelectionPopupTitle(in: lang), isOn: Binding(
-                        get: { appearance.showsSelectionPopup },
-                        set: { appearance.setShowsSelectionPopup($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.selectionPopup)
-                }
-                Divider()
-                SettingsRow(
-                    SelectionPopupStrings.scopeTitle(in: lang),
-                    help: SelectionPopupStrings.scopeHelp(appearance.selectionPopupScope, in: lang)
-                ) {
-                    Picker(
-                        "",
-                        selection: Binding(
-                            get: { appearance.selectionPopupScope },
-                            set: { appearance.setSelectionPopupScope($0) }
-                        )
-                    ) {
-                        ForEach(SelectionPopupScope.allCases) { scope in
-                            Text(SelectionPopupStrings.scopeOptionTitle(scope, in: lang))
-                                .tag(scope)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(minWidth: 180)
-                    .disabled(!appearance.showsSelectionPopup)
-                    .accessibilityLabel(SelectionPopupStrings.scopeTitle(in: lang))
-                    .accessibilityIdentifier(AXID.Settings.selectionPopupScope)
-                }
-                Divider()
-                SettingsRow(
-                    SelectionPopupStrings.chatGPTWebBacklinkTitle(in: lang),
-                    help: SelectionPopupStrings.chatGPTWebBacklinkHelp(in: lang)
-                ) {
-                    Toggle(
-                        SelectionPopupStrings.chatGPTWebBacklinkTitle(in: lang),
-                        isOn: Binding(
-                            get: { appearance.capturesChatGPTWebBacklink },
-                            set: { appearance.setCapturesChatGPTWebBacklink($0) }
-                        )
-                    )
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.chatGPTWebBacklink)
-                }
-            }
-            CaptureSettingsView(coordinator: coordinator, appearance: appearance)
-            SettingsSection(lang == .zhHans ? "浏览器采集" : "Browser Capture") {
-                Text(lang == .zhHans
-                    ? "网页正文、划词采集范围及浏览器的采集默认值，可在 Chrome 的 Coding Rewind 扩展选项中设置。"
-                    : "Manage page capture, selection scope, and browser defaults in the Coding Rewind extension options in Chrome.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var connection: some View {
-        let connectionState = coordinator.connectionSettings
-        return Group {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(AppStrings.cloudSyncLocalOnlyIntro(in: lang))
-                Text(AppStrings.cloudSyncServerIntro(in: lang))
-                Button(AppStrings.deploymentGuideLink(in: lang)) {
-                    coordinator.openURL(AppStrings.deploymentGuideURL)
-                }
-                .buttonStyle(.link)
-                .accessibilityIdentifier(AXID.Settings.deploymentGuide)
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-
-            SettingsSection(AppStrings.memosServiceSectionTitle(in: lang)) {
-                SettingsRow(
-                    AppStrings.serverURLTitle(in: lang),
-                    layout: .field,
-                    help: connectionState.isURLManaged
-                        ? AppStrings.serverURLManagedHelp(in: lang) : nil
-                ) {
-                    HStack(spacing: 8) {
-                        TextField(
-                            AppStrings.serverURLTitle(in: lang),
-                            text: $connectionDraft.urlDraft,
-                            prompt: Text("https://memos.example.com")
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(connectionState.isURLManaged)
-                        .accessibilityIdentifier(AXID.Settings.memosURL)
-                        Button(AppStrings.getTokenButton(in: lang)) {
-                            if let url = connectionDraft.consoleURL {
-                                coordinator.openURL(url)
-                            }
-                        }
-                        .rewindButtonRole(.secondary)
-                        .disabled(connectionDraft.consoleURL == nil)
-                        .accessibilityIdentifier(AXID.Settings.openMemosConsole)
-                    }
-                }
-                Divider()
-                SettingsRow(
-                    AppStrings.accessTokenTitle(in: lang),
-                    layout: .field,
-                    help: AppStrings.accessTokenHelp(
-                        isManaged: connectionState.isTokenManaged,
-                        in: lang
-                    )
-                ) {
-                    SecureField(
-                        AppStrings.accessTokenTitle(in: lang),
-                        text: $connectionDraft.tokenDraft,
-                        prompt: Text(AppStrings.accessTokenPlaceholder(hasSavedToken: connectionState.hasSavedToken, in: lang))
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(connectionState.isTokenManaged)
-                    .accessibilityIdentifier(AXID.Settings.memosToken)
-                }
-                SettingsRow("", layout: .field) {
-                    HStack(spacing: 8) {
-                        Button(AppStrings.saveConnectionButton(in: lang)) {
-                            Task { @MainActor in
-                                await connectionDraft.save(using: coordinator)
-                            }
-                        }
-                        .rewindButtonRole(.primary)
-                        .disabled(
-                            connectionDraft.isVerifying
-                                || (connectionState.isURLManaged && connectionState.isTokenManaged)
-                        )
-                        .accessibilityIdentifier(AXID.Settings.saveConnection)
-                        if connectionDraft.isVerifying {
-                            ProgressView().controlSize(.small)
-                            Text(AppStrings.verifyingConnection(in: lang))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if let saveMessage = connectionDraft.saveMessage {
-                    Text(saveMessage)
-                        .foregroundStyle(connectionDraft.saveFailed ? Color.red : Color.secondary)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier(AXID.Settings.connectionSaveMessage)
-                }
-            }
-            SettingsSection(AppStrings.syncSectionTitle(in: lang)) {
-                SettingsRow(AppStrings.syncClipsRowTitle(in: lang)) {
-                    Button(AppStrings.syncNow(in: lang)) { onCommand(.refreshHotStream) }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.syncNow)
-                }
-                Text(coordinator.bannerMessage ?? AppStrings.defaultSyncBannerHint(in: lang))
-                    .font(.callout)
-                    .foregroundStyle(coordinator.isErrorBanner ? Color.orange : Color.secondary)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier(AXID.Settings.banner)
-            }
-        }
-    }
-
-    private var keyboard: some View {
-        SettingsSection(AppStrings.globalShortcutsSectionTitle(in: lang)) {
-            Text(AppStrings.shortcutsDescription(in: lang))
-                .font(.callout).foregroundStyle(.secondary)
-            ForEach(ShortcutAction.allCases) { action in
-                Divider()
-                SettingsShortcutRow(action: action, shortcuts: shortcuts, language: lang)
-            }
-        }
+        preferences.effectiveLanguage
     }
 
     private func copyMCPConfiguration() {
@@ -604,10 +220,10 @@ public struct SettingsRootView: View {
         }
         didCopyMCPConfig = true
         copyFeedbackResetTask?.cancel()
-        copyFeedbackResetTask = Task { @MainActor in
+        copyFeedbackResetTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            didCopyMCPConfig = false
+            self?.didCopyMCPConfig = false
         }
     }
 
@@ -623,347 +239,428 @@ public struct SettingsRootView: View {
         }
         didCopyCDPLaunchCommand = true
         cdpCopyFeedbackResetTask?.cancel()
-        cdpCopyFeedbackResetTask = Task { @MainActor in
+        cdpCopyFeedbackResetTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            didCopyCDPLaunchCommand = false
+            self?.didCopyCDPLaunchCommand = false
         }
     }
 
-    private var integrations: some View {
-        Group {
-            SettingsSection(AppStrings.antigravityPluginSectionTitle(in: lang)) {
-                SettingsRow(
-                    AppStrings.pluginStatusRowTitle(in: lang),
-                    help: coordinator.pluginStatusText
-                ) {
-                    HStack(spacing: 8) {
-                        if coordinator.isAntigravityPluginInstalled {
-                            Button(AppStrings.uninstallPluginShortButton(in: lang)) {
-                                onCommand(.uninstallAntigravityPlugin)
-                            }
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier(AXID.Settings.antigravityUninstall)
-                        }
-                        Button(AppStrings.installOrRepairShortButton(in: lang)) {
-                            onCommand(.installOrRepairPlugin)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.antigravityInstallOrRepair)
-                    }
-                }
-                Divider()
-                SettingsRow(AppStrings.antigravityRuntimeDiagnosticsRowTitle(in: lang)) {
-                    HStack(spacing: 8) {
-                        Button(
-                            didCopyCDPLaunchCommand
-                                ? AppStrings.copiedMCPConfigFeedback(in: lang)
-                                : AppStrings.copyCDPLaunchCommandButton(in: lang)
-                        ) {
-                            copyCDPLaunchCommand()
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.antigravityCopyLaunchCommand)
+    private typealias ID = AXID.Settings
+    private let navigation = NSStackView.column(spacing: 4)
+    private let content = NSStackView.column(spacing: 14)
+    private let titleLabel = RewindUI.label("", size: 18, weight: .bold)
+    private lazy var scroll = NSScrollView.scrolling(content.padded(18))
+    private lazy var observation = ViewObservation { [weak self] in self?.render() }
+    private var currentPage: SettingsPage?
+    private let url = RewindField()
+    private let token = NSSecureTextField()
+    private let tags = RewindField()
+    private var place: PlaceRef?
+    private var includeContext = true
+    private var enrichWithAI = true
+    private var shortcutRows: [ShortcutAction: ShortcutRow] = [:]
 
-                        Button(AppStrings.recheckDiagnosticsButton(in: lang)) {
-                            onCommand(.refreshAntigravityDiagnostics)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.antigravityRecheckDiagnostics)
-                    }
-                }
-                if let diagnostics = coordinator.antigravityDiagnostics {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(AppStrings.antigravityNodeRuntimeSummary(diagnostics, in: lang))
-                            .font(.callout)
-                            .foregroundStyle(diagnostics.nodeRequirementSatisfied ? Color.secondary : Color.orange)
-                            .accessibilityIdentifier(AXID.Settings.antigravityNodeStatus)
-                        Text(AppStrings.antigravityCDPPortSummary(diagnostics, in: lang))
-                            .font(.callout)
-                            .foregroundStyle(Color.secondary)
-                            .accessibilityIdentifier(AXID.Settings.antigravityCDPStatus)
-                    }
-                }
-            }
-            SettingsSection(
-                AppStrings.dshPluginSectionTitle(in: lang),
-                subtitle: "DeepSeek Harness"
-            ) {
-                SettingsRow(
-                    AppStrings.pluginStatusRowTitle(in: lang),
-                    help: coordinator.dshPluginStatusText
-                ) {
-                    Button(AppStrings.installOrRepairShortButton(in: lang)) {
-                        onCommand(.installOrRepairDSHPlugin)
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Settings.dshInstallOrRepair)
-                }
-            }
-            SettingsSection(AppStrings.accessibilitySectionTitle(in: lang)) {
-                SettingsRow(AppStrings.readSelectedTextRowTitle(in: lang)) {
-                    if permissionState.isTrusted {
-                        Button(AppStrings.recheckPermissionButton(in: lang)) {
-                            onCommand(.requestAccessibility)
-                            permissionState.refresh()
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityLabel(AppStrings.recheckPermissionAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier(AXID.Settings.recheckPermission)
-                    } else {
-                        HStack(spacing: 8) {
-                            Button(AppStrings.openSystemSettingsButton(in: lang)) {
-                                onCommand(.requestAccessibility)
-                                permissionState.refresh()
-                            }
-                            .rewindButtonRole(.secondary)
-                            .accessibilityLabel(AppStrings.openSystemSettingsAccessibilityLabel(in: lang))
-                            .accessibilityIdentifier(AXID.Settings.openSystemSettings)
+    required init?(coder: NSCoder) { fatalError() }
 
-                            Button(AppStrings.resetStaleApprovalButton(in: lang)) {
-                                onCommand(.resetAccessibility)
-                                permissionState.refresh()
-                            }
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier(AXID.Settings.resetAccessibility)
-                        }
-                    }
+    public override func cancelOperation(_ sender: Any?) { onClose() }
+
+    private func text(_ zh: String, _ en: String) -> String { lang == .zhHans ? zh : en }
+
+    private func render() {
+        let page = navigationModel.selectedPage
+        let changed = currentPage != page
+        if changed {
+            currentPage = page
+            if page == .agents { coordinator.refreshCLIPathStatus() }
+            if page == .integrations, coordinator.antigravityDiagnostics == nil { coordinator.refreshAntigravityDiagnostics() }
+            if page == .capture {
+                let saved = preferences.captureDefaults
+                place = saved.defaultPlace
+                includeContext = saved.includeContext
+                enrichWithAI = saved.enrichWithAI
+                tags.stringValue = saved.defaultTags.joined(separator: ", ")
+                if coordinator.activePlaces.allSatisfy({ $0.ref.kind == .person }) {
+                    Task { [coordinator] in await coordinator.refreshCapturePlaces() }
                 }
-                Text(AppStrings.accessibilityDescription(isTrusted: permissionState.isTrusted, in: lang))
-                    .font(.callout)
-                    .foregroundStyle(permissionState.isTrusted ? Color.secondary : Color.orange)
             }
         }
-        .onAppear {
-            if coordinator.antigravityDiagnostics == nil {
-                coordinator.refreshAntigravityDiagnostics()
+        navigation.clearRows()
+        navigation.setAccessibilityLabel(AppStrings.settingsCategoriesLabel(in: lang))
+        for item in SettingsPage.allCases {
+            if item == .connection || item == .about { navigation.appendRow(RewindUI.divider()) }
+            let button = RewindButton(item.title(in: lang), id: ID.navigation(item), symbol: item.systemImage) {
+                [navigationModel] in navigationModel.selectedPage = item
             }
+            button.font = .systemFont(ofSize: 13, weight: item == page ? .semibold : .regular)
+            button.alignment = .left
+            button.setAccessibilitySelected(item == page)
+            button.contentTintColor = item == page ? .controlAccentColor : .labelColor
+            navigation.appendRow(button.sized(height: 32))
+        }
+        titleLabel.stringValue = page.title(in: lang)
+        switch page {
+        case .general: general()
+        case .menuBar: menuBar()
+        case .capture: capture()
+        case .connection: connection()
+        case .keyboard:
+            content.display([heading(AppStrings.globalShortcutsSectionTitle(in: lang)), help(AppStrings.shortcutsDescription(in: lang))]
+                + ShortcutAction.allCases.map(shortcut))
+        case .agents: agents()
+        case .integrations: integrations()
+        case .about: about()
+        }
+        if changed { scroll.contentView.scroll(to: .zero) }
+    }
+
+    private func heading(_ title: String) -> NSView { RewindUI.label(title, size: 13, weight: .semibold) }
+    private func help(_ title: String) -> NSTextField {
+        RewindUI.label(title, size: 11.5, color: .secondaryLabelColor, lines: 0)
+    }
+
+    private func row(_ title: String, _ detail: String?, _ controls: NSView...) -> NSView {
+        let labels = NSStackView.column([RewindUI.label(title, size: 12, weight: .medium, lines: 0)], spacing: 3)
+        if let detail { labels.appendRow(help(detail)) }
+        return NSStackView.row([labels, NSView.spring()] + controls, spacing: 8).surface(opacity: 0.03, inset: 10)
+    }
+
+    private func action(_ title: String, _ id: String, _ command: AppCommand) -> RewindButton {
+        RewindButton(title, id: id, role: .secondary) { [onCommand] in onCommand(command) }
+    }
+
+    private func setting(_ title: String, _ detail: String?, _ id: String, _ value: Bool,
+                         _ change: @escaping (Bool) -> Void) -> NSView {
+        let toggle = SettingsSwitch()
+        toggle.configure(title, id: id, value: value, change: change)
+        return row(title, detail, toggle)
+    }
+
+    private func general() {
+        let language = AppStrings.displayLanguageTitle(in: lang)
+        let picker = RewindPicker(AppLanguagePreference.allCases, selected: preferences.languagePreference,
+            id: ID.language, label: language, title: { AppStrings.languagePreferenceTitle($0, in: lang) },
+            change: preferences.setLanguagePreference)
+        var rows = [heading(AppStrings.languageSectionTitle(in: lang)),
+                    row(language, AppStrings.displayLanguageHelp(in: lang), picker),
+                    heading(text("启动与显示", "Startup & Visibility"))]
+        if let loginItemController {
+            let state = loginItemController.state
+            let title = AppStrings.launchAtLoginTitle(in: lang)
+            let buttons = NSStackView.row()
+            if state == .requiresApproval {
+                buttons.addArrangedSubview(RewindButton(AppStrings.openLoginItemsSettingsButton(in: lang),
+                    id: ID.openLoginItems, role: .secondary) { loginItemController.openSystemSettings() })
+            }
+            let toggle = SettingsSwitch()
+            toggle.configure(title, id: ID.launchAtLogin, value: state.isToggleOn, change: loginItemController.setEnabled)
+            if case .unavailable = state { toggle.isEnabled = false }
+            buttons.addArrangedSubview(toggle)
+            rows.append(row(title, AppStrings.launchAtLoginHelp(state, in: lang), buttons))
+            if let error = loginItemController.errorMessage { rows.append(RewindUI.label(error, color: .systemRed, lines: 0)) }
+        }
+        rows.append(setting(AppStrings.showInDockTitle(in: lang), AppStrings.showInDockHelp(in: lang),
+                            ID.dock, preferences.showsDockIcon, preferences.setShowsDockIcon))
+        if let error = preferences.errorMessage { rows.append(RewindUI.label(error, color: .systemRed, lines: 0)) }
+        content.display(rows)
+    }
+
+    private func menuBar() {
+        content.display([
+            heading(text("托盘内容", "Tray Content")),
+            setting(text("显示最近片段", "Show Recent Clips"),
+                    text("关闭后，菜单栏托盘及其更多菜单会隐藏最近片段。仍可拖入文字暂存。",
+                         "Hide recent clips in the menu bar tray and its More menu. You can still drop text to save it."),
+                    ID.menuBarRecentClips, preferences.showsRecentTrayClips, preferences.setShowsRecentTrayClips),
+            heading(AppStrings.menuBarSectionTitle(in: lang)),
+            row(AppStrings.menuBarIconTitle(in: lang), AppStrings.menuBarIconHelp(in: lang),
+                RewindButton(AppStrings.openMenuBarSettingsButton(in: lang), id: ID.openMenuBarSettings, role: .secondary) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension"),
+                       !SystemURLOpener.open(url) { NSSound.beep() }
+                })
+        ])
+    }
+
+    // Detaching a recorder, even briefly, ends the recording that triggered the refresh.
+    @MainActor
+    private final class ShortcutRow {
+        let view: NSView
+        let title = RewindUI.label("", size: 12, weight: .medium, lines: 0)
+        let status = RewindUI.label("", size: 11.5, color: .secondaryLabelColor, lines: 0)
+        let recorder: KeyboardShortcuts.RecorderCocoa
+        let restore: RewindButton
+        let retry: RewindButton
+
+        init(_ action: ShortcutAction, shortcuts: AppShortcuts) {
+            recorder = KeyboardShortcuts.RecorderCocoa(for: action.name)
+            recorder.validateShortcut = { shortcuts.validate($0, for: action) }
+            recorder.conflictPolicy = .init(systemShortcut: .block)
+            restore = RewindButton("", id: ID.shortcutRestoreDefault(action), role: .secondary) {
+                shortcuts.restoreDefault(for: action)
+            }
+            retry = RewindButton("", id: ID.shortcutRetry(action), role: .secondary) { shortcuts.retry(action) }
+            let labels = NSStackView.column([title, status], spacing: 3)
+            let buttons = NSStackView.row([recorder, restore, retry])
+            view = NSStackView.row([labels, NSView.spring(), buttons], spacing: 8).surface(opacity: 0.03, inset: 10)
         }
     }
 
-    private var agents: some View {
-        SettingsSection(AppStrings.aiAccessSectionTitle(in: lang)) {
-            SettingsRow(
-                AppStrings.mcpServiceRowTitle(in: lang),
-                help: coordinator.mcpServiceStatusText
-            ) {
-                HStack(spacing: 8) {
-                    if !coordinator.isMCPBinaryInstalled {
-                        Button(AppStrings.installOrRepairShortButton(in: lang)) {
-                            onCommand(.installOrRepairPlugin)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.mcpInstallOrRepair)
-                    }
-                    Button(
-                        didCopyMCPConfig
-                            ? AppStrings.copiedMCPConfigFeedback(in: lang)
-                            : AppStrings.copyMCPConfigButton(in: lang)
-                    ) {
-                        copyMCPConfiguration()
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Settings.copyMCPConfig)
-                }
-            }
-            Text(AppStrings.mcpConfigCompatibilityCaption(in: lang))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            SettingsRow(
-                AppStrings.aiAccessPermissionRowTitle(in: lang),
-                help: AppStrings.aiAccessPermissionHelp(
-                    isManaged: coordinator.isAIAccessManagedByEnvironment,
-                    in: lang
-                )
-            ) {
-                HStack(spacing: 0) {
-                    Picker(
-                        "",
-                        selection: Binding(
-                            get: { coordinator.aiAccessMode },
-                            set: { coordinator.setAIAccessMode($0) }
-                        )
-                    ) {
-                        ForEach(AIAccessMode.allCases, id: \.self) { mode in
-                            Text(AppStrings.aiAccessModeOptionTitle(mode, in: lang))
-                                .tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .id(lang)
-                    .disabled(coordinator.isAIAccessManagedByEnvironment)
-                    .accessibilityLabel(AppStrings.aiAccessPermissionRowTitle(in: lang))
-                    .accessibilityIdentifier(AXID.Settings.aiAccessMode)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(AXID.Settings.aiAccessStatus)
-                .accessibilityValue(
-                    AXID.SemanticValue.settingsAIAccessMode(
-                        mode: coordinator.aiAccessMode,
-                        envManaged: coordinator.isAIAccessManagedByEnvironment
-                    )
-                )
-            }
-            Divider()
-            SettingsRow(
-                AppStrings.cliPathRowTitle(in: lang),
-                help: AppStrings.cliPathStatusHelp(coordinator.cliPathStatus, in: lang)
-            ) {
-                HStack(spacing: 8) {
-                    Button(AppStrings.cliPathInstallButton(status: coordinator.cliPathStatus, in: lang)) {
-                        coordinator.installCLIOnPath()
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Settings.cliPathInstall)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(AXID.Settings.cliPathStatus)
-                .accessibilityValue(
-                    AXID.SemanticValue.settingsCLIPathStatus(
-                        installed: coordinator.cliPathStatus.installed,
-                        onPath: coordinator.cliPathStatus.onPath,
-                        conflict: coordinator.cliPathStatus.conflict
-                    )
-                )
-            }
-            if let failure = coordinator.cliPathInstallFailure {
-                Text(AppStrings.cliPathErrorMessage(failure, in: lang))
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier(AXID.Settings.cliPathError)
-            }
-        }
-        .onAppear {
-            coordinator.refreshCLIPathStatus()
-        }
+    private func shortcut(_ action: ShortcutAction) -> NSView {
+        let row = shortcutRows[action] ?? ShortcutRow(action, shortcuts: shortcuts)
+        shortcutRows[action] = row
+        row.title.stringValue = action.title(in: lang)
+        row.recorder.identified(ID.shortcutRecorder(action), label: row.title.stringValue)
+        row.status.stringValue = shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
+        row.restore.title = AppStrings.restoreDefaultButton(in: lang)
+        row.retry.title = AppStrings.retryButton(in: lang)
+        if case .failed = shortcuts.state(for: action) { row.retry.isHidden = false }
+        else { row.retry.isHidden = true }
+        return row.view
     }
 
-    private var about: some View {
-        Group {
-            HStack(alignment: .top, spacing: 16) {
-                Image(nsImage: AppAboutMetadata.appIcon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 64, height: 64)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Coding Rewind")
-                            .font(.title3.weight(.semibold))
-                        Text(
-                            AppStrings.aboutVersionLine(
-                                version: AppAboutMetadata.versionString(updater: updater),
-                                build: AppAboutMetadata.buildNumber(),
-                                in: lang
-                            )
-                        )
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier(AXID.Settings.aboutVersion)
-                        Text(AppStrings.aboutSummary(in: lang))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack(spacing: 8) {
-                        Button(AppStrings.aboutGitHubRepoButton(in: lang)) {
-                            AppAboutMetadata.openGitHubRepo(using: coordinator)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityLabel(AppStrings.aboutGitHubRepoAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier(AXID.Settings.aboutGitHub)
-
-                        Button(AppStrings.aboutReleaseNotesButton(in: lang)) {
-                            AppAboutMetadata.openReleaseNotes(using: coordinator)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityLabel(AppStrings.aboutReleaseNotesAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier(AXID.Settings.aboutReleases)
-                    }
-                }
+    private func capture() {
+        let scopeTitle = SelectionPopupStrings.scopeTitle(in: lang)
+        let scope = RewindPicker(SelectionPopupScope.allCases, selected: preferences.selectionPopupScope,
+            id: ID.selectionPopupScope, label: scopeTitle, title: { SelectionPopupStrings.scopeOptionTitle($0, in: lang) },
+            change: preferences.setSelectionPopupScope).enabled(preferences.showsSelectionPopup)
+        let places = coordinator.activePlaces.filter { $0.ref.kind != .person }
+        var refs: [PlaceRef?] = [nil] + places.map { $0.ref }
+        if let place = place, !refs.contains(place) { refs.insert(place, at: 1) }
+        let placeTitle = text("默认落位", "Default Place")
+        let picker = RewindPicker(refs, selected: place, id: ID.capturePlace, label: placeTitle, title: { ref in
+            guard let ref else { return text("无默认落位", "No Default Place") }
+            if let place = places.first(where: { $0.ref == ref }) { return place.title }
+            let archived = coordinator.places.contains { $0.ref == ref && $0.archived }
+            return archived ? ref.tag + text("（已归档）", " (Archived)") : ref.tag
+        }) { [weak self] ref in self?.place = ref; self?.observation.refresh() }
+        tags.configure(text("默认标签", "Default Tags"), id: ID.captureTags)
+        tags.change = { [weak self] _ in self?.observation.refresh() }
+        let entered = tags.stringValue.split { $0 == "," || $0.isWhitespace }.map(String.init)
+        let invalid = entered.contains { CapturePreferences.normalizedTag($0) == nil }
+        let draft = CapturePreferences(defaultPlace: place, defaultTags: entered,
+                                       includeContext: includeContext, enrichWithAI: enrichWithAI)
+        var rows = [
+            heading(text("快速采集", "Quick Capture")), shortcut(.quickCapture),
+            setting(AppStrings.showSelectionPopupTitle(in: lang), AppStrings.showSelectionPopupHelp(in: lang),
+                    ID.selectionPopup, preferences.showsSelectionPopup, preferences.setShowsSelectionPopup),
+            row(scopeTitle, SelectionPopupStrings.scopeHelp(preferences.selectionPopupScope, in: lang), scope),
+            setting(SelectionPopupStrings.chatGPTWebBacklinkTitle(in: lang), SelectionPopupStrings.chatGPTWebBacklinkHelp(in: lang),
+                    ID.chatGPTWebBacklink, preferences.capturesChatGPTWebBacklink, preferences.setCapturesChatGPTWebBacklink),
+            heading(text("保存时", "When Saving")), row(placeTitle, nil, picker),
+            help(text("默认标签 · 用逗号或空格分隔。", "Default Tags · Separate tags with commas or spaces.")), tags,
+            setting(text("随片段保存对话脉络", "Save Conversation Context"), nil, ID.captureContext, includeContext) {
+                [weak self] in self?.includeContext = $0; self?.observation.refresh()
+            },
+            setting(text("用 AI 生成摘要并自动落位", "Use AI to Summarize and Place Clips"),
+                    text("关闭后，片段仍会同步到 Memos。", "Clips still sync to Memos with AI processing off."),
+                    ID.captureAI, enrichWithAI) { [weak self] in
+                self?.enrichWithAI = $0
+                self?.observation.refresh()
             }
-
-            if let updater {
-                Divider()
-                SettingsSection(AppStrings.updatesSectionTitle(in: lang)) {
-                    let updateState = updater.state
-                    let isBusy: Bool = {
-                        switch updateState {
-                        case .checking, .downloading, .verifying, .installing:
-                            return true
-                        default:
-                            return false
-                        }
-                    }()
-                    SettingsRow(
-                        AppStrings.currentVersionTitle(version: updater.currentVersion, in: lang),
-                        help: AppStrings.updaterStatusSummary(
-                            state: updateState,
-                            lastCheckedAt: updater.lastCheckedAt,
-                            in: lang
-                        )
-                    ) {
-                        HStack(spacing: 8) {
-                            switch updateState {
-                            case .readyToInstall(let staged):
-                                Button(AppStrings.restartToUpdateButton(version: staged.candidate.version, in: lang)) {
-                                    Task { @MainActor in
-                                        await updater.installReadyUpdateAndRelaunch()
-                                    }
-                                }
-                                .rewindButtonRole(.primary)
-                                .accessibilityIdentifier(AXID.Settings.restartToUpdate)
-                            case .manualDownloadRequired(let candidate, _):
-                                Button(AppStrings.viewReleaseOnGitHubButton(in: lang)) {
-                                    updater.openReleasePage(candidate)
-                                }
-                                .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier(AXID.Settings.viewReleaseOnGitHub)
-
-                                Button(AppStrings.checkForUpdatesButton(isBusy: false, in: lang)) {
-                                    Task { @MainActor in
-                                        await updater.checkForUpdates(userInitiated: true)
-                                    }
-                                }
-                                .rewindButtonRole(.secondary)
-                                .accessibilityIdentifier(AXID.Settings.checkForUpdates)
-                            default:
-                                Button(AppStrings.checkForUpdatesButton(isBusy: isBusy, in: lang)) {
-                                    Task { @MainActor in
-                                        await updater.checkForUpdates(userInitiated: true)
-                                    }
-                                }
-                                .rewindButtonRole(.secondary)
-                                .disabled(isBusy)
-                                .accessibilityIdentifier(AXID.Settings.checkForUpdates)
-                            }
-                        }
-                    }
-                    Divider()
-                    SettingsRow(
-                        AppStrings.autoCheckUpdatesTitle(in: lang),
-                        help: AppStrings.autoCheckUpdatesHelp(in: lang)
-                    ) {
-                        Toggle(
-                            AppStrings.autoCheckUpdatesTitle(in: lang),
-                            isOn: Binding(
-                                get: { updater.automaticallyChecksForUpdates },
-                                set: { updater.setAutomaticallyChecksForUpdates($0) }
-                            )
-                        )
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier(AXID.Settings.autoUpdate)
-                    }
-                }
-            }
+        ]
+        if invalid {
+            rows.append(help(text("请使用普通标签。来源、状态和位置标签有各自的设置。",
+                                  "Use ordinary tags. Source, status, and place tags are managed separately.")))
         }
+        rows.append(RewindButton(text("保存采集设置", "Save Capture Settings"), id: ID.captureSave, role: .primary) {
+            [weak self] in
+            self?.preferences.setCaptureDefaults(draft)
+            self?.tags.stringValue = draft.defaultTags.joined(separator: ", ")
+        }.enabled(!invalid && draft != preferences.captureDefaults))
+        rows.append(heading(text("浏览器采集", "Browser Capture")))
+        rows.append(help(text("网页正文、划词采集范围及浏览器的采集默认值，可在 Chrome 的 Coding Rewind 扩展选项中设置。",
+                              "Manage page capture, selection scope, and browser defaults in the Coding Rewind extension options in Chrome.")))
+        content.display(rows)
     }
+
+    public func controlTextDidChange(_ obj: Notification) { connectionDraft.tokenDraft = token.stringValue }
+
+    private func connection() {
+        let state = coordinator.connectionSettings
+        let draft = connectionDraft
+        url.configure("https://memos.example.com", id: ID.memosURL, label: AppStrings.serverURLTitle(in: lang))
+        url.reflect(draft.urlDraft)
+        url.isEnabled = !state.isURLManaged
+        url.change = { draft.urlDraft = $0 }
+        token.identified(ID.memosToken, label: AppStrings.accessTokenTitle(in: lang))
+        token.placeholderString = AppStrings.accessTokenPlaceholder(hasSavedToken: state.hasSavedToken, in: lang)
+        token.isEnabled = !state.isTokenManaged
+        if token.stringValue != draft.tokenDraft { token.stringValue = draft.tokenDraft }
+        var rows: [NSView] = [
+            help(AppStrings.cloudSyncLocalOnlyIntro(in: lang)), help(AppStrings.cloudSyncServerIntro(in: lang)),
+            RewindButton(AppStrings.deploymentGuideLink(in: lang), id: ID.deploymentGuide) {
+                [coordinator] in coordinator.openURL(AppStrings.deploymentGuideURL)
+            },
+            heading(AppStrings.memosServiceSectionTitle(in: lang)),
+            heading(AppStrings.serverURLTitle(in: lang)), url
+        ]
+        if state.isURLManaged { rows.append(help(AppStrings.serverURLManagedHelp(in: lang))) }
+        rows.append(RewindButton(AppStrings.getTokenButton(in: lang), id: ID.openMemosConsole, role: .secondary) {
+            [coordinator] in if let url = draft.consoleURL { coordinator.openURL(url) }
+        }.enabled(draft.consoleURL != nil))
+        rows += [heading(AppStrings.accessTokenTitle(in: lang)), token,
+                 help(AppStrings.accessTokenHelp(isManaged: state.isTokenManaged, in: lang))]
+        let save = RewindButton(AppStrings.saveConnectionButton(in: lang), id: ID.saveConnection, role: .primary) {
+            [coordinator] in Task { await draft.save(using: coordinator) }
+        }.enabled(!draft.isVerifying && !(state.isURLManaged && state.isTokenManaged))
+        rows.append(NSStackView.row([save, NSView.spring()]))
+        if draft.isVerifying { rows.append(NSStackView.row([RewindUI.spinner(), help(AppStrings.verifyingConnection(in: lang))])) }
+        if let message = draft.saveMessage {
+            rows.append(RewindUI.label(message, color: draft.saveFailed ? .systemRed : .systemGreen, lines: 0)
+                .identified(ID.connectionSaveMessage))
+        }
+        rows += [heading(AppStrings.syncSectionTitle(in: lang)),
+                 row(AppStrings.syncClipsRowTitle(in: lang), nil, action(AppStrings.syncNow(in: lang), ID.syncNow, .refreshHotStream)),
+                 help(coordinator.bannerMessage ?? AppStrings.defaultSyncBannerHint(in: lang)).identified(ID.banner)]
+        content.display(rows)
+    }
+
+    private func integrations() {
+        let installTitle = AppStrings.installOrRepairShortButton(in: lang)
+        let plugin = NSStackView.row()
+        if coordinator.isAntigravityPluginInstalled {
+            plugin.addArrangedSubview(action(AppStrings.uninstallPluginShortButton(in: lang),
+                                             ID.antigravityUninstall, .uninstallAntigravityPlugin))
+        }
+        plugin.addArrangedSubview(action(installTitle, ID.antigravityInstallOrRepair, .installOrRepairPlugin))
+        let copy = didCopyCDPLaunchCommand ? AppStrings.copiedMCPConfigFeedback(in: lang) : AppStrings.copyCDPLaunchCommandButton(in: lang)
+        var rows = [
+            heading(AppStrings.antigravityPluginSectionTitle(in: lang)),
+            row(AppStrings.pluginStatusRowTitle(in: lang), coordinator.pluginStatusText, plugin),
+            row(AppStrings.antigravityRuntimeDiagnosticsRowTitle(in: lang), nil,
+                RewindButton(copy, id: ID.antigravityCopyLaunchCommand, role: .secondary) { [weak self] in self?.copyCDPLaunchCommand() },
+                action(AppStrings.recheckDiagnosticsButton(in: lang), ID.antigravityRecheckDiagnostics, .refreshAntigravityDiagnostics))
+        ]
+        if let diagnostics = coordinator.antigravityDiagnostics {
+            rows.append(help(AppStrings.antigravityNodeRuntimeSummary(diagnostics, in: lang)).identified(ID.antigravityNodeStatus))
+            rows.append(help(AppStrings.antigravityCDPPortSummary(diagnostics, in: lang)).identified(ID.antigravityCDPStatus))
+        }
+        let trusted = permissionState.isTrusted
+        let permissions = NSStackView.row()
+        let button = RewindButton(trusted ? AppStrings.recheckPermissionButton(in: lang) : AppStrings.openSystemSettingsButton(in: lang),
+                                  id: trusted ? ID.recheckPermission : ID.openSystemSettings, role: .secondary) {
+            [onCommand, permissionState] in
+            onCommand(.requestAccessibility)
+            permissionState.refresh()
+        }
+        button.setAccessibilityLabel(trusted ? AppStrings.recheckPermissionAccessibilityLabel(in: lang)
+            : AppStrings.openSystemSettingsAccessibilityLabel(in: lang))
+        permissions.addArrangedSubview(button)
+        if !trusted {
+            permissions.addArrangedSubview(RewindButton(AppStrings.resetStaleApprovalButton(in: lang),
+                                                         id: ID.resetAccessibility, role: .secondary) {
+                [onCommand, permissionState] in
+                onCommand(.resetAccessibility)
+                permissionState.refresh()
+            })
+        }
+        rows += [heading(AppStrings.dshPluginSectionTitle(in: lang)), help("DeepSeek Harness"),
+                 row(AppStrings.pluginStatusRowTitle(in: lang), coordinator.dshPluginStatusText,
+                     action(installTitle, ID.dshInstallOrRepair, .installOrRepairDSHPlugin)),
+                 heading(AppStrings.accessibilitySectionTitle(in: lang)),
+                 row(AppStrings.readSelectedTextRowTitle(in: lang), nil, permissions),
+                 help(AppStrings.accessibilityDescription(isTrusted: trusted, in: lang))]
+        content.display(rows)
+    }
+
+    @objc private func changeAccess(_ sender: NSSegmentedControl) {
+        guard AIAccessMode.allCases.indices.contains(sender.selectedSegment) else { return }
+        coordinator.setAIAccessMode(AIAccessMode.allCases[sender.selectedSegment])
+    }
+
+    private func agents() {
+        let buttons = NSStackView.row()
+        if !coordinator.isMCPBinaryInstalled {
+            buttons.addArrangedSubview(action(AppStrings.installOrRepairShortButton(in: lang), ID.mcpInstallOrRepair, .installOrRepairPlugin))
+        }
+        let copy = didCopyMCPConfig ? AppStrings.copiedMCPConfigFeedback(in: lang) : AppStrings.copyMCPConfigButton(in: lang)
+        buttons.addArrangedSubview(RewindButton(copy, id: ID.copyMCPConfig, role: .secondary) { [weak self] in self?.copyMCPConfiguration() })
+        let managed = coordinator.isAIAccessManagedByEnvironment
+        let title = AppStrings.aiAccessPermissionRowTitle(in: lang)
+        let modes = AIAccessMode.allCases
+        let picker = NSSegmentedControl(labels: modes.map { AppStrings.aiAccessModeOptionTitle($0, in: lang) },
+                                        trackingMode: .selectOne, target: self, action: #selector(changeAccess))
+        picker.selectedSegment = modes.firstIndex(of: coordinator.aiAccessMode) ?? 0
+        picker.isEnabled = !managed
+        picker.identified(ID.aiAccessMode, label: title)
+        let status = coordinator.cliPathStatus
+        let install = RewindButton(AppStrings.cliPathInstallButton(status: status, in: lang), id: ID.cliPathInstall,
+                                   role: .secondary) { [coordinator] in coordinator.installCLIOnPath() }
+        var rows = [
+            heading(AppStrings.aiAccessSectionTitle(in: lang)),
+            row(AppStrings.mcpServiceRowTitle(in: lang), coordinator.mcpServiceStatusText, buttons),
+            help(AppStrings.mcpConfigCompatibilityCaption(in: lang)),
+            row(title, AppStrings.aiAccessPermissionHelp(isManaged: managed, in: lang), picker)
+                .identified(ID.aiAccessStatus, role: .group)
+                .semantic(AXID.SemanticValue.settingsAIAccessMode(mode: coordinator.aiAccessMode, envManaged: managed)),
+            row(AppStrings.cliPathRowTitle(in: lang), AppStrings.cliPathStatusHelp(status, in: lang), install)
+                .identified(ID.cliPathStatus, role: .group)
+                .semantic(AXID.SemanticValue.settingsCLIPathStatus(installed: status.installed, onPath: status.onPath, conflict: status.conflict))
+        ]
+        if let failure = coordinator.cliPathInstallFailure {
+            rows.append(help(AppStrings.cliPathErrorMessage(failure, in: lang)).identified(ID.cliPathError))
+        }
+        content.display(rows)
+    }
+
+    private func about() {
+        let github = RewindButton(AppStrings.aboutGitHubRepoButton(in: lang), id: ID.aboutGitHub, role: .secondary) {
+            [coordinator] in AppAboutMetadata.openGitHubRepo(using: coordinator)
+        }
+        github.setAccessibilityLabel(AppStrings.aboutGitHubRepoAccessibilityLabel(in: lang))
+        let releases = RewindButton(AppStrings.aboutReleaseNotesButton(in: lang), id: ID.aboutReleases, role: .secondary) {
+            [coordinator] in AppAboutMetadata.openReleaseNotes(using: coordinator)
+        }
+        releases.setAccessibilityLabel(AppStrings.aboutReleaseNotesAccessibilityLabel(in: lang))
+        let version = AppStrings.aboutVersionLine(version: AppAboutMetadata.versionString(updater: updater),
+                                                   build: AppAboutMetadata.buildNumber(), in: lang)
+        let icon = NSImageView(image: AppAboutMetadata.appIcon)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        var rows: [NSView] = [NSStackView.row([icon.sized(width: 88, height: 88),
+            NSStackView.column([heading("Coding Rewind"), help(version).identified(ID.aboutVersion),
+                                help(AppStrings.aboutSummary(in: lang)), NSStackView.row([github, releases, NSView.spring()])])])]
+        if let updater {
+            let state = updater.state
+            let buttons = NSStackView.row()
+            if case .readyToInstall(let staged) = state {
+                let title = AppStrings.restartToUpdateButton(version: staged.candidate.version, in: lang)
+                buttons.addArrangedSubview(RewindButton(title, id: ID.restartToUpdate, role: .secondary) {
+                    Task { await updater.installReadyUpdateAndRelaunch() }
+                })
+            } else {
+                if case .manualDownloadRequired(let candidate, _) = state {
+                    buttons.addArrangedSubview(RewindButton(AppStrings.viewReleaseOnGitHubButton(in: lang),
+                        id: ID.viewReleaseOnGitHub, role: .secondary) { updater.openReleasePage(candidate) })
+                }
+                let busy: Bool = switch state {
+                case .checking, .downloading, .verifying, .installing: true
+                default: false
+                }
+                buttons.addArrangedSubview(RewindButton(AppStrings.checkForUpdatesButton(isBusy: busy, in: lang),
+                    id: ID.checkForUpdates, role: .secondary) { Task { await updater.checkForUpdates(userInitiated: true) } }.enabled(!busy))
+            }
+            rows += [heading(AppStrings.updatesSectionTitle(in: lang)),
+                     row(AppStrings.currentVersionTitle(version: updater.currentVersion, in: lang),
+                         AppStrings.updaterStatusSummary(state: state, lastCheckedAt: updater.lastCheckedAt, in: lang), buttons),
+                     setting(AppStrings.autoCheckUpdatesTitle(in: lang), AppStrings.autoCheckUpdatesHelp(in: lang),
+                             ID.autoUpdate, updater.automaticallyChecksForUpdates, updater.setAutomaticallyChecksForUpdates)]
+        }
+        content.display(rows)
+    }
+}
+
+private final class SettingsSwitch: NSSwitch {
+    private var change: (Bool) -> Void = { _ in }
+
+    func configure(_ title: String, id: String, value: Bool, change: @escaping (Bool) -> Void) {
+        self.change = change
+        state = value ? .on : .off
+        target = self
+        action = #selector(changed)
+        identified(id, label: title)
+    }
+
+    @objc private func changed() { change(state == .on) }
 }
 
 @MainActor
@@ -1014,223 +711,5 @@ enum AppAboutMetadata {
 
     static func openReleaseNotes(using coordinator: AppCoordinator) {
         coordinator.openURL(releasesURL)
-    }
-}
-
-@MainActor
-private struct CaptureSettingsView: View {
-    let coordinator: AppCoordinator
-    let appearance: AppAppearancePreferences
-    @State private var place: PlaceRef?
-    @State private var tags: String
-    @State private var includeContext: Bool
-    @State private var enrichWithAI: Bool
-
-    init(coordinator: AppCoordinator, appearance: AppAppearancePreferences) {
-        self.coordinator = coordinator
-        self.appearance = appearance
-        let defaults = appearance.captureDefaults
-        _place = State(initialValue: defaults.defaultPlace)
-        _tags = State(initialValue: defaults.defaultTags.joined(separator: ", "))
-        _includeContext = State(initialValue: defaults.includeContext)
-        _enrichWithAI = State(initialValue: defaults.enrichWithAI)
-    }
-
-    private var language: AppLanguage { appearance.effectiveLanguage }
-    private var places: [PlaceRecord] { coordinator.activePlaces.filter { $0.ref.kind != .person } }
-    private var enteredTags: [String] {
-        tags.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
-    }
-    private var preferences: CapturePreferences {
-        CapturePreferences(
-            defaultPlace: place, defaultTags: enteredTags,
-            includeContext: includeContext, enrichWithAI: enrichWithAI
-        )
-    }
-    private var hasInvalidTags: Bool {
-        enteredTags.contains { CapturePreferences.normalizedTag($0) == nil }
-    }
-
-    var body: some View {
-        SettingsSection(label("保存时", "When Saving")) {
-            SettingsRow(label("默认落位", "Default Place"), layout: .field) {
-                Picker("", selection: $place) {
-                    Text(label("无默认落位", "No Default Place")).tag(nil as PlaceRef?)
-                    if let place, !places.contains(where: { $0.ref == place }) {
-                        let archived = coordinator.places.contains { $0.ref == place && $0.archived }
-                        Text(archived ? "\(place.tag) \(label("（已归档）", "(Archived)"))" : place.tag)
-                            .tag(Optional(place))
-                    }
-                    ForEach(places, id: \.ref) { item in
-                        Text(item.title).tag(Optional(item.ref))
-                    }
-                }
-                .labelsHidden()
-                .accessibilityLabel(label("默认落位", "Default Place"))
-                .accessibilityIdentifier(AXID.Settings.capturePlace)
-            }
-            Divider()
-            SettingsRow(
-                label("默认标签", "Default Tags"), layout: .field,
-                help: label("用逗号或空格分隔。", "Separate tags with commas or spaces.")
-            ) {
-                TextField(label("默认标签", "Default Tags"), text: $tags)
-                    .labelsHidden()
-                    .accessibilityIdentifier(AXID.Settings.captureTags)
-            }
-            Divider()
-            let contextTitle = label("随片段保存对话脉络", "Save Conversation Context")
-            SettingsRow(contextTitle) {
-                Toggle(contextTitle, isOn: $includeContext)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.captureContext)
-            }
-            Divider()
-            let aiTitle = label("用 AI 生成摘要并自动落位", "Use AI to Summarize and Place Clips")
-            SettingsRow(aiTitle, help: label("关闭后，片段仍会同步到 Memos。", "Clips still sync to Memos with AI processing off.")) {
-                Toggle(aiTitle, isOn: $enrichWithAI)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier(AXID.Settings.captureAI)
-            }
-            if hasInvalidTags {
-                Text(label("请使用普通标签。来源、状态和位置标签有各自的设置。", "Use ordinary tags. Source, status, and place tags are managed separately."))
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            }
-            Button(label("保存采集设置", "Save Capture Settings")) {
-                appearance.setCaptureDefaults(preferences)
-                tags = preferences.defaultTags.joined(separator: ", ")
-            }
-            .rewindButtonRole(.primary)
-            .disabled(hasInvalidTags || preferences == appearance.captureDefaults)
-            .accessibilityIdentifier(AXID.Settings.captureSave)
-        }
-        .task {
-            if places.isEmpty {
-                await coordinator.refreshCapturePlaces()
-            }
-        }
-    }
-
-    private func label(_ chinese: String, _ english: String) -> String {
-        language == .zhHans ? chinese : english
-    }
-}
-
-private struct SettingsSection<Content: View>: View {
-    let title: String
-    let subtitle: String?
-    @ViewBuilder let content: () -> Content
-
-    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.subtitle = subtitle
-        self.content = content
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            VStack(alignment: .leading, spacing: 10, content: content)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-        }
-    }
-}
-
-private struct SettingsRow<Content: View>: View {
-    enum Layout {
-        case preference
-        case field
-    }
-
-    let title: String
-    let layout: Layout
-    let help: String?
-    @ViewBuilder let content: () -> Content
-
-    init(_ title: String, layout: Layout = .preference, help: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.layout = layout
-        self.help = help
-        self.content = content
-    }
-
-    var body: some View {
-        HStack(alignment: layout == .field ? .firstTextBaseline : .center, spacing: 16) {
-            switch layout {
-            case .preference:
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(title)
-                    helpText
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                content()
-                    .fixedSize(horizontal: true, vertical: false)
-            case .field:
-                Text(title)
-                    .frame(width: 112, alignment: .leading)
-                VStack(alignment: .leading, spacing: 6) {
-                    content()
-                    helpText
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var helpText: some View {
-        if let help {
-            Text(help)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct SettingsShortcutRow: View {
-    let action: ShortcutAction
-    let shortcuts: AppShortcuts
-    let language: AppLanguage
-
-    var body: some View {
-        SettingsRow(
-            action.title(in: language),
-            help: shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
-        ) {
-            HStack(spacing: 8) {
-                KeyboardShortcuts.Recorder(for: action.name)
-                    .shortcutValidation { shortcuts.validate($0, for: action) }
-                    .keyboardShortcutsConflictPolicy(.init(systemShortcut: .block))
-                    .id(language)
-                    .accessibilityIdentifier(AXID.Settings.shortcutRecorder(action))
-                Button(AppStrings.restoreDefaultButton(in: language)) {
-                    shortcuts.restoreDefault(for: action)
-                }
-                .rewindButtonRole(.secondary)
-                .accessibilityIdentifier(AXID.Settings.shortcutRestoreDefault(action))
-                if case .failed = shortcuts.state(for: action) {
-                    Button(AppStrings.retryButton(in: language)) { shortcuts.retry(action) }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Settings.shortcutRetry(action))
-                }
-            }
-        }
     }
 }

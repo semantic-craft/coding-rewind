@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import CodingRewindCore
-import SwiftUI
+import AppKit
 
 extension CardDetailLoadState {
     var resolvedDetail: CardDetail? {
@@ -55,175 +55,67 @@ struct ClipHostActions {
 }
 
 @MainActor
-struct ClipProvenanceSectionView: View {
-    enum PresentationStyle {
-        case hudCompact
-        case libraryBoxed
-    }
+final class ClipProvenanceSectionView: RewindView {
+    enum PresentationStyle { case hudCompact, libraryBoxed }
 
-    let detailState: CardDetailLoadState
-    let sessionID: String?
-    let fallbackPrompt: String?
-    let fullExcerptText: String?
-    @Binding var isTurnsExpanded: Bool
-    let language: AppLanguage
-    let namespace: AXID.ProvenanceNamespace
-    let style: PresentationStyle
-    let onCopySessionID: @MainActor (String) -> Void
-    let onRetry: @MainActor () -> Void
-
-    private var isCompact: Bool { style == .hudCompact }
-
-    var body: some View {
+    func update(detailState: CardDetailLoadState, sessionID: String?, fallbackPrompt: String?,
+                fullExcerptText: String?, isTurnsExpanded: Bool, onExpansionChange: @escaping (Bool) -> Void,
+                language: AppLanguage, namespace: AXID.ProvenanceNamespace, style: PresentationStyle,
+                onCopySessionID: @escaping (String) -> Void, onRetry: @escaping () -> Void) {
+        let compact = style == .hudCompact
         let context = detailState.resolvedDetail?.context
-        let prompt = (context?.prompt.isEmpty == false ? context?.prompt : nil)
-            ?? (fallbackPrompt?.isEmpty == false ? fallbackPrompt : nil)
-        let statusFontSize: CGFloat = isCompact ? 10.5 : 11
-
-        VStack(alignment: .leading, spacing: 8) {
-            if case .loading = detailState {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(AppStrings.inspectorLoadingText(in: language))
-                        .font(.system(size: statusFontSize))
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(namespace.loading)
-            } else if case .failed(_, let message) = detailState {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: statusFontSize))
-                        .foregroundStyle(.orange)
-                    Text(message)
-                        .font(.system(size: statusFontSize))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button(AppStrings.inspectorRetryButton(in: language), action: onRetry)
-                        .rewindButtonRole(.secondary)
-                        .controlSize(.mini)
-                        .focusEffectDisabled()
-                        .accessibilityIdentifier(namespace.retry)
-                }
-            }
-
-            if let sessionID, !sessionID.isEmpty {
-                HStack(spacing: 6) {
-                    Text(AppStrings.inspectorSessionIDLabel(in: language))
-                        .font(.system(size: isCompact ? 10 : 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(sessionID)
-                        .font(.system(size: isCompact ? 10.5 : 11, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    Button(AppStrings.inspectorCopySessionIDButton(in: language)) {
-                        onCopySessionID(sessionID)
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .font(.system(size: isCompact ? 10 : 10.5))
-                    .accessibilityIdentifier(namespace.copySessionID)
-                    .help(AppStrings.inspectorCopySessionIDHelp(in: language))
-                }
-            }
-
-            if let lead = context?.lead {
-                switch lead {
-                case .sessionOpening(let opening) where !ClipProvenance.shouldSuppressSessionOpening(opening, context: context):
-                    provenanceBlock(
-                        heading: isCompact
-                            ? AppStrings.inspectorSessionOpeningHeading(in: language)
-                            : AppStrings.librarySessionOpeningLabel(in: language),
-                        text: opening
-                    )
-                case .pageLead(let pageLead):
-                    provenanceBlock(
-                        heading: AppStrings.inspectorPageLeadHeading(in: language),
-                        text: pageLead
-                    )
-                default:
-                    EmptyView()
-                }
-            }
-
-            if let prompt {
-                provenanceBlock(
-                    heading: isCompact
-                        ? AppStrings.inspectorPrecedingPromptHeading(in: language)
-                        : AppStrings.libraryPrecedingPromptLabel(in: language),
-                    text: prompt
-                )
-            }
-
-            if let fullExcerptText {
-                provenanceBlock(
-                    heading: AppStrings.inspectorFullExcerptHeading(in: language),
-                    text: fullExcerptText
-                )
-            }
-
-            if let turns = context?.recentTurns, !turns.isEmpty {
-                VStack(alignment: .leading, spacing: isCompact ? 4 : 8) {
-                    Button { isTurnsExpanded.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isTurnsExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: isCompact ? 9 : 9.5, weight: .semibold))
-                            Text(
-                                isCompact
-                                    ? AppStrings.inspectorRecentTurnsHeading(count: turns.count, in: language)
-                                    : AppStrings.libraryRecentTurnsLabel(turns.count, in: language)
-                            )
-                            .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .accessibilityIdentifier(namespace.toggleTurns)
-
-                    if isTurnsExpanded {
-                        ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(turn.role)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(turn.text)
-                                    .font(.system(size: isCompact ? 11 : 11.5))
-                                    .textSelection(.enabled)
-                            }
-                            .padding(isCompact ? 5 : 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .librarySurface(cornerRadius: isCompact ? 5 : 6, fillOpacity: 0.04)
-                        }
-                    }
-                }
-            }
+        let content = NSStackView.column()
+        if case .loading = detailState {
+            let progress = NSProgressIndicator()
+            progress.style = .spinning
+            progress.controlSize = .small
+            progress.startAnimation(nil)
+            let status = RewindUI.caption(AppStrings.inspectorLoadingText(in: language))
+            content.appendRow(NSStackView.row([progress, status, NSView.spring()]).identified(namespace.loading, role: .group))
+        } else if case .failed(_, let message) = detailState {
+            let retry = RewindButton(AppStrings.inspectorRetryButton(in: language), id: namespace.retry, role: .secondary, action: onRetry)
+            content.appendRow(NSStackView.row([
+                RewindUI.symbol("exclamationmark.triangle.fill", color: .systemOrange),
+                RewindUI.label(message, size: 11, color: .secondaryLabelColor, lines: 2), retry
+            ]))
         }
-    }
 
-    @ViewBuilder
-    private func provenanceBlock(heading: String, text: String) -> some View {
-        VStack(alignment: .leading, spacing: isCompact ? 2 : 3) {
-            Text(heading)
-                .font(.system(size: isCompact ? 10 : 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            if isCompact {
-                Text(text)
-                    .font(.system(size: 11))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(text)
-                    .font(.system(size: 11.5))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .librarySurface(cornerRadius: 7, fillOpacity: 0.04)
-            }
+        if let sessionID, !sessionID.isEmpty {
+            let value = RewindUI.label(sessionID, selectable: true)
+            value.lineBreakMode = .byTruncatingMiddle
+            value.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+            let copy = RewindButton(AppStrings.inspectorCopySessionIDButton(in: language), id: namespace.copySessionID,
+                                    help: AppStrings.inspectorCopySessionIDHelp(in: language)) { onCopySessionID(sessionID) }
+            content.appendRow(NSStackView.row([RewindUI.caption(AppStrings.inspectorSessionIDLabel(in: language)), value, copy]))
         }
+
+        func block(_ title: String, _ text: String) {
+            let body = RewindUI.label(text, size: compact ? 11 : 11.5, lines: 0, selectable: true)
+            content.appendRow(NSStackView.column([RewindUI.caption(title), compact ? body : body.surface()], spacing: 3))
+        }
+        switch context?.lead {
+        case .sessionOpening(let opening) where !ClipProvenance.shouldSuppressSessionOpening(opening, context: context):
+            block(compact ? AppStrings.inspectorSessionOpeningHeading(in: language)
+                          : AppStrings.librarySessionOpeningLabel(in: language), opening)
+        case .pageLead(let lead):
+            block(AppStrings.inspectorPageLeadHeading(in: language), lead)
+        default: break
+        }
+        if let prompt = [context?.prompt, fallbackPrompt].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+            block(compact ? AppStrings.inspectorPrecedingPromptHeading(in: language)
+                          : AppStrings.libraryPrecedingPromptLabel(in: language), prompt)
+        }
+        if let fullExcerptText {
+            block(AppStrings.inspectorFullExcerptHeading(in: language), fullExcerptText)
+        }
+        if let turns = context?.recentTurns, !turns.isEmpty {
+            let title = compact ? AppStrings.inspectorRecentTurnsHeading(count: turns.count, in: language)
+                                : AppStrings.libraryRecentTurnsLabel(turns.count, in: language)
+            content.appendRow(RewindUI.disclosure(title, id: namespace.toggleTurns, expanded: isTurnsExpanded,
+                                                  changed: onExpansionChange) {
+                turns.map { RewindUI.message($0.role, text: $0.text) }
+            })
+        }
+        install(content)
     }
 }

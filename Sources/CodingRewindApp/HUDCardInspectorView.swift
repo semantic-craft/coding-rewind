@@ -2,7 +2,6 @@
 
 import AppKit
 import CodingRewindCore
-import SwiftUI
 
 @MainActor
 struct HUDCardInspectorActions {
@@ -17,291 +16,180 @@ struct HUDCardInspectorActions {
 }
 
 @MainActor
-struct HUDCardInspectorView: View {
-    let card: RewindCard
-    let detailState: CardDetailLoadState
-    let language: AppLanguage
-    var isLocked: Bool = false
-    var showsCloseButton: Bool = false
-    var placeTitle: (PlaceRef) -> String = { $0.slug.rawValue }
-    let actions: HUDCardInspectorActions
+final class HUDCardInspectorView: RewindView {
+    private typealias IDs = AXID.HUD.Inspector
+    private let header = NSStackView.column(spacing: 3)
+    private let body = NSStackView.column(spacing: 10)
+    private let details = NSStackView.column(spacing: 10)
+    private var card: RewindCard?
+    private var language: AppLanguage?
+    private var actions: HUDCardInspectorActions?
+    private var editor: SnippetMetadataEditorView?
+    private var turnsExpanded = true
+    private var notesExpanded = true
+    private var locked = false
+    private var showsClose = false
+    private var lastDetail: CardDetailLoadState?
+    private var placeNames: [String] = []
+    private weak var editButton: RewindButton?
 
-    @State private var isTurnsExpanded = true
-    @State private var isNotesExpanded = true
-    @State private var isEditingMetadata = false
-
-    private var hasContextSummaryHeader: Bool {
-        (card.title?.isEmpty == false)
-            || (card.sessionTopic?.isEmpty == false)
-            || (card.contextSummary?.isEmpty == false)
-            || !card.places.isEmpty
-            || !card.keywords.isEmpty
+    func update(card: RewindCard, detailState: CardDetailLoadState, language: AppLanguage,
+                isLocked: Bool, showsCloseButton: Bool, placeTitle: (PlaceRef) -> String,
+                actions: HUDCardInspectorActions) {
+        if self.card == nil {
+            identified(IDs.container, role: .group)
+            let document = RewindView()
+            body.appendRow(details)
+            document.install(body, inset: 3)
+            let scroll = NSScrollView.scrolling(document)
+            install(NSStackView.column([header, RewindUI.divider(), scroll], spacing: 5)
+                .surface(.controlBackgroundColor, opacity: 0.95, radius: 9))
+        }
+        let switched = self.card?.id != card.id
+        if switched || isLocked || actions.updateMetadata == nil { finishEditing() }
+        if switched {
+            turnsExpanded = true
+            notesExpanded = true
+        }
+        let names = card.places.map(placeTitle)
+        let changed = self.card != card || self.language != language
+        let refreshHeader = changed || locked != isLocked || showsClose != showsCloseButton
+            || (self.actions?.updateMetadata == nil) != (actions.updateMetadata == nil)
+        self.card = card
+        self.language = language
+        self.actions = actions
+        locked = isLocked
+        showsClose = showsCloseButton
+        if refreshHeader { buildHeader(card, language) }
+        if let editor { configure(editor, card, language) }
+        if changed || lastDetail != detailState || names != placeNames {
+            lastDetail = detailState
+            placeNames = names
+            buildDetails(card, detailState, language)
+        }
     }
 
-    var body: some View {
-        let detail = detailState.resolvedDetail
-        let notes = detail?.notes ?? []
-        let effectiveSessionID = card.effectiveSessionID(context: detail?.context)
-        let dateStyle = Date.FormatStyle(date: .abbreviated, time: .shortened).locale(language.locale)
-        let formattedDate = card.createdAt.formatted(dateStyle)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { finishEditing() }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("\(card.sourceTitle) · \(formattedDate)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if actions.updateMetadata != nil {
-                    Button(AppStrings.inspectorEditMetadataButton(in: language)) {
-                        let nextState = !isEditingMetadata
-                        if nextState {
-                            actions.editingMetadataChanged?(true)
-                        }
-                        isEditingMetadata = nextState
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .font(.system(size: 10.5, weight: isEditingMetadata ? .semibold : .regular))
-                    .foregroundStyle(isEditingMetadata ? Color.accentColor : Color.primary)
-                    .disabled(isLocked)
-                    .accessibilityIdentifier(AXID.HUD.Inspector.editMetadata)
-                    .help(AppStrings.inspectorEditMetadataHelp(in: language))
-                }
-                Button(AppStrings.copyClipTextMenu(in: language), action: actions.copyText)
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .font(.system(size: 10.5))
-                    .accessibilityIdentifier(AXID.HUD.Inspector.copyText)
-                    .help(AppStrings.inspectorCopyTextHelp(in: language))
+    private func finishEditing() {
+        guard let editor else { return }
+        self.editor = nil
+        editor.removeFromSuperview()
+        editButton?.contentTintColor = nil
+        actions?.editingMetadataChanged?(false)
+    }
 
-                if card.hasOriginal {
-                    Button(AppStrings.exportOriginal(in: language), action: actions.exportOriginal)
-                        .rewindButtonRole(.toolbar)
-                        .accessibilityIdentifier(AXID.HUD.Inspector.exportOriginal)
-                }
+    private func toggleEditing() {
+        guard let card, let language, !locked else { return }
+        if editor != nil { return finishEditing() }
+        actions?.editingMetadataChanged?(true)
+        let editor = SnippetMetadataEditorView()
+        self.editor = editor
+        configure(editor, card, language)
+        body.insertArrangedSubview(editor, at: 0)
+        editor.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+        editButton?.contentTintColor = .controlAccentColor
+        layoutSubtreeIfNeeded()
+        editor.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
+    }
 
-                if let locator = card.sourceLocator {
-                    Button(AppStrings.sourceActionButton(for: locator, in: language), action: actions.sourceAction)
-                        .rewindButtonRole(.toolbar)
-                        .focusEffectDisabled()
-                        .font(.system(size: 10.5))
-                        .accessibilityIdentifier(AXID.HUD.Inspector.sourceAction)
+    private func configure(_ editor: SnippetMetadataEditorView, _ card: RewindCard, _ language: AppLanguage) {
+        editor.update(initialDraft: .init(card: card), isDisabled: locked, language: language,
+                      namespace: .hudInspector, onSave: { [weak self] patch in
+            self?.actions?.updateMetadata?(patch)
+            self?.finishEditing()
+        }, onCancel: { [weak self] in self?.finishEditing() })
+    }
 
-                    if case .antigravitySession = locator {
-                        Button(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity)
-                            .rewindButtonRole(.toolbar)
-                            .focusEffectDisabled()
-                            .font(.system(size: 10.5))
-                            .accessibilityIdentifier(AXID.HUD.Inspector.wakeAntigravity)
-                    } else if case .dshSession = locator {
-                        Button(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH)
-                            .rewindButtonRole(.toolbar)
-                            .focusEffectDisabled()
-                            .font(.system(size: 10.5))
-                            .accessibilityIdentifier(AXID.HUD.Inspector.wakeDSH)
-                    }
-                }
-
-                if showsCloseButton {
-                    Button(action: actions.close) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .frame(width: 18, height: 18)
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .accessibilityLabel(AppStrings.inspectorCloseLabel(in: language))
-                    .accessibilityIdentifier(AXID.HUD.Inspector.close)
-                }
-            }
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if isEditingMetadata, let onUpdateMetadata = actions.updateMetadata {
-                        SnippetMetadataEditorView(
-                            initialDraft: SnippetMetadataDraft(card: card),
-                            isDisabled: isLocked,
-                            language: language,
-                            namespace: .hudInspector,
-                            onSave: { patch in
-                                onUpdateMetadata(patch)
-                                isEditingMetadata = false
-                            },
-                            onCancel: {
-                                isEditingMetadata = false
-                            }
-                        )
-                    }
-
-                    // Prominent "当时在讨论什么" provenance summary card
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "text.bubble.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.accentColor)
-                            Text(AppStrings.paletteContextCardHeading(in: language))
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Spacer(minLength: 4)
-                            Text("#\(card.sourcePlatform)")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if let title = card.title, !title.isEmpty {
-                            Text(title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .textSelection(.enabled)
-                        }
-
-                        if let session = card.sessionTopic, !session.isEmpty {
-                            HStack(alignment: .top, spacing: 4) {
-                                Text("\(AppStrings.metadataSessionLabel(in: language)):")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(session)
-                                    .font(.system(size: 11))
-                                    .textSelection(.enabled)
-                            }
-                        }
-
-                        if let summary = card.contextSummary, !summary.isEmpty {
-                            Text(summary)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.primary.opacity(0.88))
-                                .lineSpacing(2)
-                                .textSelection(.enabled)
-                        }
-
-                        if !card.places.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(card.places, id: \.self) { ref in
-                                        Text(placeTitle(ref))
-                                            .font(.system(size: 10, weight: .medium))
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                            .frame(maxWidth: 200, alignment: .leading)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                    }
-                                }
-                            }
-                        }
-
-                        let formattedKeywords = card.keywords.prefix(5).compactMap { keyword -> String? in
-                            let normalized = keyword.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" })
-                            return normalized.isEmpty ? nil : "#\(normalized)"
-                        }.joined(separator: "  ")
-                        if !formattedKeywords.isEmpty {
-                            Text(formattedKeywords)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        if !hasContextSummaryHeader {
-                            Text(card.sourceTitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.accentColor.opacity(0.07))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1)
-                            }
-                    )
-
-                    ClipProvenanceSectionView(
-                        detailState: detailState,
-                        sessionID: effectiveSessionID,
-                        fallbackPrompt: nil,
-                        fullExcerptText: card.verbatimText,
-                        isTurnsExpanded: $isTurnsExpanded,
-                        language: language,
-                        namespace: .hudInspector,
-                        style: .hudCompact,
-                        onCopySessionID: actions.host.copySessionID,
-                        onRetry: actions.retry
-                    )
-
-                    if !notes.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Button {
-                                isNotesExpanded.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isNotesExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                    Text(AppStrings.inspectorNotesHeading(count: notes.count, in: language))
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .foregroundStyle(.secondary)
-                            }
-                            .rewindButtonRole(.toolbar)
-                            .focusEffectDisabled()
-                            .accessibilityIdentifier(AXID.HUD.Inspector.toggleNotes)
-
-                            if isNotesExpanded {
-                                ForEach(notes) { note in
-                                    let noteDate = note.createdAt.formatted(dateStyle)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(note.author) · \(noteDate)")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                        Text(note.content)
-                                            .font(.system(size: 11))
-                                            .textSelection(.enabled)
-                                    }
-                                    .padding(6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.04)))
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private func buildHeader(_ card: RewindCard, _ lang: AppLanguage) {
+        header.clearRows()
+        let date = card.createdAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(lang.locale))
+        let title = RewindUI.label("\(card.sourceTitle) · \(date)", size: 11, weight: .semibold)
+        let top = NSStackView.row([title, NSView.spring()])
+        if showsClose {
+            let close = RewindButton("", id: IDs.close, symbol: "xmark") { [weak self] in self?.actions?.close() }
+            close.identified(IDs.close, label: AppStrings.inspectorCloseLabel(in: lang))
+            top.addArrangedSubview(close)
+        }
+        header.appendRow(top)
+        let tools = NSStackView.row(spacing: 8)
+        if actions?.updateMetadata != nil {
+            let edit = RewindButton(AppStrings.inspectorEditMetadataButton(in: lang), id: IDs.editMetadata,
+                                    help: AppStrings.inspectorEditMetadataHelp(in: lang)) { [weak self] in self?.toggleEditing() }
+            edit.isEnabled = !locked
+            editButton = edit
+            tools.addArrangedSubview(edit)
+        }
+        tools.addArrangedSubview(RewindButton(AppStrings.copyClipTextMenu(in: lang), id: IDs.copyText,
+                                              help: AppStrings.inspectorCopyTextHelp(in: lang)) { [weak self] in self?.actions?.copyText() })
+        if card.hasOriginal {
+            tools.addArrangedSubview(RewindButton(AppStrings.exportOriginal(in: lang), id: IDs.exportOriginal) { [weak self] in
+                self?.actions?.exportOriginal()
+            })
+        }
+        if let locator = card.sourceLocator {
+            tools.addArrangedSubview(RewindButton(AppStrings.sourceActionButton(for: locator, in: lang), id: IDs.sourceAction) { [weak self] in
+                self?.actions?.sourceAction()
+            })
+            if case .antigravitySession = locator {
+                tools.addArrangedSubview(RewindButton(AppStrings.wakeAntigravityButton(in: lang), id: IDs.wakeAntigravity) { [weak self] in
+                    self?.actions?.host.wakeAntigravity()
+                })
+            } else if case .dshSession = locator {
+                tools.addArrangedSubview(RewindButton(AppStrings.wakeDSHButton(in: lang), id: IDs.wakeDSH) { [weak self] in
+                    self?.actions?.host.wakeDSH()
+                })
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 9)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                }
-        )
-        .onChange(of: card.id) { _, _ in
-            isEditingMetadata = false
+        header.appendRow(NSScrollView.scrolling(tools, horizontal: true))
+    }
+
+    private func buildDetails(_ card: RewindCard, _ state: CardDetailLoadState, _ lang: AppLanguage) {
+        details.clearRows()
+        let heading = RewindUI.label(AppStrings.paletteContextCardHeading(in: lang), size: 11, weight: .semibold, color: .controlAccentColor)
+        let summary = NSStackView.column([NSStackView.row([
+            RewindUI.symbol("text.bubble.fill"), heading, NSView.spring(), RewindUI.caption("#\(card.sourcePlatform)")
+        ])], spacing: 5)
+        if let title = card.title, !title.isEmpty {
+            summary.appendRow(RewindUI.label(title, size: 13, weight: .semibold, lines: 0, selectable: true))
         }
-        .onChange(of: isLocked) { _, locked in
-            if locked {
-                isEditingMetadata = false
-            }
+        if let session = card.sessionTopic, !session.isEmpty {
+            summary.appendRow(RewindUI.label("\(AppStrings.metadataSessionLabel(in: lang))  \(session)", lines: 0, selectable: true))
         }
-        .onChange(of: isEditingMetadata) { _, editing in
-            actions.editingMetadataChanged?(editing)
+        if let text = card.contextSummary, !text.isEmpty {
+            summary.appendRow(RewindUI.label(text, lines: 0, selectable: true))
         }
-        .onDisappear {
-            if isEditingMetadata {
-                isEditingMetadata = false
-                actions.editingMetadataChanged?(false)
-            }
+        if !placeNames.isEmpty {
+            let badges = placeNames.map { RewindUI.caption($0).surface(.controlAccentColor, opacity: 0.12, inset: 3) }
+            summary.appendRow(NSScrollView.scrolling(NSStackView.row(badges), horizontal: true))
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.HUD.Inspector.container)
+        let keywords = card.keywords.prefix(5).compactMap { keyword -> String? in
+            let value = keyword.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" })
+            return value.isEmpty ? nil : "#\(value)"
+        }
+        if !keywords.isEmpty {
+            summary.appendRow(RewindUI.label(keywords.joined(separator: "  "), size: 10.5, color: .secondaryLabelColor, lines: 2))
+        }
+        if summary.arrangedSubviews.count == 1 { summary.appendRow(RewindUI.caption(card.sourceTitle)) }
+        details.appendRow(summary.surface(.controlAccentColor, opacity: 0.07))
+        let provenance = ClipProvenanceSectionView()
+        provenance.update(detailState: state, sessionID: card.effectiveSessionID(context: state.resolvedDetail?.context),
+                          fallbackPrompt: nil, fullExcerptText: card.verbatimText, isTurnsExpanded: turnsExpanded,
+                          onExpansionChange: { [weak self] in self?.turnsExpanded = $0 }, language: lang,
+                          namespace: .hudInspector, style: .hudCompact,
+                          onCopySessionID: { [weak self] in self?.actions?.host.copySessionID($0) },
+                          onRetry: { [weak self] in self?.actions?.retry() })
+        details.appendRow(provenance)
+        if let notes = state.resolvedDetail?.notes, !notes.isEmpty {
+            let title = AppStrings.inspectorNotesHeading(count: notes.count, in: lang)
+            let style = Date.FormatStyle(date: .abbreviated, time: .shortened).locale(lang.locale)
+            details.appendRow(RewindUI.disclosure(title, id: IDs.toggleNotes, expanded: notesExpanded,
+                                                  changed: { [weak self] in self?.notesExpanded = $0 }) {
+                notes.map { RewindUI.message("\($0.author) · \($0.createdAt.formatted(style))", text: $0.content) }
+            })
+        }
     }
 }

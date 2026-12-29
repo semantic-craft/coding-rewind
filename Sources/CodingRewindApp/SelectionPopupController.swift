@@ -7,7 +7,6 @@ import ApplicationServices
 import CodingRewindCore
 import KeyboardShortcuts
 import Observation
-import SwiftUI
 
 package enum SelectionPopupHost: Equatable, Sendable {
     case antigravity
@@ -424,18 +423,10 @@ package enum SelectionPopupPhase: Equatable, Sendable {
 @MainActor
 @Observable
 package final class SelectionPlacePopoverModel {
-    package enum Row: Equatable, Identifiable {
+    package enum Row: Equatable {
         case auto
         case place(PlaceRecord)
         case create(String)
-
-        package var id: String {
-            switch self {
-            case .auto: return "__auto__"
-            case .place(let record): return record.ref.tag
-            case .create(let title): return "__create__:\(title)"
-            }
-        }
     }
 
     package var query: String = "" {
@@ -601,227 +592,9 @@ package final class SelectionPlacePopoverModel {
 }
 
 @MainActor
-private struct SelectionPlacePopoverView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Bindable var model: SelectionPlacePopoverModel
-    @FocusState private var isSearchFocused: Bool
-
-    private var surfaceFillColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.145, green: 0.145, blue: 0.16)
-            : Color.white
-    }
-
-    private var borderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
-    }
-
-    private var highlightFillColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
-    }
-
-    var body: some View {
-        let lang = model.language
-        let currentRows = model.rows
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField(
-                    SelectionPopupStrings.placeSearchPlaceholder(in: lang),
-                    text: $model.query
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .focused($isSearchFocused)
-                .disabled(model.isCreating)
-                .onSubmit {
-                    model.commitHighlighted()
-                }
-                .accessibilityIdentifier(AXID.SelectionPopup.placeSearch)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-            )
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(currentRows.enumerated()), id: \.element.id) { index, row in
-                        rowButton(row, index: index, isHighlighted: index == model.highlightedIndex, language: lang)
-                    }
-                    if !model.trimmedQuery.isEmpty && model.filteredPlaces.isEmpty && !model.canCreatePlace {
-                        Text(SelectionPopupStrings.noMatchingPlaces(in: lang))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                    }
-                }
-            }
-            .frame(maxHeight: 196)
-
-            if model.isCreating {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text(SelectionPopupStrings.creatingProjectStatus(in: lang))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 6)
-            } else if let error = model.errorMessage {
-                Text(error)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .padding(.horizontal, 6)
-            }
-        }
-        .padding(8)
-        .frame(width: SelectionPopupStyleMetrics.placePopoverWidth)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(surfaceFillColor)
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.42 : 0.14),
-                    radius: 10,
-                    x: 0,
-                    y: 4
-                )
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        }
-        .padding(SelectionPopupStyleMetrics.shadowOutset)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.SelectionPopup.placePopover)
-        .onAppear {
-            isSearchFocused = true
-        }
-    }
-
-    @ViewBuilder
-    private func rowButton(
-        _ row: SelectionPlacePopoverModel.Row,
-        index: Int,
-        isHighlighted: Bool,
-        language: AppLanguage
-    ) -> some View {
-        switch row {
-        case .auto:
-            let selected = model.currentPlace == nil
-            Button {
-                model.selectAuto()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                    Text(SelectionPopupStrings.autoMenuOption(in: language))
-                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHighlighted ? highlightFillColor : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .onHover { hovering in
-                if hovering { model.highlightedIndex = index }
-            }
-            .accessibilityIdentifier(AXID.SelectionPopup.placeAuto)
-
-        case .place(let record):
-            let selected = model.currentPlace == record.ref
-            Button {
-                model.selectPlace(record)
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.45))
-                        .frame(width: 5, height: 5)
-                    Text(record.title)
-                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHighlighted ? highlightFillColor : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .onHover { hovering in
-                if hovering { model.highlightedIndex = index }
-            }
-            .accessibilityIdentifier(AXID.SelectionPopup.placeOption(record.ref.tag))
-
-        case .create(let title):
-            Button {
-                Task { @MainActor in
-                    await model.createAndSelectCurrentQuery()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.accentColor)
-                    Text(SelectionPopupStrings.createProjectRow(title: title, in: language))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isHighlighted ? highlightFillColor : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .disabled(model.isCreating)
-            .onHover { hovering in
-                if hovering { model.highlightedIndex = index }
-            }
-            .accessibilityIdentifier(AXID.SelectionPopup.placeCreate)
-        }
-    }
-}
-
-@MainActor
 package final class SelectionPlacePopoverPanel: NSPanel {
     package let model = SelectionPlacePopoverModel()
-    private let hostingView: NSHostingView<SelectionPlacePopoverView>
+    private let panelView: SelectionPlacePopoverView
 
     package var interactiveFrame: CGRect {
         frame.insetBy(
@@ -831,11 +604,7 @@ package final class SelectionPlacePopoverPanel: NSPanel {
     }
 
     init() {
-        let view = SelectionPlacePopoverView(model: model)
-        let hosting = NSHostingView(rootView: view)
-        hosting.sizingOptions = [.intrinsicContentSize]
-        self.hostingView = hosting
-
+        self.panelView = SelectionPlacePopoverView(model: model)
         let outset = SelectionPopupStyleMetrics.shadowOutset
         super.init(
             contentRect: NSRect(
@@ -857,7 +626,7 @@ package final class SelectionPlacePopoverPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         isReleasedWhenClosed = false
-        contentView = hosting
+        contentView = panelView
     }
 
     public override var canBecomeKey: Bool { true }
@@ -880,9 +649,19 @@ package final class SelectionPlacePopoverPanel: NSPanel {
             onCreate: onCreate,
             onDismiss: onDismiss
         )
-        hostingView.layoutSubtreeIfNeeded()
+        panelView.sizeDidChange = { [weak self] in
+            self?.position(anchoredTo: capsuleInteractiveFrame)
+        }
+        panelView.refresh()
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(panelView.search)
+    }
+
+    // AppKit resizes from the top edge. Re-anchor when a create or error
+    // row changes the content height above a bottom-edge selection.
+    private func position(anchoredTo capsuleInteractiveFrame: CGRect) {
         let outset = SelectionPopupStyleMetrics.shadowOutset
-        let fitting = hostingView.fittingSize
+        let fitting = panelView.fittingSize
         let width = SelectionPopupStyleMetrics.placePopoverWidth
         let height = min(
             SelectionPopupStyleMetrics.placePopoverMaxHeight,
@@ -909,10 +688,10 @@ package final class SelectionPlacePopoverPanel: NSPanel {
             ),
             display: true
         )
-        makeKeyAndOrderFront(nil)
     }
 
     func dismiss() {
+        panelView.sizeDidChange = nil
         orderOut(nil)
     }
 }
@@ -920,22 +699,8 @@ package final class SelectionPlacePopoverPanel: NSPanel {
 // MARK: - Segmented Floating Capsule Panel & View
 
 @MainActor
-private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let interactiveBounds = bounds.insetBy(
-            dx: SelectionPopupStyleMetrics.shadowOutset,
-            dy: SelectionPopupStyleMetrics.shadowOutset
-        )
-        guard interactiveBounds.contains(point) else { return nil }
-        return super.hitTest(point)
-    }
-}
-
-@MainActor
 public final class SelectionPopupPanel: NSPanel {
-    private let hostingView: FirstMouseHostingView<SelectionPopupView>
+    private let panelView: SelectionPopupView
     private let onOutsideShadowClick: (@MainActor () -> Void)?
 
     package var interactiveFrame: CGRect {
@@ -949,22 +714,8 @@ public final class SelectionPopupPanel: NSPanel {
         ignoresMouseEvents = !isInteractivePhase || !interactiveFrame.contains(mouseLocation)
     }
 
-    init(
-        onStash: @escaping @MainActor () -> Void,
-        onTogglePlacePopover: @escaping @MainActor () -> Void = {},
-        onOutsideShadowClick: (@MainActor () -> Void)? = nil
-    ) {
-        let initialView = SelectionPopupView(
-            phase: .hidden,
-            language: .zhHans,
-            placeBadgeTitle: nil,
-            isPlacePopoverOpen: false,
-            onStash: onStash,
-            onTogglePlacePopover: onTogglePlacePopover
-        )
-        let hosting = FirstMouseHostingView(rootView: initialView)
-        hosting.sizingOptions = [.intrinsicContentSize]
-        self.hostingView = hosting
+    init(onOutsideShadowClick: (@MainActor () -> Void)? = nil) {
+        self.panelView = SelectionPopupView()
         self.onOutsideShadowClick = onOutsideShadowClick
 
         let outset = SelectionPopupStyleMetrics.shadowOutset
@@ -990,7 +741,7 @@ public final class SelectionPopupPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
-        contentView = hosting
+        contentView = panelView
     }
 
     public override var canBecomeKey: Bool { false }
@@ -1030,7 +781,7 @@ public final class SelectionPopupPanel: NSPanel {
             orderOut(nil)
             return
         }
-        hostingView.rootView = SelectionPopupView(
+        panelView.update(
             phase: phase,
             language: language,
             placeBadgeTitle: placeBadgeTitle,
@@ -1038,9 +789,9 @@ public final class SelectionPopupPanel: NSPanel {
             onStash: onStash,
             onTogglePlacePopover: onTogglePlacePopover
         )
-        hostingView.layoutSubtreeIfNeeded()
+        panelView.layoutSubtreeIfNeeded()
         let outset = SelectionPopupStyleMetrics.shadowOutset
-        let fitting = hostingView.fittingSize
+        let fitting = panelView.fittingSize
         let pillWidth = max(SelectionPopupStyleMetrics.minPillWidth, ceil(fitting.width - outset * 2))
         let pillSize = CGSize(width: pillWidth, height: SelectionPopupStyleMetrics.pillHeight)
         let visible = SelectionPopupLayout.preferredVisibleFrame(
@@ -1067,164 +818,6 @@ public final class SelectionPopupPanel: NSPanel {
         acceptsMouseMovedEvents = isInteractive
         updateMousePassthrough(isInteractivePhase: isInteractive)
         orderFrontRegardless()
-    }
-}
-
-@MainActor
-struct SelectionPopupView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isStashHovered = false
-    @State private var isBadgeHovered = false
-
-    let phase: SelectionPopupPhase
-    let language: AppLanguage
-    let placeBadgeTitle: String?
-    let isPlacePopoverOpen: Bool
-    let onStash: @MainActor () -> Void
-    let onTogglePlacePopover: @MainActor () -> Void
-
-    private var isInteractive: Bool {
-        if case .ready = phase { return true }
-        return false
-    }
-
-    private var surfaceFillColor: Color {
-        if colorScheme == .dark {
-            return Color(red: 0.145, green: 0.145, blue: 0.16)
-        }
-        return Color.white
-    }
-
-    private var segmentHoverFillColor: Color {
-        if colorScheme == .dark {
-            return Color.white.opacity(0.08)
-        }
-        return Color.black.opacity(0.045)
-    }
-
-    private var borderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.075)
-    }
-
-    private var primaryTextColor: Color {
-        colorScheme == .dark ? Color(white: 0.95) : Color(red: 0.145, green: 0.145, blue: 0.16)
-    }
-
-    private var secondaryTextColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.62) : Color.black.opacity(0.56)
-    }
-
-    private var shortcutTextColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
-    }
-
-    var body: some View {
-        let label = phase.labelText(in: language)
-        HStack(spacing: 0) {
-            Button(action: onStash) {
-                HStack(spacing: SelectionPopupStyleMetrics.itemSpacing) {
-                    leadingAccessory
-                    Text(label)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(primaryTextColor)
-                    if case .ready(let hint) = phase, let hint, !hint.isEmpty {
-                        Text(hint)
-                            .font(.system(size: 11.5, weight: .regular))
-                            .foregroundStyle(shortcutTextColor)
-                    }
-                }
-                .padding(.horizontal, SelectionPopupStyleMetrics.horizontalPadding)
-                .frame(minHeight: SelectionPopupStyleMetrics.pillHeight)
-                .background(isInteractive && isStashHovered ? segmentHoverFillColor : Color.clear)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .onHover { isStashHovered = $0 }
-            .disabled(!isInteractive)
-            .accessibilityIdentifier(AXID.SelectionPopup.stash)
-            .accessibilityLabel(label)
-
-            if isInteractive {
-                Rectangle()
-                    .fill(borderColor)
-                    .frame(width: 1, height: 14)
-
-                let badgeLabel = placeBadgeTitle ?? SelectionPopupStrings.autoBadge(in: language)
-                Button(action: onTogglePlacePopover) {
-                    HStack(spacing: 4) {
-                        if placeBadgeTitle != nil {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 5, height: 5)
-                        }
-                        Text(badgeLabel)
-                            .font(.system(size: 11.5, weight: placeBadgeTitle != nil ? .medium : .regular))
-                            .foregroundStyle(placeBadgeTitle != nil ? primaryTextColor : secondaryTextColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 104, alignment: .leading)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(secondaryTextColor)
-                            .rotationEffect(.degrees(isPlacePopoverOpen ? 180 : 0))
-                    }
-                    .padding(.horizontal, SelectionPopupStyleMetrics.badgeHorizontalPadding)
-                    .frame(minHeight: SelectionPopupStyleMetrics.pillHeight)
-                    .background(isBadgeHovered || isPlacePopoverOpen ? segmentHoverFillColor : Color.clear)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .onHover { isBadgeHovered = $0 }
-                .accessibilityIdentifier(AXID.SelectionPopup.placeBadge)
-                .accessibilityLabel(
-                    SelectionPopupStrings.placeBadgeAccessibilityLabel(placeTitle: placeBadgeTitle, in: language)
-                )
-            }
-        }
-        .frame(minWidth: SelectionPopupStyleMetrics.minPillWidth, minHeight: SelectionPopupStyleMetrics.pillHeight)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(
-            Capsule(style: .continuous)
-                .fill(surfaceFillColor)
-        )
-        .clipShape(Capsule(style: .continuous))
-        .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.34 : 0.08),
-            radius: 5,
-            x: 0,
-            y: 2
-        )
-        .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.18 : 0.04),
-            radius: 1,
-            x: 0,
-            y: 0.5
-        )
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        }
-        .environment(\.controlActiveState, .key)
-        .padding(SelectionPopupStyleMetrics.shadowOutset)
-    }
-
-    @ViewBuilder
-    private var leadingAccessory: some View {
-        switch phase {
-        case .hidden, .ready:
-            EmptyView()
-        case .saving:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
-                .frame(width: 11, height: 11)
-        case .saved(let offline):
-            Image(systemName: offline ? "clock.badge.checkmark" : "checkmark")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(offline ? Color.orange : Color.green)
-        }
     }
 }
 
@@ -1309,18 +902,10 @@ public final class SelectionPopupController {
     private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
     private let onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)?
 
-    private lazy var panel = SelectionPopupPanel(
-        onStash: { [weak self] in
-            self?.handleCapsuleClick()
-        },
-        onTogglePlacePopover: { [weak self] in
-            self?.togglePlacePopover()
-        },
-        onOutsideShadowClick: { [weak self] in
-            guard let self, self.phase != .saving else { return }
-            self.hideImmediately()
-        }
-    )
+    private lazy var panel = SelectionPopupPanel { [weak self] in
+        guard let self, self.phase != .saving else { return }
+        self.hideImmediately()
+    }
     private lazy var placePopoverPanel = SelectionPlacePopoverPanel()
 
     private var gestureEvaluator = SelectionGestureEvaluator()

@@ -233,88 +233,14 @@ private func isInspectorAXEnabled(identifier: String, in root: Any) -> Bool? {
 }
 
 @MainActor
-@discardableResult
 private func setInspectorAXTextValue(_ value: String, identifier: String, in window: NSWindow) -> Bool {
     var visited: Set<ObjectIdentifier> = []
-    guard let element = findInspectorAXElement(identifier: identifier, in: window, visited: &visited) else {
+    guard let field = findInspectorAXElement(identifier: identifier, in: window, visited: &visited) as? NSTextField else {
         return false
     }
-    if let field = element as? NSTextField {
-        _ = window.makeFirstResponder(field)
-        drainInspectorRunLoop(0.02)
-        if let editor = field.currentEditor() as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainInspectorRunLoop(0.02)
-            return true
-        }
-        field.setAccessibilityValue(value)
-        drainInspectorRunLoop(0.02)
-        return true
-    }
-    if let ax = element as? any NSAccessibilityProtocol {
-        ax.setAccessibilityFocused(true)
-        drainInspectorRunLoop(0.02)
-        if let editor = window.firstResponder as? NSTextView {
-            editor.string = value
-            editor.didChangeText()
-            drainInspectorRunLoop(0.02)
-            return true
-        }
-        ax.setAccessibilityValue(value)
-        drainInspectorRunLoop(0.02)
-        return true
-    }
-    let focusSel = NSSelectorFromString("setAccessibilityFocused:")
-    if (element as AnyObject).responds(to: focusSel) {
-        _ = (element as AnyObject).perform(focusSel, with: NSNumber(value: true))
-        drainInspectorRunLoop(0.02)
-    }
-    if let editor = window.firstResponder as? NSTextView {
-        editor.string = value
-        editor.didChangeText()
-        drainInspectorRunLoop(0.02)
-        return true
-    }
-    let setSel = NSSelectorFromString("setAccessibilityValue:")
-    if (element as AnyObject).responds(to: setSel) {
-        _ = (element as AnyObject).perform(setSel, with: value)
-        drainInspectorRunLoop(0.02)
-        return true
-    }
-    return false
-}
-
-@MainActor
-private func firstInspectorEditableField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstInspectorEditableField(in: subview) {
-            return match
-        }
-    }
-    return nil
-}
-
-@MainActor
-private func focusInspectorSearchField(in panel: QuickPeekHUDPanel) -> Bool {
-    autoreleasepool {
-        guard let contentView = panel.contentView,
-              let field = firstInspectorEditableField(in: contentView) else {
-            return
-        }
-        _ = panel.makeFirstResponder(field)
-    }
-    drainInspectorRunLoop(0.03)
-    return autoreleasepool {
-        guard let contentView = panel.contentView,
-              let responder = panel.firstResponder as? NSView else {
-            return false
-        }
-        return responder.isDescendant(of: contentView)
-    }
+    let edited = editTextField(field, in: window, value: value)
+    drainInspectorRunLoop(0.02)
+    return edited
 }
 
 @MainActor
@@ -657,13 +583,13 @@ extension AppShortcutsTests {
 
         await harness.coordinator.refresh()
 
-        weak var weakHostedView: NSView?
+        weak var hudRoot: QuickPeekHUDRootView?
         autoreleasepool {
             harness.panel.presentAndFocus()
-            weakHostedView = harness.panel.contentView?.subviews.first
+            hudRoot = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
         try await settleInspectorLoop()
-        #expect(weakHostedView != nil)
+        #expect(hudRoot != nil)
         // Dual-pane palette always shows the right provenance inspector immediately without pressing Cmd+I.
         #expect(hasInspectorAXIdentifier("hud.inspector", in: harness.panel))
         #expect(WorkspaceKeyInput.isEditingTextInput(responder: harness.panel.firstResponder))
@@ -694,7 +620,7 @@ extension AppShortcutsTests {
         #expect(harness.coordinator.checkedCardIDs.contains("rw-esc-a"))
         #expect(harness.coordinator.inspectedCardID == "rw-esc-a")
 
-        #expect(focusInspectorSearchField(in: harness.panel))
+        #expect(focusHUDSearchField(in: harness.panel))
         let cmdIWhileEditing = try makeInspectorKeyEvent(
             windowNumber: harness.panel.windowNumber,
             keyCode: 34,
@@ -730,15 +656,16 @@ extension AppShortcutsTests {
         try await settleInspectorLoop(iterations: 4, slice: 0.02)
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        #expect(weakHostedView == nil)
+        #expect(hudRoot == nil)
 
         stallComments.withLock { $0 = true }
-        weak var weakHostedView2: NSView?
+        weak var hudRoot2: QuickPeekHUDRootView?
         autoreleasepool {
             harness.panel.presentNonActivating()
-            weakHostedView2 = harness.panel.contentView?.subviews.first
+            hudRoot2 = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
         try await settleInspectorLoop()
+        #expect(hudRoot2 != nil)
         harness.coordinator.toggleCardPreview(id: "rw-esc-b")
         #expect(harness.coordinator.inspectedCardID == "rw-esc-b")
 
@@ -749,7 +676,7 @@ extension AppShortcutsTests {
         #expect(!harness.panel.isVisible)
         #expect(harness.coordinator.inspectedCardID == nil)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        #expect(weakHostedView2 == nil)
+        #expect(hudRoot2 == nil)
     }
 
     @Test func quickPeekHUDLongSingleTurnDeduplicationStateResetAndFilterUnmount() async throws {

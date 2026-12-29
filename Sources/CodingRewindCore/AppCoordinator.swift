@@ -2912,7 +2912,7 @@ public final class AppCoordinator {
             libraryCompareBenchClipIDs = bench.count >= 2 ? Array(bench.prefix(4)) : []
         }
         if let picker = placePicker, picker.targetIDs.contains(oldID) {
-            placePicker = PlacePickerState(targetIDs: mapped(picker.targetIDs), query: picker.query)
+            placePicker?.targetIDs = mapped(picker.targetIDs)
         }
         if let pending = pendingDeleteConfirmation, pending.cardIDs.contains(oldID) {
             pendingDeleteConfirmation = PendingDeleteConfirmation(cardIDs: mapped(pending.cardIDs), allOfflinePending: false)

@@ -4,7 +4,6 @@ import AppKit
 import CodingRewindCore
 import Foundation
 import os
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -62,19 +61,6 @@ private func walkAIAX(_ root: Any, visited: inout Set<ObjectIdentifier>, visit: 
         }
         return false
     }
-}
-
-@MainActor
-private func findSegmentedControl(in view: NSView) -> NSSegmentedControl? {
-    if let seg = view as? NSSegmentedControl, seg.segmentCount == 2 {
-        return seg
-    }
-    for sub in view.subviews {
-        if let found = findSegmentedControl(in: sub) {
-            return found
-        }
-    }
-    return nil
 }
 
 @MainActor
@@ -261,7 +247,7 @@ extension AppShortcutsTests {
 
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -275,7 +261,7 @@ extension AppShortcutsTests {
                 }
             },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)
@@ -308,8 +294,9 @@ extension AppShortcutsTests {
         #expect(copiedPayloads.first == coord.mcpClientConfigurationJSON())
         #expect(hasAIAXText("已复制", in: window))
 
-        let rootView = try #require(window.contentView)
-        let segmented = try #require(findSegmentedControl(in: rootView))
+        let rootView = try #require(window.contentView as? SettingsRootView)
+        let segmented = try #require(rootView.control(NSSegmentedControl.self, identifiedBy: AXID.Settings.aiAccessMode))
+        try #require(segmented.segmentCount == 2)
         #expect(segmented.isEnabled)
         #expect(segmented.label(forSegment: 0) == "只读（仅检索）")
         #expect(segmented.label(forSegment: 1) == "允许读写（批注与新建）")
@@ -325,7 +312,8 @@ extension AppShortcutsTests {
         #expect(hasAIAXText("AI Access & Permissions", in: window))
         #expect(hasAIAXText("Read-Only", in: window))
         #expect(hasAIAXText("Copied", in: window))
-        let enSegmented = try #require(findSegmentedControl(in: rootView))
+        let enSegmented = try #require(rootView.control(NSSegmentedControl.self, identifiedBy: AXID.Settings.aiAccessMode))
+        try #require(enSegmented.segmentCount == 2)
         #expect(enSegmented.label(forSegment: 0) == "Read-Only")
         #expect(enSegmented.label(forSegment: 1) == "Read & Write")
         for str in [
@@ -338,7 +326,8 @@ extension AppShortcutsTests {
 
         coord.environment[StoragePaths.aiAccessEnvironmentKey] = "read_only"
         drainAIAccessRunLoop(0.05)
-        let lockedSegmented = try #require(findSegmentedControl(in: rootView))
+        let lockedSegmented = try #require(rootView.control(NSSegmentedControl.self, identifiedBy: AXID.Settings.aiAccessMode))
+        try #require(lockedSegmented.segmentCount == 2)
         #expect(!lockedSegmented.isEnabled)
         #expect(hasAIAXText("CODING_REWIND_AI_ACCESS", in: window))
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.navigation.integrations" }, in: window))
@@ -427,7 +416,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -439,7 +428,7 @@ extension AppShortcutsTests {
                 delegate.perform(command)
             },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)
@@ -556,7 +545,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -564,7 +553,7 @@ extension AppShortcutsTests {
             navigationModel: nav,
             onCommand: { _ in },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)

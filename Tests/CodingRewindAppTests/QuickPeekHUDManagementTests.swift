@@ -362,38 +362,6 @@ private func pressMgmtAXElement(identifier: String, in root: Any) -> Bool {
 }
 
 @MainActor
-private func firstMgmtEditableField(in view: NSView) -> NSTextField? {
-    if let field = view as? NSTextField, field.isEditable {
-        return field
-    }
-    for subview in view.subviews {
-        if let match = firstMgmtEditableField(in: subview) {
-            return match
-        }
-    }
-    return nil
-}
-
-@MainActor
-private func focusMgmtSearchField(in panel: QuickPeekHUDPanel) -> Bool {
-    autoreleasepool {
-        guard let contentView = panel.contentView,
-              let field = firstMgmtEditableField(in: contentView) else {
-            return
-        }
-        _ = panel.makeFirstResponder(field)
-    }
-    drainMgmtRunLoop(0.03)
-    return autoreleasepool {
-        guard let contentView = panel.contentView,
-              let responderView = panel.firstResponder as? NSView else {
-            return false
-        }
-        return responderView.isDescendant(of: contentView)
-    }
-}
-
-@MainActor
 private func makeKeyEvent(
     windowNumber: Int,
     keyCode: UInt16,
@@ -586,7 +554,7 @@ extension AppShortcutsTests {
         #expect(!harness.coordinator.hotCache.loadCards().contains(where: { $0.id == "rw-card-2" }))
     }
 
-    @Test func quickPeekHUDTwoStepEscapePreservesPanelAndThenUnmountsHostingView() async throws {
+    @Test func quickPeekHUDTwoStepEscapePreservesPanelAndThenUnmountsNativeView() async throws {
         let harness = try HUDManagementHarness.make()
         defer { harness.tearDown() }
 
@@ -595,11 +563,11 @@ extension AppShortcutsTests {
         autoreleasepool { harness.panel.presentNonActivating() }
         try await settleMgmtLoop()
 
-        weak var weakHostedView1: NSView?
+        weak var hudRoot1: QuickPeekHUDRootView?
         autoreleasepool {
-            weakHostedView1 = harness.panel.contentView?.subviews.first
+            hudRoot1 = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
-        #expect(weakHostedView1 != nil)
+        #expect(hudRoot1 != nil)
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-esc-1", in: harness.panel))
         #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
@@ -617,16 +585,16 @@ extension AppShortcutsTests {
         try await settleMgmtLoop(iterations: 4, slice: 0.02)
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        #expect(weakHostedView1 == nil)
+        #expect(hudRoot1 == nil)
 
         autoreleasepool { harness.panel.presentAndFocus() }
         try await settleMgmtLoop()
 
-        weak var weakHostedView2: NSView?
+        weak var hudRoot2: QuickPeekHUDRootView?
         autoreleasepool {
-            weakHostedView2 = harness.panel.contentView?.subviews.first
+            hudRoot2 = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
         }
-        #expect(weakHostedView2 != nil)
+        #expect(hudRoot2 != nil)
 
         #expect(pressMgmtAXElement(identifier: "hud.card.delete.rw-esc-1", in: harness.panel))
         #expect(try await waitUntil { harness.coordinator.pendingDeleteConfirmation?.cardIDs == ["rw-esc-1"] })
@@ -646,7 +614,7 @@ extension AppShortcutsTests {
         try await settleMgmtLoop(iterations: 4, slice: 0.02)
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        #expect(weakHostedView2 == nil)
+        #expect(hudRoot2 == nil)
     }
 
     @Test func quickPeekHUDBatchArchiveAndBatchDeleteCheckedCards() async throws {
@@ -794,7 +762,7 @@ extension AppShortcutsTests {
 
         HUDManagementMockURLProtocol.clearRecordedRequests(for: harness.suiteID)
         harness.coordinator.focusedCardID = "rw-key-4"
-        #expect(focusMgmtSearchField(in: harness.panel))
+        #expect(focusHUDSearchField(in: harness.panel))
 
         let guardedDelete = try makeKeyEvent(
             windowNumber: harness.panel.windowNumber,
@@ -938,7 +906,7 @@ extension AppShortcutsTests {
         try await settleMgmtLoop()
         #expect(hasMgmtAXIdentifier("hud.confirmDelete.bar", in: harness.panel))
 
-        #expect(focusMgmtSearchField(in: harness.panel))
+        #expect(focusHUDSearchField(in: harness.panel))
         let searchKey = try makeKeyEvent(windowNumber: harness.panel.windowNumber, keyCode: 0, characters: "a")
         autoreleasepool { harness.panel.sendEvent(searchKey) }
         #expect(try await waitUntil {
@@ -980,15 +948,16 @@ extension AppShortcutsTests {
         #expect(hasMgmtAXIdentifier("hud.card.archive.rw-ax-1", in: harness.panel))
         #expect(hasMgmtAXIdentifier("hud.card.delete.rw-ax-1", in: harness.panel))
 
-        weak var weakHostedView: NSView?
+        weak var hudRoot: QuickPeekHUDRootView?
         autoreleasepool {
-            weakHostedView = harness.panel.contentView?.subviews.first
+            hudRoot = harness.panel.contentView?.subviews.first as? QuickPeekHUDRootView
+            #expect(hudRoot != nil)
             harness.panel.orderOut(nil)
         }
         try await settleMgmtLoop(iterations: 4, slice: 0.02)
         #expect(!harness.panel.isVisible)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
-        #expect(weakHostedView == nil)
+        #expect(hudRoot == nil)
     }
 
     @Test func appDelegateUnifiedBackgroundRefreshLoadsHotStreamAndPlacesInSingleMemosScan() async throws {

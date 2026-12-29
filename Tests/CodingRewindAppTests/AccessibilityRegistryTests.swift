@@ -3,7 +3,6 @@
 import AppKit
 @testable import CodingRewindCore
 import Foundation
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -744,7 +743,7 @@ struct AccessibilityRegistryTests {
                 defer: false
             )
             settingsWindow.isReleasedWhenClosed = false
-            settingsWindow.contentView = NSHostingView(rootView: SettingsRootView(
+            settingsWindow.contentView = SettingsRootView(
                 coordinator: coord,
                 appearance: appearance,
                 shortcuts: shortcuts,
@@ -752,7 +751,7 @@ struct AccessibilityRegistryTests {
                 navigationModel: nav,
                 onCommand: { _ in },
                 onClose: { settingsWindow.orderOut(nil) }
-            ))
+            )
             settingsWindow.orderFrontRegardless()
             defer {
                 settingsWindow.orderOut(nil)

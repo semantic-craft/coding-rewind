@@ -89,7 +89,7 @@ extension NSMenuItem {
 		static let toggleUnicornMode = Self("toggleUnicornMode")
 	}
 
-	// … `Recorder` logic for recording the keyboard shortcut …
+	// … `RecorderCocoa` logic for recording the keyboard shortcut …
 
 	let menuItem = NSMenuItem()
 	menuItem.title = "Toggle Unicorn Mode"
