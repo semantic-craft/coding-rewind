@@ -485,9 +485,13 @@ final class StatusTextTray {
     }
 }
 
-private final class StatusTrayCardButton: NSButton, NSDraggingSource {
-    var original = ""
-    var open: () -> Void = {}
+final class StatusTrayCardButton: NSButton, NSDraggingSource {
+    private weak var tray: StatusTextTray?
+    private let cardID: String
+
+    // A body edit can leave the menu preview unchanged. Resolve it at drag time.
+    var original: String? { tray?.original(for: cardID) }
+
     var onInteractionChange: (Bool, Bool, Bool) -> Void = { _, _, _ in }
 
     private var pressed: NSPoint?
@@ -496,7 +500,9 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
     private var isPressedState = false
     private var isFocusedState = false
 
-    init() {
+    init(tray: StatusTextTray, cardID: String) {
+        self.tray = tray
+        self.cardID = cardID
         super.init(frame: .zero)
         isBordered = false
         title = ""
@@ -508,7 +514,7 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    @objc private func openCard() { open() }
+    @objc private func openCard() { tray?.run(.selectRecentCard(cardID)) }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -589,6 +595,7 @@ private final class StatusTrayCardButton: NSButton, NSDraggingSource {
         self.pressed = nil
         isPressedState = false
         notifyInteraction()
+        guard let original else { return }
         let payload = NSPasteboardItem()
         payload.setString(original, forType: .string)
         payload.setData(Data(), forType: StatusTextDropView.cardMarker)
@@ -719,9 +726,7 @@ private final class StatusTextTrayBody: RewindView {
                 let row = NSStackView.row(spacing: Metrics.cardSpacing)
                 row.distribution = .fillEqually
                 for card in cards {
-                    let button = StatusTrayCardButton()
-                    button.original = tray.original(for: card.id) ?? ""
-                    button.open = { [weak tray] in tray?.run(.selectRecentCard(card.id)) }
+                    let button = StatusTrayCardButton(tray: tray, cardID: card.id)
                     button.identified(ID.card(card.id), label: card.titlePreview + " · " + card.sourcePlatform)
                     button.setAccessibilityHelp(label("点按打开片段，拖动以复制原文", "Click to open, or drag to copy original text"))
                     let content = NSStackView.column([RewindUI.label(card.titlePreview, weight: .medium, lines: 3),

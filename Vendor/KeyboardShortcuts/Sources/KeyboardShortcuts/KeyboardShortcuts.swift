@@ -403,19 +403,7 @@ public enum KeyboardShortcuts {
 	- Note: This overload exists as Swift doesn't support splatting.
 
 	```swift
-	import SwiftUI
-	import KeyboardShortcuts
-
-	struct SettingsScreen: View {
-		var body: some View {
-			VStack {
-				// …
-				Button("Reset") {
-					KeyboardShortcuts.reset(.toggleUnicornMode)
-				}
-			}
-		}
-	}
+	KeyboardShortcuts.reset([.toggleUnicornMode])
 	```
 	*/
 	public static func reset(_ names: [Name]) {
@@ -430,19 +418,7 @@ public enum KeyboardShortcuts {
 	If the `Name` has an initial shortcut, it will reset to that.
 
 	```swift
-	import SwiftUI
-	import KeyboardShortcuts
-
-	struct SettingsScreen: View {
-		var body: some View {
-			VStack {
-				// …
-				Button("Reset") {
-					KeyboardShortcuts.reset(.toggleUnicornMode)
-				}
-			}
-		}
-	}
+	KeyboardShortcuts.reset(.toggleUnicornMode)
 	```
 	*/
 	public static func reset(_ names: Name...) {
@@ -455,19 +431,7 @@ public enum KeyboardShortcuts {
 	Unlike `reset(…)`, this resets all the shortcuts to `nil`, not the `initialShortcut`.
 
 	```swift
-	import SwiftUI
-	import KeyboardShortcuts
-
-	struct SettingsScreen: View {
-		var body: some View {
-			VStack {
-				// …
-				Button("Reset All") {
-					KeyboardShortcuts.resetAll()
-				}
-			}
-		}
-	}
+	KeyboardShortcuts.resetAll()
 	```
 	*/
 	public static func resetAll() {
@@ -737,23 +701,11 @@ extension KeyboardShortcuts {
 
 	You can safely call this even if the user has not yet set a keyboard shortcut. It will just be inactive until they do.
 
-	Ending the async sequence will stop the listener. For example, in the below example, the listener will stop when the view disappears.
+	Ending the async sequence will stop the listener.
 
 	```swift
-	import SwiftUI
-	import KeyboardShortcuts
-
-	struct ContentView: View {
-		@State private var isUnicornMode = false
-
-		var body: some View {
-			Text(isUnicornMode ? "🦄" : "🐴")
-				.task {
-					for await event in KeyboardShortcuts.events(for: .toggleUnicornMode) where event == .keyUp {
-						isUnicornMode.toggle()
-					}
-				}
-		}
+	for await event in KeyboardShortcuts.events(for: .toggleUnicornMode) where event == .keyUp {
+		isUnicornMode.toggle()
 	}
 	```
 
@@ -838,23 +790,11 @@ extension KeyboardShortcuts {
 
 	You can safely call this even if the user has not yet set a keyboard shortcut. It will just be inactive until they do.
 
-	Ending the async sequence will stop the listener. For example, in the below example, the listener will stop when the view disappears.
+	Ending the async sequence will stop the listener.
 
 	```swift
-	import SwiftUI
-	import KeyboardShortcuts
-
-	struct ContentView: View {
-		@State private var isUnicornMode = false
-
-		var body: some View {
-			Text(isUnicornMode ? "🦄" : "🐴")
-				.task {
-					for await event in KeyboardShortcuts.events(for: .toggleUnicornMode) where event == .keyUp {
-						isUnicornMode.toggle()
-					}
-				}
-		}
+	for await _ in KeyboardShortcuts.events(.keyUp, for: .toggleUnicornMode) {
+		isUnicornMode.toggle()
 	}
 	```
 

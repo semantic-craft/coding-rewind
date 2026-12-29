@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import AppKit
-import CodingRewindCore
+@testable import CodingRewindCore
 import Foundation
 @testable import CodingRewindApp
 import Testing
@@ -269,8 +269,39 @@ struct StatusTextTrayTests {
         #expect(StatusTrayDismissalPolicy.evaluate(reason: .programmatic, isDismissible: false) == .close(.programmatic))
     }
 
-    @Test("Live tray shows centered, shrinks with pinned top edge on toggle, and closes on Escape")
-    func liveTrayLifecycleAndDynamicResize() throws {
+    @Test("Dragging an unchanged tray preview uses the latest verbatim text")
+    func trayDragReflectsBodyOnlyEdits() throws {
+        try withTrayFixture { coordinator, appearance in
+            let tray = StatusTextTray(coordinator: coordinator, appearance: appearance,
+                                      onCommand: { _ in }, onMore: {}, onSaved: {})
+            defer { tray.close() }
+            let anchor = StatusTrayAnchorContext(anchorRect: NSRect(x: 500, y: 1410, width: 30, height: 30),
+                                                 display: Self.standardDisplay)
+            @MainActor func snapshot() -> MenuStatusSnapshot {
+                coordinator.menuStatusSnapshot(isHUDVisible: false, isAccessibilityTrusted: true)
+            }
+            let card = try #require(coordinator.cards.first)
+            let before = snapshot()
+            tray.show(anchorContext: anchor, snapshot: before)
+            let button = try #require(tray.panelWindow.contentView?.control(
+                StatusTrayCardButton.self, identifiedBy: AXID.StatusTray.card(card.id)
+            ))
+            #expect(button.original == card.verbatimText)
+
+            let edited = try #require(MemosWireFormat.parseMemo(
+                id: card.id,
+                rawContent: "#rewind/ready #source/antigravity\n\nMenu bar tray regression sample clip\n\tupdated body",
+                createdAt: card.createdAt
+            ))
+            coordinator.updateLocalCards { $0 = [edited] }
+            let after = snapshot()
+            #expect(before.recentCards == after.recentCards)
+            tray.update(after)
+            #expect(button.original == edited.verbatimText)
+        }
+    }
+
+    private func withTrayFixture(_ run: (AppCoordinator, AppAppearancePreferences) throws -> Void) throws {
         Self.cleanSuite(Self.appearanceSuite)
         let defaults = try #require(UserDefaults(suiteName: Self.appearanceSuite))
         let dir = URL(fileURLWithPath: #filePath)
@@ -287,7 +318,7 @@ struct StatusTextTrayTests {
         )
         let card = try #require(MemosWireFormat.parseMemo(
             id: "rw-tray-1",
-            rawContent: "#rewind/ready #source/antigravity\n\nMenu bar tray regression sample clip",
+            rawContent: "#rewind/ready #source/antigravity\n\nMenu bar tray regression sample clip\noriginal body",
             createdAt: Date()
         ))
         try HotCache(fileURL: paths.hotCacheFileURL).saveCards([card])
@@ -305,6 +336,16 @@ struct StatusTextTrayTests {
         let appearance = AppAppearancePreferences(defaults: defaults, applyPolicy: { _ in true })
         appearance.setShowsRecentTrayClips(true)
 
+        try run(coordinator, appearance)
+    }
+
+    @Test("Live tray shows centered, shrinks with pinned top edge on toggle, and closes on Escape")
+    func liveTrayLifecycleAndDynamicResize() throws {
+        try withTrayFixture(verifyLiveTray)
+    }
+
+    private func verifyLiveTray(coordinator: AppCoordinator, appearance: AppAppearancePreferences) throws {
+        let card = try #require(coordinator.cards.first)
         var openChanges: [Bool] = []
         let tray = StatusTextTray(
             coordinator: coordinator,

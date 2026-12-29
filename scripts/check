@@ -25,15 +25,17 @@ done
 
 echo "==> [1/7] Static hygiene and boundary guards"
 
-python3 - <<'PY'
+python3 -B - <<'PY'
 import pathlib
 import re
 import subprocess
 import sys
 
+from scripts.lint_invariants import appkit_violations
+
 root = pathlib.Path.cwd()
 res = subprocess.run(
-    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "Sources", "Tests", "scripts", "deploy", "extensions", "dsh-plugin", "antigravity-pane", "verification", ".claude-plugin", ".codex-plugin", "skills", "docs/chrome-web-store", "docs/chrome-web-store-privacy.md"],
+    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "Sources", "Tests", "Vendor", "scripts", "deploy", "extensions", "dsh-plugin", "antigravity-pane", "verification", ".claude-plugin", ".codex-plugin", "skills", "docs/chrome-web-store", "docs/chrome-web-store-privacy.md"],
     capture_output=True,
     text=True,
     check=True,
@@ -58,7 +60,6 @@ def is_excluded(rel_path: str) -> bool:
         return True
     return False
 
-swiftui_re = re.compile(r"\bimport\s+(?:\w+\s+)?SwiftUI\b|NSHostingView|NSHostingController")
 secret_re = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9+/=_-]{8,})\b")
 placeholder_re = re.compile(r"(your|example|replace|placeholder|changeme|dummy|xxx)", re.IGNORECASE)
 ipv4_re = re.compile(
@@ -81,7 +82,10 @@ for rel in files:
     if rel == "scripts/check":
         continue
     rel_parts = set(pathlib.Path(rel).parts)
-    appkit_only = rel.startswith(("Sources/", "Tests/"))
+    vendor = rel.startswith("Vendor/")
+    if vendor and not rel.endswith(".swift"):
+        continue
+    appkit_only = vendor or rel.startswith(("Sources/", "Tests/"))
     if not appkit_only and ("node_modules" in rel_parts or "dist" in rel_parts):
         continue
     fpath = root / rel
@@ -90,9 +94,10 @@ for rel in files:
     text = fpath.read_text(encoding="utf-8", errors="replace")
 
     if appkit_only:
-        for match in swiftui_re.finditer(text):
-            lineno = text.count("\n", 0, match.start()) + 1
-            errors.append(f"{rel}:{lineno}: forbidden {match.group()!r} (use native AppKit)")
+        for lineno, token in appkit_violations(text, swift=rel.endswith(".swift")):
+            errors.append(f"{rel}:{lineno}: forbidden {token!r} (use native AppKit)")
+    if vendor:
+        continue
 
     if rel.startswith(("Sources/", "Tests/", "deploy/", "extensions/", "scripts/", "dsh-plugin/", "antigravity-pane/")):
         for lineno, line in enumerate(text.splitlines(), start=1):

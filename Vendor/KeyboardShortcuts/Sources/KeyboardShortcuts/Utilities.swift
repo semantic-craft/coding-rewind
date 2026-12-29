@@ -1,8 +1,4 @@
-#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
-import SwiftUI
-#else
 import AppKit
-#endif
 #if DEBUG
 import os
 #endif
@@ -350,49 +346,6 @@ extension NSEvent.ModifierFlags {
 	}
 }
 
-#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
-extension SwiftUI.EventModifiers {
-	// `.function` is deprecated, so we use the raw value.
-	nonisolated fileprivate static let function_nonDeprecated = Self(rawValue: 64)
-}
-
-extension NSEvent.ModifierFlags {
-	nonisolated var toEventModifiers: SwiftUI.EventModifiers {
-		var modifiers = SwiftUI.EventModifiers()
-
-		if contains(.capsLock) {
-			modifiers.insert(.capsLock)
-		}
-
-		if contains(.command) {
-			modifiers.insert(.command)
-		}
-
-		if contains(.control) {
-			modifiers.insert(.control)
-		}
-
-		if contains(.numericPad) {
-			modifiers.insert(.numericPad)
-		}
-
-		if contains(.option) {
-			modifiers.insert(.option)
-		}
-
-		if contains(.shift) {
-			modifiers.insert(.shift)
-		}
-
-		if contains(.function) {
-			modifiers.insert(.function_nonDeprecated)
-		}
-
-		return modifiers
-	}
-}
-#endif
-
 extension NSEvent.ModifierFlags {
 	/**
 	The string representation of the modifier flags.
@@ -542,56 +495,6 @@ struct ObjectAssociation<T> {
 }
 
 
-#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
-extension HorizontalAlignment {
-	private enum ControlAlignment: AlignmentID {
-		nonisolated static func defaultValue(in context: ViewDimensions) -> CGFloat { // swiftlint:disable:this no_cgfloat
-			context[HorizontalAlignment.center]
-		}
-	}
-
-	nonisolated fileprivate static let controlAlignment = Self(ControlAlignment.self)
-}
-
-extension View {
-	func formLabel(@ViewBuilder _ label: () -> some View) -> some View {
-		HStack(alignment: .firstTextBaseline) {
-			label()
-			labelsHidden()
-				.alignmentGuide(.controlAlignment) { $0[.leading] }
-		}
-		.alignmentGuide(.leading) { $0[.controlAlignment] }
-	}
-}
-#endif
-
-
-#if DEBUG
-/**
-Get SwiftUI dynamic shared object.
-
-Reference: https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/dyld.3.html
-*/
-@usableFromInline
-nonisolated(unsafe) let dynamicSharedObject: UnsafeMutableRawPointer = {
-	let imageCount = _dyld_image_count()
-	for imageIndex in 0..<imageCount {
-		guard
-			let name = _dyld_get_image_name(imageIndex),
-			// Use `/SwiftUI` instead of `SwiftUI` to prevent any library named `XXSwiftUI`.
-			String(cString: name).hasSuffix("/SwiftUI"),
-			let header = _dyld_get_image_header(imageIndex)
-		else {
-			continue
-		}
-
-		return UnsafeMutableRawPointer(mutating: header)
-	}
-
-	return UnsafeMutableRawPointer(mutating: #dsohandle)
-}()
-#endif
-
 @_transparent
 @usableFromInline
 nonisolated func runtimeWarn(
@@ -603,8 +506,6 @@ nonisolated func runtimeWarn(
 	if !condition {
 		os_log(
 			.fault,
-			// A token that identifies the containing executable or dylib image.
-			dso: dynamicSharedObject,
 			log: OSLog(subsystem: "com.apple.runtime-issues", category: "KeyboardShortcuts"),
 			"%@",
 			message()
@@ -626,28 +527,12 @@ extension KeyboardShortcuts {
 #endif
 
 
-#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
-@available(iOS 14.0, *)
-@available(macOS 11.0, *)
-extension KeyEquivalent {
-	init?(unicodeScalarValue value: Int) {
-		guard let character = Character(unicodeScalarValue: value) else {
-			return nil
-		}
-
-		self = KeyEquivalent(character)
-	}
-}
-#endif
-
-
 extension Sequence where Element: Hashable {
 	/**
 	Convert a `Sequence` with `Hashable` elements to a `Set`.
 	*/
 	func toSet() -> Set<Element> { Set(self) }
 }
-
 
 
 extension StringProtocol {

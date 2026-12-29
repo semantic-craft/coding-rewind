@@ -37,6 +37,38 @@ extension AppShortcutsTests {
         #expect(saved == [SnippetMetadataPatch(title: "Revised")])
     }
 
+    @Test(arguments: [2, 3], [AppLanguage.en, .zhHans])
+    func untrustedGuideOffersAppDrag(minor: Int, language: AppLanguage) throws {
+        let model = AccessibilityGuideModel(isTrusted: false, language: language,
+                                            osVersion: .init(majorVersion: 27, minorVersion: minor, patchVersion: 0),
+                                            appBundleURL: URL(fileURLWithPath: "/Applications/CodingRewind.app"))
+        #expect(model.isOverridePane == (minor == 3))
+        let guide = AccessibilityGuideView(model: model, onOpenSettings: {}, onResetApproval: {},
+                                           onRevealInFinder: {}, onClose: {})
+        let panel = NSPanel(contentRect: guide.bounds, styleMask: [.titled, .closable, .fullSizeContentView, .utilityWindow],
+                            backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.contentView = guide
+        defer { panel.contentView = nil }
+        guide.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        let views = descendants(guide)
+        let tile = try #require(views.first { $0 is NSDraggingSource && $0.accessibilityHelp() == model.appBundleURL.path })
+        #expect(tile.bounds.height >= 38)
+        let tileFrame = tile.convert(tile.bounds, to: guide)
+        #expect(guide.bounds.contains(tileFrame))
+        let actions = views.compactMap { $0 as? NSButton }
+        #expect(actions.count == 3)
+        for action in actions {
+            let frame = action.convert(action.bounds, to: guide)
+            #expect(guide.bounds.contains(frame))
+            #expect(frame.maxY <= tileFrame.minY)
+        }
+    }
+
     @Test func nativeGuideObservesPermissionAndLanguageChanges() async throws {
         let model = AccessibilityGuideModel(isTrusted: false, language: .en,
                                             osVersion: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0),

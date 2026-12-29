@@ -6,6 +6,7 @@ import argparse
 import bisect
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 import re
 import sys
@@ -67,6 +68,74 @@ class LineIndex:
 
     def line_of(self, offset: int) -> int:
         return bisect.bisect_right(self.starts, offset)
+
+
+SWIFTUI_RE = re.compile(
+    r"\bimport\s+(?:[A-Za-z_]\w*\s+)*SwiftUI(?:\.[A-Za-z_]\w*)?\b|NSHostingView|NSHostingController"
+)
+SWIFT_TOKEN = re.compile(r'//[^\r\n]*|/\*|#*(?:"""|")|[()]')
+BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+
+
+def mask_swift_comments(text: str) -> str:
+    """Replace Swift comments with whitespace without shifting source locations."""
+    parts: list[str] = []
+    last = 0
+
+    def skip_string(start: int, delimiter: str) -> int:
+        hashes = delimiter.rstrip('"')
+        closing = delimiter[len(hashes):] + hashes
+        escape = "\\" + hashes
+        special = re.compile(re.escape(closing) + "|" + re.escape(escape) + r"[\s\S]")
+        while match := special.search(text, start):
+            if match.group() == closing:
+                return match.end()
+            start = match.end()
+            if match.group() == escape + "(":
+                start = scan_code(start, interpolation=True)
+        return len(text)
+
+    def scan_code(start: int, interpolation: bool = False) -> int:
+        nonlocal last
+        depth = 1
+        while match := SWIFT_TOKEN.search(text, start):
+            token = match.group()
+            start = match.end()
+            if token in ("(", ")"):
+                depth += 1 if token == "(" else -1
+                if interpolation and not depth:
+                    return start
+                continue
+            if token.endswith('"'):
+                start = skip_string(start, token)
+                continue
+            if token == "/*":
+                nesting = 1
+                for delimiter in BLOCK_DELIMITER.finditer(text, start):
+                    nesting += 1 if delimiter.group() == "/*" else -1
+                    if nesting == 0:
+                        start = delimiter.end()
+                        break
+                else:
+                    start = len(text)
+            parts.append(text[last:match.start()])
+            parts.append(re.sub(r"[^\r\n]", " ", text[match.start():start]))
+            last = start
+        return len(text)
+
+    scan_code(0)
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def appkit_violations(text: str, *, swift: bool = True) -> Iterator[tuple[int, str]]:
+    source = mask_swift_comments(text) if swift else text
+    # Bound the variable-length import prefix so adjacent imports report their own lines.
+    line = 1
+    for chunk in re.split(r"(?=\bimport\b)", source):
+        for match in SWIFTUI_RE.finditer(chunk):
+            yield line + chunk.count("\n", 0, match.start()), " ".join(match.group().split())
+        line += chunk.count("\n")
 
 
 def mask_c_like(text: str) -> str:

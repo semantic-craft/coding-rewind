@@ -137,8 +137,13 @@ package enum AccessibilityGuideStrings {
             : "No restart needed. Select text in ChatGPT, Antigravity, or Gemini to see the floating stash capsule."
     }
 
-    static func dragTileHint(in language: AppLanguage) -> String {
-        language == .zhHans ? "按住拖动图标，放进系统设置列表" : "Drag this icon into the Accessibility list"
+    static func dragTileHint(isOverridePane: Bool, in language: AppLanguage) -> String {
+        if isOverridePane {
+            return language == .zhHans
+                ? "点「选取 App…」后，将图标拖进文件选择框"
+                : "Click Choose App…, then drag this icon into the file picker"
+        }
+        return language == .zhHans ? "按住拖动图标，放进系统设置列表" : "Drag this icon into the Accessibility list"
     }
 
     static func dragBadge(in language: AppLanguage) -> String {
@@ -422,7 +427,7 @@ public final class AccessibilityGuideView: NSView {
         let top = NSStackView.row([badge, NSView.spring(),
                                    RewindUI.symbol("circle.fill", size: 7, color: trusted ? .systemGreen : .systemOrange),
                                    RewindUI.caption(status)])
-        let stack = NSStackView.column([top], spacing: 10)
+        let stack = NSStackView.column([top], spacing: modern && !trusted ? 7 : 10)
         if trusted {
             let headline = RewindUI.label(Strings.grantedHeadline(in: lang), size: 18, weight: .semibold)
             headline.alignment = .center
@@ -458,14 +463,11 @@ public final class AccessibilityGuideView: NSView {
                     ], spacing: 3)
                     let row = NSStackView.row([number, description], spacing: 8)
                     row.alignment = .top
-                    stack.appendRow(row.surface(.controlBackgroundColor, opacity: 0.85))
+                    stack.appendRow(row.surface(.controlBackgroundColor, opacity: 0.85, inset: 6))
                 }
-                let path = RewindUI.label(model.appBundleURL.path, size: 11, color: .secondaryLabelColor, selectable: true)
-                path.lineBreakMode = .byTruncatingMiddle
-                stack.appendRow(path)
-            } else {
-                stack.appendRow(GuideDragTile(url: model.appBundleURL, language: lang))
             }
+            let hint = Strings.dragTileHint(isOverridePane: modern, in: lang)
+            stack.appendRow(GuideDragTile(url: model.appBundleURL, language: lang, hint: hint))
             stack.appendRow(NSView.spring())
             stack.appendRow(RewindUI.divider())
             stack.appendRow(NSStackView.row([
@@ -488,7 +490,7 @@ private final class GuideDragTile: NSView, NSDraggingSource {
     let url: URL
     let icon: NSImage
 
-    init(url: URL, language: AppLanguage) {
+    init(url: URL, language: AppLanguage, hint: String) {
         self.url = url
         icon = NSWorkspace.shared.icon(forFile: url.path)
         super.init(frame: .zero)
@@ -498,9 +500,10 @@ private final class GuideDragTile: NSView, NSDraggingSource {
         image.heightAnchor.constraint(equalToConstant: 38).isActive = true
         let description = NSStackView.column([
             RewindUI.label(url.lastPathComponent, size: 12.5, weight: .semibold),
-            RewindUI.label(AccessibilityGuideStrings.dragTileHint(in: language), color: .secondaryLabelColor, lines: 0)
+            RewindUI.label(hint, color: .secondaryLabelColor, lines: 0)
         ], spacing: 3)
         let badge = RewindUI.caption(AccessibilityGuideStrings.dragBadge(in: language))
+        badge.setContentHuggingPriority(.required, for: .horizontal)
         pin(NSStackView.row([image, description, badge]).surface(.controlAccentColor, opacity: 0.09))
         setAccessibilityHelp(url.path)
     }
