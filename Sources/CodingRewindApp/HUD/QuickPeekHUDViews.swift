@@ -739,6 +739,7 @@ public final class QuickPeekHUDRootView: NSView {
         let count = c.checkedCardIDs.count
         let toggle = RewindToggle(AppStrings.archiveOnLaunchTitle(for: host, in: lang), c.markSynthesizedOnLaunch,
                                   id: ID.archiveOnLaunch) { c.setArchiveOnLaunch($0) }
+            .enabled(!c.isLaunchingConversation)
         toggle.setAccessibilityHelp(AppStrings.archiveOnLaunchHelp(for: host, in: lang))
         let row = NSStackView.row([RewindUI.caption(AppStrings.selectedCountText(count: count, in: lang)), toggle])
         let ids = c.checkedActionableCardIDs

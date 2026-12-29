@@ -460,9 +460,12 @@ extension AppShortcutsTests {
         #expect(!hasInspectorAXIdentifier("hud.card.source.rw-mac", in: harness.panel))
 
         #expect(pressInspectorAXElement(identifier: "hud.card.source.rw-ag", in: harness.panel))
+        let copiedBanner = L10n.banner(.copiedSessionID(agID), in: harness.coordinator.language)
+        try #require(try await waitForState {
+            copiedTexts == [agID] && harness.coordinator.bannerMessage == copiedBanner
+        })
         try await flushAppKitUpdates()
         #expect(openedURLs.isEmpty)
-        #expect(copiedTexts == [agID])
         #expect(!harness.coordinator.isErrorBanner)
 
         #expect(pressInspectorAXElement(identifier: "hud.card.source.rw-web", in: harness.panel))
@@ -534,7 +537,6 @@ extension AppShortcutsTests {
         let commentsStarted = TestSignal()
         let releaseComments = DispatchSemaphore(value: 0)
         defer { releaseComments.signal() }
-        let stallComments = OSAllocatedUnfairLock(initialState: false)
         HUDInspectorMockURLProtocol.setHandler(suiteID: harness.suiteID) { req in
             let path = req.url?.path ?? ""
             if req.httpMethod == "GET" && path == "/api/memos" {
@@ -545,7 +547,7 @@ extension AppShortcutsTests {
                 return (200, try JSONEncoder().encode(["memos": memos]))
             }
             if req.httpMethod == "GET" && path.hasSuffix("/comments") {
-                if stallComments.withLock({ $0 }) {
+                if path == "/api/memos/rw-esc-b/comments" {
                     commentsStarted.signal()
                     #expect(releaseComments.wait(timeout: .now() + 3) == .success)
                 }
@@ -631,7 +633,6 @@ extension AppShortcutsTests {
         #expect(harness.panel.contentView?.subviews.isEmpty == true)
         #expect(hudRoot == nil)
 
-        stallComments.withLock { $0 = true }
         weak var hudRoot2: QuickPeekHUDRootView?
         autoreleasepool {
             harness.panel.presentNonActivating()
@@ -642,11 +643,13 @@ extension AppShortcutsTests {
         harness.coordinator.toggleCardPreview(id: "rw-esc-b")
         #expect(harness.coordinator.inspectedCardID == "rw-esc-b")
         try #require(await commentsStarted.wait(timeout: 1))
+        #expect(harness.coordinator.cardDetailState(for: "rw-esc-b") == .loading(partial: nil))
 
         autoreleasepool {
             harness.panel.orderOut(nil)
         }
         try await flushAppKitUpdates()
+        #expect(harness.coordinator.cardDetailState(for: "rw-esc-b") == .idle)
         #expect(!harness.panel.isVisible)
         #expect(harness.coordinator.inspectedCardID == nil)
         #expect(harness.panel.contentView?.subviews.isEmpty == true)

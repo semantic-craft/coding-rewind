@@ -175,8 +175,7 @@ extension AppShortcutsTests {
         ))
         try HotCache(fileURL: paths.hotCacheFileURL).saveCards([card1, card2])
 
-        let deliveredDSHPrompts = OSAllocatedUnfairLock<[String]>(initialState: [])
-        let deliveredThreadID = UUID().uuidString.lowercased()
+        let dshWoken = TestSignal()
         let coord = try AppCoordinator(
             paths: paths,
             environment: env,
@@ -195,16 +194,7 @@ extension AppShortcutsTests {
             return hostGate.shouldSucceed
         }
         coord.onWakeHost = { host in
-            guard host == .dsh else { return }
-            let dshStore = coord.handoffStore(for: .dsh)
-            Task.detached {
-                if let worker = try? ConversationSidecarWorker.acquireIfUnlocked(store: dshStore) {
-                    try? worker.processPending { request in
-                        deliveredDSHPrompts.withLock { $0.append(request.prompt) }
-                        return (.succeeded, deliveredThreadID)
-                    }
-                }
-            }
+            if host == .dsh { dshWoken.signal() }
         }
         coord.onOpenConversation = { _ in true }
 
@@ -355,9 +345,31 @@ extension AppShortcutsTests {
 
         let copiedBeforeDSHPrimary = copiedTexts.count
         #expect(panel.performKeyEquivalent(with: cmdReturn))
-        try #require(try await waitForState(timeout: 1.5) { coord.confirmedConversation != nil })
+        try #require(await dshWoken.wait(timeout: 1))
+        try await flushAppKitUpdates()
+        #expect(coord.conversationDraft == nil)
+        #expect(coord.isLaunchingConversation)
+        let archive = try #require(contentView.control(RewindToggle.self, identifiedBy: "hud.archiveOnLaunch"))
+        #expect(!archive.isEnabled)
+        archive.performClick(nil)
+        #expect(archive.state == .off)
+        #expect(!coord.markSynthesizedOnLaunch)
+
+        let deliveredThreadID = UUID().uuidString.lowercased()
+        var deliveredDSHPrompts: [String] = []
+        func confirmDSHLaunch() throws {
+            let worker = try ConversationSidecarWorker(store: coord.handoffStore(for: .dsh))
+            try worker.processPending { request in
+                deliveredDSHPrompts.append(request.prompt)
+                return (.succeeded, deliveredThreadID)
+            }
+        }
+        try confirmDSHLaunch()
+        try #require(try await waitForState(timeout: 1.5) { !coord.isLaunchingConversation })
+        try await flushAppKitUpdates()
+        #expect(isDraftAXEnabled("hud.archiveOnLaunch", in: panel))
         #expect(copiedTexts.count == copiedBeforeDSHPrimary)
-        #expect(deliveredDSHPrompts.withLock { $0 } == [directEditedPrompt])
+        #expect(deliveredDSHPrompts == [directEditedPrompt])
         #expect(coord.confirmedConversation == ConversationReference(host: .dsh, id: deliveredThreadID))
         #expect(coord.conversationDraft == nil)
         #expect(coord.checkedCardIDs.isEmpty)
