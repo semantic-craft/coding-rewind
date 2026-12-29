@@ -4,7 +4,6 @@ import AppKit
 import CodingRewindCore
 import Foundation
 import os
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -261,7 +260,7 @@ extension AppShortcutsTests {
 
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -275,7 +274,7 @@ extension AppShortcutsTests {
                 }
             },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)
@@ -427,7 +426,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -439,7 +438,7 @@ extension AppShortcutsTests {
                 delegate.perform(command)
             },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)
@@ -556,7 +555,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -564,7 +563,7 @@ extension AppShortcutsTests {
             navigationModel: nav,
             onCommand: { _ in },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)

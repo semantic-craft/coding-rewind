@@ -22,6 +22,7 @@ let package = Package(
 				"README.md"
 			],
 			swiftSettings: [
+				.define("KEYBOARD_SHORTCUTS_APPKIT_ONLY"),
 				.defaultIsolation(MainActor.self),
 				.enableUpcomingFeature("NonisolatedNonsendingByDefault"),
 				.enableUpcomingFeature("InferIsolatedConformances")

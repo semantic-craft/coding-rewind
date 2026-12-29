@@ -3,7 +3,6 @@
 import AppKit
 import ApplicationServices
 import CodingRewindCore
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 
@@ -808,6 +807,26 @@ struct SelectionPopupTests {
         #expect(flippedOrigin.y == bottomCapsule.maxY + SelectionPopupStyleMetrics.placePopoverGap)
     }
 
+    @Test @MainActor func placePopoverFitsCreateRowAndFailureWithoutMovingAnchor() async throws {
+        enum Offline: Error { case disconnected }
+        let panel = SelectionPlacePopoverPanel()
+        defer { panel.dismiss() }
+        let screen = try #require(NSScreen.main).visibleFrame
+        let anchor = NSRect(x: screen.midX, y: screen.minY + 20, width: 165, height: 30)
+        panel.present(anchoredTo: anchor, places: [], currentPlace: nil, language: .en,
+                      onSelect: { _ in }, onCreate: { _ in throw Offline.disconnected }, onDismiss: {})
+        let initial = panel.interactiveFrame
+        panel.model.query = "New project"
+        try await Task.sleep(for: .milliseconds(50))
+        let creating = panel.interactiveFrame
+        #expect(creating.height > initial.height)
+        _ = await panel.model.createAndSelectCurrentQuery()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(panel.interactiveFrame.height > creating.height)
+        #expect(panel.interactiveFrame.maxX == initial.maxX)
+        #expect(panel.interactiveFrame.minY == initial.minY)
+    }
+
     @Test @MainActor func placePopoverModelFiltersFuzzilySwitchesAutoAndCreatesProject() async throws {
         let paperRef = try #require(PlaceRef(tag: "project/paper-a"))
         let thesisRef = try #require(PlaceRef(tag: "project/thesis-notes"))
@@ -1544,7 +1563,7 @@ extension AppShortcutsTests {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsRootView(
+        window.contentView = SettingsRootView(
             coordinator: coord,
             appearance: appearance,
             shortcuts: shortcuts,
@@ -1552,7 +1571,7 @@ extension AppShortcutsTests {
             navigationModel: nav,
             onCommand: { _ in },
             onClose: { window.orderOut(nil) }
-        ))
+        )
         window.orderFrontRegardless()
         defer {
             window.orderOut(nil)

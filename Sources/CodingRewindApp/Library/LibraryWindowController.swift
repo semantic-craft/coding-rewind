@@ -2,7 +2,6 @@
 
 import AppKit
 import CodingRewindCore
-import SwiftUI
 
 @MainActor
 public final class LibraryWorkspaceWindow: NSWindow {
@@ -51,7 +50,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
     private let coordinator: AppCoordinator
     private let focusModel = LibraryWindowFocusModel()
     private let onCommand: @MainActor (AppCommand) -> Void
-    private var hostingView: NSHostingView<LibrarySplitRootView>?
+    private var rootView: LibrarySplitRootView?
     nonisolated(unsafe) private var notificationObservers: [any NSObjectProtocol] = []
     public private(set) var isContentMounted: Bool = false
 
@@ -66,7 +65,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         let initialSize = NSSize(width: 1280, height: 800)
         let window = LibraryWorkspaceWindow(
             contentRect: NSRect(origin: .zero, size: initialSize),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -85,7 +84,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
             self?.mountContentIfNeeded()
         }
         window.onWillOrderOut = { [weak self] in
-            self?.resignHostedFirstResponderIfNeeded()
+            self?.resignContentFirstResponderIfNeeded()
         }
         window.onDidOrderOut = { [weak self] in
             self?.unmountContentIfNeeded()
@@ -158,24 +157,21 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
 
     public func mountContentIfNeeded() {
         guard !isContentMounted, let window else { return }
-        let hosting = NSHostingView(
-            rootView: LibrarySplitRootView(
-                coordinator: coordinator,
-                focusModel: focusModel,
-                onCommand: onCommand,
-                onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() }
-            )
+        let root = LibrarySplitRootView(
+            coordinator: coordinator,
+            focusModel: focusModel,
+            onCommand: onCommand,
+            onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() }
         )
-        hosting.sizingOptions = []
-        window.contentView = hosting
-        hostingView = hosting
+        window.contentView = root
+        rootView = root
         isContentMounted = true
     }
 
     public func unmountContentIfNeeded() {
-        guard isContentMounted || hostingView != nil else { return }
-        resignHostedFirstResponderIfNeeded()
-        hostingView = nil
+        guard isContentMounted || rootView != nil else { return }
+        resignContentFirstResponderIfNeeded()
+        rootView = nil
         window?.contentView = NSView()
         isContentMounted = false
     }
@@ -192,11 +188,11 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
                 window.endEditing(for: nil)
             }
             let searchFocusToken = focusModel.searchFocusToken
-            DispatchQueue.main.async { [weak self, weak mountedHosting = hostingView] in
+            DispatchQueue.main.async { [weak self, weak mountedRoot = rootView] in
                 guard let self,
-                      let mountedHosting,
+                      let mountedRoot,
                       self.isContentMounted,
-                      self.hostingView === mountedHosting,
+                      self.rootView === mountedRoot,
                       let window = self.window,
                       window.isVisible,
                       self.focusModel.searchFocusToken == searchFocusToken,
@@ -261,9 +257,9 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
         WorkspaceKeyInput.resignTextInputIfNeeded(in: window)
     }
 
-    private func resignHostedFirstResponderIfNeeded() {
+    private func resignContentFirstResponderIfNeeded() {
         guard let window else { return }
-        WorkspaceKeyInput.resignHostedFirstResponderIfNeeded(in: window, hostingView: hostingView)
+        WorkspaceKeyInput.resignContentFirstResponderIfNeeded(in: window, contentRoot: rootView)
     }
 
     private func handleEscapeKey() -> Bool {

@@ -20,7 +20,7 @@ struct LibraryProjectionCacheKey: Equatable, Sendable {
 
 extension AppCoordinator {
     public var libraryProjection: LibraryWorkspaceProjection {
-        // Touch observable collections in O(1) so SwiftUI @Observable registers dependencies
+        // Touch observable collections in O(1) so observation registers dependencies
         // even on cache hits, while using monotonic revision counters for O(1) cache lookup.
         _ = cards.count
         _ = libraryRecords?.count

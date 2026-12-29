@@ -335,7 +335,7 @@ final class RewindField: NSTextField, NSTextFieldDelegate {
     }
 }
 
-final class RewindButton: NSButton {
+class RewindButton: NSButton {
     var invoke: () -> Void = {}
     var accent: NSColor = .controlAccentColor
     private var role: RewindButtonRole = .secondary
@@ -406,7 +406,7 @@ final class RewindButton: NSButton {
         guard role == .primary || role == .chip else { return super.draw(dirtyRect) }
         let selected = state == .on
         let fill: NSColor = role == .primary
-            ? (isEnabled ? .systemBlue : .disabledControlTextColor.withAlphaComponent(0.15))
+            ? (isEnabled ? accent : .disabledControlTextColor.withAlphaComponent(0.15))
             : (selected ? accent.withAlphaComponent(0.17) : .labelColor.withAlphaComponent(0.06))
         fill.setFill()
         outline.fill()

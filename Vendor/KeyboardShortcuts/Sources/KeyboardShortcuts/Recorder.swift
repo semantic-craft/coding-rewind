@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) && !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 import SwiftUI
 
 extension KeyboardShortcuts {

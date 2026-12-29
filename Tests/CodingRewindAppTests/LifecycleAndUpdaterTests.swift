@@ -1334,6 +1334,9 @@ extension AppShortcutsTests {
         #expect(zhMenu.items.map(\.title) == ["Coding Rewind", "操作", "编辑", "窗口"])
 
         let appSubmenu = try #require(zhMenu.items[0].submenu)
+        let settingsItem = try #require(appSubmenu.item(withTitle: "设置…"))
+        #expect(settingsItem.keyEquivalent == ",")
+        #expect(settingsItem.keyEquivalentModifierMask == [.command])
         let appTitles = appSubmenu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(appTitles == [
             "关于 Coding Rewind",

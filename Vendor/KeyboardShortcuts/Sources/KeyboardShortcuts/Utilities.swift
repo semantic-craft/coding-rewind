@@ -1,4 +1,8 @@
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 import SwiftUI
+#else
+import AppKit
+#endif
 #if DEBUG
 import os
 #endif
@@ -346,6 +350,7 @@ extension NSEvent.ModifierFlags {
 	}
 }
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 extension SwiftUI.EventModifiers {
 	// `.function` is deprecated, so we use the raw value.
 	nonisolated fileprivate static let function_nonDeprecated = Self(rawValue: 64)
@@ -386,6 +391,7 @@ extension NSEvent.ModifierFlags {
 		return modifiers
 	}
 }
+#endif
 
 extension NSEvent.ModifierFlags {
 	/**
@@ -536,6 +542,7 @@ struct ObjectAssociation<T> {
 }
 
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 extension HorizontalAlignment {
 	private enum ControlAlignment: AlignmentID {
 		nonisolated static func defaultValue(in context: ViewDimensions) -> CGFloat { // swiftlint:disable:this no_cgfloat
@@ -556,6 +563,7 @@ extension View {
 		.alignmentGuide(.leading) { $0[.controlAlignment] }
 	}
 }
+#endif
 
 
 #if DEBUG
@@ -618,6 +626,7 @@ extension KeyboardShortcuts {
 #endif
 
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 @available(iOS 14.0, *)
 @available(macOS 11.0, *)
 extension KeyEquivalent {
@@ -629,6 +638,7 @@ extension KeyEquivalent {
 		self = KeyEquivalent(character)
 	}
 }
+#endif
 
 
 extension Sequence where Element: Hashable {

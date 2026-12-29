@@ -5,18 +5,12 @@ import AppKit
 import CodingRewindCore
 import KeyboardShortcuts
 import Observation
-import SwiftUI
 
 @MainActor
 @Observable
 final class QuickPeekHUDFocusModel {
-    var searchFocusToken: UInt64 = 0
     var isEditingInspectorMetadata: Bool = false
     var isShowingCreatePlace: Bool = false
-
-    func requestSearchFocus() {
-        searchFocusToken &+= 1
-    }
 }
 
 @MainActor
@@ -30,7 +24,7 @@ public final class QuickPeekHUDPanel: NSPanel {
     private let onCommand: @MainActor (AppCommand) -> Void
     private let focusModel = QuickPeekHUDFocusModel()
     private let frosted: NSVisualEffectView
-    private var hostingView: NSHostingView<QuickPeekHUDRootView>?
+    private var rootView: QuickPeekHUDRootView?
 
     public init(
         coordinator: AppCoordinator,
@@ -92,20 +86,20 @@ public final class QuickPeekHUDPanel: NSPanel {
     }
 
     public override func orderFrontRegardless() {
-        mountContentIfNeeded()
+        prepareContent()
         super.orderFrontRegardless()
     }
 
     public override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
         if place == .out {
-            resignHostedFirstResponderIfNeeded()
+            resignContentFirstResponderIfNeeded()
             super.order(place, relativeTo: otherWin)
-            unmountContentIfNeeded()
+            releaseContent()
             focusModel.isShowingCreatePlace = false
             focusModel.isEditingInspectorMetadata = false
             coordinator.dismissTransientHUDState()
         } else {
-            mountContentIfNeeded()
+            prepareContent()
             super.order(place, relativeTo: otherWin)
         }
     }
@@ -124,6 +118,10 @@ public final class QuickPeekHUDPanel: NSPanel {
         }
         if keyEvent.isEscape, keyEvent.modifiers.isEmpty {
             let escape = WorkspaceKeyDecision.decideEscape(surface: .hud, state: state)
+            if escape == .closeHUDPanel {
+                orderOut(nil)
+                return true
+            }
             if escape.consumesTransientOverlay {
                 return executeEscapeAction(escape)
             }
@@ -283,37 +281,27 @@ public final class QuickPeekHUDPanel: NSPanel {
     }
 
     @objc private func handleApplicationDidHide(_ notification: Notification) {
-        unmountContentIfNeeded()
+        releaseContent()
         focusModel.isShowingCreatePlace = false
         focusModel.isEditingInspectorMetadata = false
         coordinator.dismissTransientHUDState()
     }
 
-    private func mountContentIfNeeded() {
+    private func prepareContent() {
         coordinator.hydrateLibraryCacheIfNeeded()
-        guard hostingView == nil else { return }
-        let hosting = NSHostingView(
-            rootView: QuickPeekHUDRootView(
-                coordinator: coordinator,
-                shortcuts: shortcuts,
-                updater: updater,
-                focusModel: focusModel,
-                onClose: { [weak self] in self?.orderOut(nil) },
-                onCommand: onCommand,
-                onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() },
-                onRequestKeyFocus: { [weak self] in self?.makeKey() }
-            )
+        guard rootView == nil else { return }
+        let root = QuickPeekHUDRootView(
+            coordinator: coordinator,
+            shortcuts: shortcuts,
+            updater: updater,
+            focusModel: focusModel,
+            onClose: { [weak self] in self?.orderOut(nil) },
+            onCommand: onCommand,
+            onResignTextInput: { [weak self] in self?.resignTextInputIfNeeded() },
+            onRequestKeyFocus: { [weak self] in self?.makeKey() }
         )
-        hosting.sizingOptions = []
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        frosted.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            hosting.leadingAnchor.constraint(equalTo: frosted.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: frosted.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: frosted.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: frosted.bottomAnchor)
-        ])
-        hostingView = hosting
+        frosted.pin(root)
+        rootView = root
         frosted.layoutSubtreeIfNeeded()
         recalculateKeyViewLoop()
     }
@@ -324,24 +312,10 @@ public final class QuickPeekHUDPanel: NSPanel {
               !focusModel.isShowingCreatePlace else {
             return
         }
-        mountContentIfNeeded()
-        focusModel.requestSearchFocus()
-        frosted.layoutSubtreeIfNeeded()
-        _ = WorkspaceKeyInput.focusSearchTextField(in: self, container: frosted, selectAll: selectAll)
-        let targetToken = focusModel.searchFocusToken
-        DispatchQueue.main.async { [weak self, weak mountedHosting = hostingView] in
-            guard let self,
-                  let mountedHosting,
-                  self.isVisible,
-                  self.hostingView === mountedHosting,
-                  self.focusModel.searchFocusToken == targetToken,
-                  self.coordinator.conversationDraft == nil,
-                  self.coordinator.placePicker == nil,
-                  !self.focusModel.isShowingCreatePlace,
-                  !self.focusModel.isEditingInspectorMetadata else {
-                return
-            }
-            _ = WorkspaceKeyInput.focusSearchTextField(in: self, container: self.frosted, selectAll: selectAll)
+        prepareContent()
+        guard let search = rootView?.search, search.window === self else { return }
+        if makeFirstResponder(search), selectAll {
+            search.currentEditor()?.selectAll(nil)
         }
     }
 
@@ -349,15 +323,15 @@ public final class QuickPeekHUDPanel: NSPanel {
         WorkspaceKeyInput.resignTextInputIfNeeded(in: self)
     }
 
-    private func resignHostedFirstResponderIfNeeded() {
-        WorkspaceKeyInput.resignHostedFirstResponderIfNeeded(in: self, hostingView: hostingView)
+    private func resignContentFirstResponderIfNeeded() {
+        WorkspaceKeyInput.resignContentFirstResponderIfNeeded(in: self, contentRoot: rootView)
     }
 
-    private func unmountContentIfNeeded() {
-        guard let hosting = hostingView else { return }
-        resignHostedFirstResponderIfNeeded()
-        hostingView = nil
-        hosting.removeFromSuperview()
+    private func releaseContent() {
+        guard let root = rootView else { return }
+        resignContentFirstResponderIfNeeded()
+        rootView = nil
+        root.removeFromSuperview()
     }
 
     public func position(relativeTo anchorFrame: NSRect?) {
@@ -412,7 +386,7 @@ public final class QuickPeekHUDPanel: NSPanel {
     }
 
     public func focusDraftEditorIfPresent() {
-        mountContentIfNeeded()
+        prepareContent()
         frosted.layoutSubtreeIfNeeded()
         WorkspaceKeyInput.focusDraftTextView(in: self, container: frosted)
     }
@@ -431,19 +405,18 @@ public final class QuickPeekHUDPanel: NSPanel {
 }
 
 @MainActor
-public struct QuickPeekHUDRootView: View {
-    @Bindable public var coordinator: AppCoordinator
-    @Bindable public var shortcuts: AppShortcuts
+public final class QuickPeekHUDRootView: NSView {
+    public var coordinator: AppCoordinator
+    public var shortcuts: AppShortcuts
     public var updater: AppUpdater?
-    @Bindable var focusModel: QuickPeekHUDFocusModel
+    var focusModel: QuickPeekHUDFocusModel
     public let onClose: @MainActor () -> Void
     public let onCommand: @MainActor (AppCommand) -> Void
     private let onResignTextInput: @MainActor () -> Void
     private let onRequestKeyFocus: @MainActor () -> Void
 
-    @FocusState private var isSearchFocused: Bool
 
-    public init(
+    public convenience init(
         coordinator: AppCoordinator,
         shortcuts: AppShortcuts,
         updater: AppUpdater? = nil,
@@ -482,6 +455,12 @@ public struct QuickPeekHUDRootView: View {
         self.onCommand = onCommand
         self.onResignTextInput = onResignTextInput
         self.onRequestKeyFocus = onRequestKeyFocus
+        super.init(frame: NSRect(origin: .zero, size: QuickPeekHUDPanel.defaultSize))
+        identified(AXID.HUD.root, role: .group)
+        column.edgeInsets = .init(top: 10, left: 0, bottom: 0, right: 0)
+        pin(column, inset: 12)
+        search.change = { coordinator.searchText = $0 }
+        observation.refresh()
     }
 
     private var lang: AppLanguage {
@@ -494,7 +473,6 @@ public struct QuickPeekHUDRootView: View {
 
     private func requestDeleteCards(ids: [String], bypassConfirmation: Bool) {
         if !bypassConfirmation {
-            isSearchFocused = false
             onResignTextInput()
         }
         Task { @MainActor in
@@ -502,623 +480,302 @@ public struct QuickPeekHUDRootView: View {
         }
     }
 
-    public var body: some View {
-        let captureTitle = ShortcutAction.captureSelection.title(in: lang)
-        let visibleCardCount: Int = {
-            if coordinator.isHUDSearching {
-                return coordinator.filteredCards.count
-            }
-            switch coordinator.hudSection {
-            case .allHistory, .hot: return coordinator.filteredCards.count
-            case .unplaced, .place: return coordinator.browseRecords.count
-            case .map: return coordinator.activePlaces.count
-            }
-        }()
+    required init?(coder: NSCoder) { fatalError() }
 
-        VStack(alignment: .leading, spacing: 8) {
-            // Top bar
-            HStack(spacing: 8) {
-                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.blue)
-                Label("Coding Rewind", systemImage: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
-                Button {
-                    onCommand(.captureSelection)
-                } label: {
-                    HStack(spacing: 5) {
-                        Label(captureTitle, systemImage: "plus.viewfinder")
-                        Text(shortcuts.hint(for: .captureSelection))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .rewindButtonRole(.secondary)
-                .accessibilityLabel(captureTitle)
-                .accessibilityIdentifier(AXID.HUD.capture)
-                .help(shortcuts.instruction(for: .captureSelection))
-                Button {
-                    onCommand(.refreshHotStream)
-                } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
-                }
-                .rewindButtonRole(.toolbar)
-                .accessibilityLabel(AppStrings.syncNow(in: lang))
-                .accessibilityIdentifier(AXID.HUD.refresh)
-                .help(AppStrings.syncNowHelp(in: lang))
-                Button {
-                    onCommand(.openSettings)
-                } label: {
-                    Image(systemName: "gearshape").frame(width: 22, height: 22)
-                }
-                .rewindButtonRole(.toolbar)
-                .accessibilityLabel(AppStrings.settingsLabel(in: lang))
-                .accessibilityIdentifier(AXID.HUD.settings)
-                .help(AppStrings.settingsShortcutHelp(in: lang))
-                Button { onClose() } label: {
-                    Image(systemName: "xmark").frame(width: 22, height: 22)
-                }
-                .keyboardShortcut(.cancelAction)
-                .rewindButtonRole(.toolbar)
-                .accessibilityLabel(AppStrings.closeHUDLabel(in: lang))
-                .accessibilityIdentifier(AXID.HUD.close)
-                .help(AppStrings.closeHUDHelp(in: lang))
-            }
+    private typealias ID = AXID.HUD
+    private let column = NSStackView.column(spacing: 6)
+    fileprivate let search = RewindField()
+    private let searchRow = NSStackView.row()
+    private let sections = HUDSectionBar()
+    private let left = NSStackView.column(spacing: 5)
+    private let right = RewindView()
+    private let list = NSStackView.column(spacing: 6)
+    private lazy var scroll = NSScrollView.scrolling(list.padded(2))
+    private lazy var panes = NSStackView.panes([left.sized(width: 300), right])
+    private var inspector: HUDCardInspectorView?
+    private var picker: HUDPlacePickerView?
+    private var create: HUDQuickCreatePlaceView?
+    private var editor: HUDConversationDraftView?
+    private var focusedID: String?
+    private var detailID: String?
+    private lazy var observation = ViewObservation { [weak self] in self?.render() }
 
-            if let updater, case .readyToInstall(let staged) = updater.state {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundStyle(Color.accentColor)
-                    Text(AppStrings.updateReadyHUDTitle(version: staged.candidate.version, in: lang))
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    Spacer()
-                    Button(AppStrings.restartToUpdateShortButton(in: lang)) {
-                        Task { @MainActor in
-                            await updater.installReadyUpdateAndRelaunch()
-                        }
-                    }
-                    .rewindButtonRole(.secondary)
-                    .controlSize(.small)
-                    .accessibilityIdentifier(AXID.HUD.restartToUpdate)
-                }
-                .padding(7)
-                .background(Color.accentColor.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-            }
-
-            if let msg = coordinator.bannerMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: coordinator.isErrorBanner ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(coordinator.isErrorBanner ? .orange : .green)
-                    Text(msg).font(.system(size: 11)).lineLimit(2)
-                    Spacer()
-                    Button { coordinator.bannerMessage = nil } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .accessibilityLabel(AppStrings.dismissBannerLabel(in: lang))
-                    .accessibilityIdentifier(AXID.HUD.bannerDismiss)
-                }
-                .padding(7)
-                .background((coordinator.isErrorBanner ? Color.orange : Color.green).opacity(0.15))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-            }
-
-            if let draft = coordinator.conversationDraft {
-                Pass1Bridge(HUDConversationDraftView(), fill: true) {
-                    $0.update(
-                        coordinator: coordinator,
-                        draft: draft,
-                        language: lang,
-                        onCommand: onCommand
-                    )
-                }
+    private func render() {
+        let c = coordinator
+        let count: Int
+        if c.isHUDSearching || c.hudSection == .hot || c.hudSection == .allHistory {
+            count = c.filteredCards.count
+        } else if c.hudSection == .map {
+            count = c.activePlaces.count
+        } else {
+            count = c.browseRecords.count
+        }
+        setAccessibilityValue(AXID.SemanticValue.hudRoot(section: c.hudSection, filter: c.statusFilter,
+            selectedCount: c.checkedCardIDs.count, host: c.effectiveConversationHost, cardCount: count))
+        var rows: [NSView] = [toolbar()]
+        if let updater, case .readyToInstall(let staged) = updater.state {
+            rows.append(NSStackView.row([
+                RewindUI.symbol("arrow.down.circle.fill"),
+                RewindUI.label(AppStrings.updateReadyHUDTitle(version: staged.candidate.version, in: lang)),
+                NSView.spring(), RewindButton(AppStrings.restartToUpdateShortButton(in: lang),
+                    id: ID.restartToUpdate, role: .secondary) { Task { await updater.installReadyUpdateAndRelaunch() } }
+            ]).surface(.controlAccentColor, opacity: 0.14, inset: 5))
+        }
+        if let message = c.bannerMessage {
+            let color: NSColor = c.isErrorBanner ? .systemOrange : .systemGreen
+            rows.append(NSStackView.row([
+                RewindUI.symbol(c.isErrorBanner ? "exclamationmark.triangle.fill" : "checkmark.circle.fill", color: color),
+                RewindUI.label(message, lines: 2), NSView.spring(),
+                RewindUI.icon("xmark", AppStrings.dismissBannerLabel(in: lang), ID.bannerDismiss) { c.bannerMessage = nil }
+            ]).surface(color, opacity: 0.13, inset: 5))
+        }
+        if let draft = c.conversationDraft {
+            let view = editor ?? HUDConversationDraftView()
+            editor = view
+            view.update(coordinator: c, draft: draft, language: lang, onCommand: onCommand)
+            rows.append(view)
+        } else {
+            editor = nil
+            rows += controls()
+            if !c.isHUDSearching && c.hudSection == .map {
+                let map = HUDPlaceMapView()
+                map.update(coordinator: c, language: lang)
+                rows.append(map)
             } else {
-                // Spotlight-style search bar
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    TextField(AppStrings.paletteSearchPlaceholder(in: lang), text: $coordinator.searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .focused($isSearchFocused)
-                        .accessibilityLabel(AppStrings.searchAccessibilityLabel(in: lang))
-                        .accessibilityIdentifier(AXID.HUD.search)
-                    if coordinator.isHUDSearching {
-                        Text(AppStrings.paletteSearchAllHistoryBadge(count: coordinator.filteredCards.count, in: lang))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Button {
-                            coordinator.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .rewindButtonRole(.toolbar)
-                        .focusEffectDisabled()
-                        .accessibilityLabel(AppStrings.paletteSearchClearLabel(in: lang))
-                        .accessibilityIdentifier(AXID.HUD.searchClear)
-                    } else {
-                        Text("⌘K")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary.opacity(0.75))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                // Scope & active project chips + "+ 新建项目"
-                Pass1Bridge(HUDSectionBar()) {
-                    $0.update(
-                        coordinator: coordinator,
-                        language: lang,
-                        isCreatingPlace: focusModel.isShowingCreatePlace,
-                        onToggleCreatePlace: {
-                            coordinator.closePlacePicker()
-                            focusModel.isShowingCreatePlace.toggle()
-                            if focusModel.isShowingCreatePlace {
-                                onRequestKeyFocus()
-                            }
-                        }
-                    )
-                }
-
-                if focusModel.isShowingCreatePlace {
-                    Pass1Bridge(HUDQuickCreatePlaceView()) {
-                        $0.update(
-                            coordinator: coordinator,
-                            language: lang,
-                            onDismiss: {
-                                focusModel.isShowingCreatePlace = false
-                            }
-                        )
-                    }
-                }
-
-                if coordinator.placePicker != nil {
-                    Pass1Bridge(HUDPlacePickerView()) {
-                        $0.update(coordinator: coordinator, language: lang)
-                    }
-                }
-
-                // Main content: Map view or Dual-Pane Palette
-                if !coordinator.isHUDSearching && coordinator.hudSection == .map {
-                    Pass1Bridge(HUDPlaceMapView(), fill: true) {
-                        $0.update(coordinator: coordinator, language: lang)
-                    }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    HStack(alignment: .top, spacing: 10) {
-                        // Left Pane (~300pt): Navigable clip list
-                        leftListPane
-                            .frame(width: 300)
-                            .frame(maxHeight: .infinity)
-
-                        Divider()
-
-                        // Right Pane: Always-visible "当时在讨论什么" provenance + full verbatim + notes + inline metadata edit
-                        rightInspectorPane
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                if coordinator.canEndUnarchivedConversation {
-                    Button(AppStrings.keepClipsSkipArchiveButton(in: lang)) {
-                        coordinator.endUnarchivedConversation()
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.HUD.handoffSkipArchive)
-                }
-                if coordinator.canEndUnconfirmedConversation {
-                    Button(
-                        AppStrings.clearUnconfirmedButton(
-                            hostName: coordinator.effectiveConversationHost.displayName,
-                            in: lang
-                        )
-                    ) {
-                        coordinator.endUnconfirmedConversation()
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.HUD.handoffClearUnconfirmed)
-                }
-                if let pending = coordinator.pendingDeleteConfirmation {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.red)
-                        Text(
-                            AppStrings.deleteConfirmationMessage(
-                                count: pending.cardIDs.count,
-                                allOfflinePending: pending.allOfflinePending,
-                                in: lang
-                            )
-                        )
-                        .font(.system(size: 11.5))
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Button(AppStrings.cancelButton(in: lang)) {
-                            coordinator.cancelDeleteConfirmation()
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.HUD.confirmDeleteCancel)
-                        Button(AppStrings.confirmDeleteButton(in: lang)) {
-                            Task { @MainActor in
-                                await coordinator.confirmPendingDelete()
-                            }
-                        }
-                        .buttonStyle(RewindDestructiveButtonStyle())
-                        .accessibilityIdentifier(AXID.HUD.confirmDeleteConfirm)
-                        .disabled(coordinator.isMutatingCards)
-                    }
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.red.opacity(0.10))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(Color.red.opacity(0.35), lineWidth: 1)
-                            }
-                    )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(AXID.HUD.confirmDeleteBar)
-                }
-
-                Divider()
-
-                // Bottom footer & keyboard legend
-                HStack(spacing: 10) {
-                    Text(AppStrings.selectedCountText(count: coordinator.checkedCardIDs.count, in: lang))
-                        .font(.system(size: 11, weight: .medium))
-                    let effectiveHost = coordinator.effectiveConversationHost
-                    Toggle(
-                        AppStrings.archiveOnLaunchTitle(for: effectiveHost, in: lang),
-                        isOn: $coordinator.markSynthesizedOnLaunch
-                    )
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .accessibilityIdentifier(AXID.HUD.archiveOnLaunch)
-                    .help(AppStrings.archiveOnLaunchHelp(for: effectiveHost, in: lang))
-
-                    let checkedIDs = coordinator.checkedActionableCardIDs
-                    if !checkedIDs.isEmpty {
-                        let batchDisabled = coordinator.isMutatingCards
-                            || checkedIDs.contains(where: { coordinator.isCardLocked($0) })
-                        HStack(spacing: 6) {
-                            Button(AppStrings.archiveSelectedShortButton(in: lang)) {
-                                Task { @MainActor in
-                                    await coordinator.archiveCards(ids: coordinator.checkedActionableCardIDs)
-                                }
-                            }
-                            .rewindButtonRole(.secondary)
-                            .accessibilityIdentifier(AXID.HUD.archiveSelected)
-                            .help(AppStrings.archiveSelectedHelp(in: lang))
-                            .disabled(batchDisabled)
-
-                            Button(AppStrings.deleteSelectedShortButton(in: lang)) {
-                                requestDeleteCards(
-                                    ids: coordinator.checkedActionableCardIDs,
-                                    bypassConfirmation: isOptionKeyHeld()
-                                )
-                            }
-                            .rewindButtonRole(.secondary)
-                            .foregroundStyle(Color.red)
-                            .accessibilityIdentifier(AXID.HUD.deleteSelected)
-                            .help(AppStrings.deleteSelectedHelp(in: lang))
-                            .disabled(batchDisabled)
-                        }
-                    }
-
-                    Spacer(minLength: 6)
-
-                    let hostLabel = AppStrings.conversationHostLabel(in: lang)
-                    let launchEnabled = !(coordinator.checkedCardIDs.isEmpty || coordinator.isLaunchingConversation)
-                    Picker("", selection: Binding(
-                        get: { coordinator.effectiveConversationHost },
-                        set: { coordinator.conversationHost = $0 }
-                    )) {
-                        ForEach(ConversationHost.allCases, id: \.self) { host in
-                            Text(host.displayName).tag(host)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .labelsHidden()
-                    .accessibilityLabel(hostLabel)
-                    .accessibilityIdentifier(AXID.HUD.conversationHost)
-                    .disabled(coordinator.isLaunchingConversation || coordinator.activeConversationHost != nil)
-
-                    Button {
-                        onCommand(.launchConversation)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(coordinator.conversationActionTitle)
-                            Text("⌘↵")
-                        }
-                    }
-                    .buttonStyle(RewindLaunchButtonStyle())
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .accessibilityLabel(coordinator.conversationActionTitle)
-                    .accessibilityIdentifier(AXID.HUD.launch)
-                    .accessibilityValue(
-                        AXID.SemanticValue.hudLaunch(
-                            enabled: launchEnabled,
-                            selectedCount: coordinator.checkedCardIDs.count,
-                            host: coordinator.effectiveConversationHost
-                        )
-                    )
-                    .disabled(!launchEnabled)
-                }
-
-                Text(AppStrings.paletteShortcutBarHint(in: lang))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier(AXID.HUD.shortcutBar)
+                updateList()
+                updateInspector()
+                rows.append(panes)
             }
+            rows += footer()
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.HUD.root)
-        .accessibilityValue(
-            AXID.SemanticValue.hudRoot(
-                section: coordinator.hudSection,
-                filter: coordinator.statusFilter,
-                selectedCount: coordinator.checkedCardIDs.count,
-                host: coordinator.effectiveConversationHost,
-                cardCount: visibleCardCount
-            )
-        )
-        .environment(\.locale, lang.locale)
-        .padding(.top, 22)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
-        .frame(minWidth: QuickPeekHUDPanel.minimumSize.width, minHeight: QuickPeekHUDPanel.minimumSize.height)
-        .onChange(of: focusModel.searchFocusToken) { _, _ in
-            if coordinator.conversationDraft == nil,
-               coordinator.placePicker == nil,
-               !focusModel.isShowingCreatePlace {
-                isSearchFocused = true
+        column.display(rows)
+        if let id = activeInspectorCard?.id {
+            if detailID != id {
+                detailID = id
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, detailID == id else { return }
+                    coordinator.ensureHUDCardDetailLoaded(id: id)
+                }
             }
-        }
-        .task(id: activeInspectorCard?.id) {
-            if let id = activeInspectorCard?.id {
-                coordinator.ensureHUDCardDetailLoaded(id: id)
-            }
-        }
-        .onKeyPress(.space) {
-            guard !isSearchFocused,
-                  !focusModel.isEditingInspectorMetadata,
-                  !focusModel.isShowingCreatePlace,
-                  !WorkspaceKeyInput.isEditingTextInput(responder: NSApp.keyWindow?.firstResponder),
-                  coordinator.conversationDraft == nil,
-                  coordinator.placePicker == nil else {
-                return .ignored
-            }
-            coordinator.toggleFocusedCardCheck()
-            return .handled
-        }
+        } else { detailID = nil }
     }
 
-    @ViewBuilder
-    private var leftListPane: some View {
-        let showCardList = coordinator.isHUDSearching
-            || coordinator.hudSection == .hot
-            || coordinator.hudSection == .allHistory
-        if showCardList {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    ForEach(StatusFilter.allCases, id: \.self) { filter in
-                        Button(filter.label(in: lang)) { coordinator.statusFilter = filter }
-                            .rewindButtonRole(.toolbar)
-                            .font(.system(size: 11, weight: coordinator.statusFilter == filter ? .semibold : .regular))
-                            .foregroundStyle(coordinator.statusFilter == filter ? Color.accentColor : Color.secondary)
-                            .accessibilityAddTraits(coordinator.statusFilter == filter ? .isSelected : [])
-                            .accessibilityIdentifier(AXID.HUD.filter(filter))
-                    }
-                    Spacer()
-                }
+    private func toolbar() -> NSView {
+        let command = onCommand
+        let title = ShortcutAction.captureSelection.title(in: lang)
+        let capture = RewindButton(title + "  " + shortcuts.hint(for: .captureSelection), id: ID.capture,
+                                   role: .secondary, symbol: "plus.viewfinder", help: shortcuts.instruction(for: .captureSelection)) {
+            command(.captureSelection)
+        }
+        capture.setAccessibilityLabel(title)
+        return NSStackView.row([
+            RewindUI.symbol("clock.arrow.circlepath"), RewindUI.label("Coding Rewind", size: 13.5, weight: .semibold),
+            NSView.spring(), capture,
+            RewindUI.icon("arrow.clockwise", AppStrings.syncNow(in: lang), ID.refresh,
+                          help: AppStrings.syncNowHelp(in: lang)) { command(.refreshHotStream) },
+            RewindUI.icon("gearshape", AppStrings.settingsLabel(in: lang), ID.settings,
+                          help: AppStrings.settingsShortcutHelp(in: lang)) { command(.openSettings) },
+            RewindUI.icon("xmark", AppStrings.closeHUDLabel(in: lang), ID.close,
+                          help: AppStrings.closeHUDHelp(in: lang), action: onClose)
+        ], spacing: 9)
+    }
 
-                if coordinator.filteredCards.isEmpty {
-                    emptyStateView
-                } else {
-                    let focusedID = activeInspectorCard?.id
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(coordinator.filteredCards) { card in
-                                    cardRow(card, isFocused: card.id == focusedID)
-                                        .id(card.id)
-                                }
-                            }
-                            .padding(.trailing, 2)
-                        }
-                        .onChange(of: focusedID) { _, newID in
-                            if let newID {
-                                proxy.scrollTo(newID)
-                            }
-                        }
-                    }
-                }
+    private func controls() -> [NSView] {
+        let c = coordinator
+        search.configure(AppStrings.paletteSearchPlaceholder(in: lang), id: ID.search,
+                         label: AppStrings.searchAccessibilityLabel(in: lang))
+        search.font = .systemFont(ofSize: 13)
+        search.reflect(c.searchText)
+        var tools: [NSView] = [RewindUI.symbol("magnifyingglass"), search]
+        if c.isHUDSearching {
+            tools.append(RewindUI.caption(AppStrings.paletteSearchAllHistoryBadge(count: c.filteredCards.count, in: lang)))
+            tools.append(RewindUI.icon("xmark.circle.fill", AppStrings.paletteSearchClearLabel(in: lang),
+                                       ID.searchClear) { c.searchText = "" })
+        } else { tools.append(RewindUI.caption("⌘K")) }
+        searchRow.display(tools)
+        let model = focusModel
+        sections.update(coordinator: c, language: lang, isCreatingPlace: model.isShowingCreatePlace) { [onRequestKeyFocus] in
+            c.closePlacePicker()
+            model.isShowingCreatePlace.toggle()
+            if model.isShowingCreatePlace { onRequestKeyFocus() }
+        }
+        var rows: [NSView] = [searchRow, sections]
+        if model.isShowingCreatePlace {
+            let form = create ?? HUDQuickCreatePlaceView()
+            create = form
+            form.update(coordinator: c, language: lang) { model.isShowingCreatePlace = false }
+            rows.append(form)
+        } else { create = nil }
+        if c.placePicker != nil {
+            let form = picker ?? HUDPlacePickerView()
+            picker = form
+            form.update(coordinator: c, language: lang)
+            rows.append(form)
+        } else { picker = nil }
+        return rows
+    }
+
+    private func updateList() {
+        let c = coordinator
+        var headers: [NSView] = []
+        let target: String?
+        var focused: NSView?
+        list.clearRows()
+        if c.isHUDSearching || c.hudSection == .hot || c.hudSection == .allHistory {
+            let filters = NSStackView.row()
+            for filter in StatusFilter.allCases {
+                let button = RewindButton(filter.label(in: lang), id: ID.filter(filter)) { c.statusFilter = filter }
+                button.select(c.statusFilter == filter)
+                button.contentTintColor = c.statusFilter == filter ? .controlAccentColor : .secondaryLabelColor
+                filters.addArrangedSubview(button)
+            }
+            filters.addArrangedSubview(NSView.spring())
+            headers.append(filters)
+            target = activeInspectorCard?.id
+            if c.filteredCards.isEmpty { list.appendRow(emptyState()) }
+            for card in c.filteredCards {
+                let row = cardRow(card, isFocused: card.id == target)
+                list.appendRow(row)
+                if card.id == target { focused = row }
             }
         } else {
-            browseList
-        }
-    }
-
-    @ViewBuilder
-    private var rightInspectorPane: some View {
-        if let inspectedCard = activeInspectorCard {
-            Pass1Bridge(HUDCardInspectorView(), fill: true) {
-                $0.update(
-                    card: inspectedCard,
-                    detailState: coordinator.cardDetailState(for: inspectedCard.id),
-                    language: lang,
-                    isLocked: coordinator.isCardLocked(inspectedCard.id),
-                    showsCloseButton: coordinator.inspectedCardID != nil,
-                    placeTitle: coordinator.placeTitle(for:),
-                    actions: HUDCardInspectorActions(
-                        host: .live(coordinator: coordinator),
-                        copyText: { coordinator.copyClipText(inspectedCard.verbatimText) },
-                        sourceAction: { coordinator.performSourceAction(for: inspectedCard) },
-                        exportOriginal: {
-                            Task { await coordinator.exportOriginal(clipID: inspectedCard.id) }
-                        },
-                        retry: { coordinator.reloadCardDetail(id: inspectedCard.id) },
-                        close: { coordinator.closeCardPreview() },
-                        updateMetadata: { patch in
-                            let targetID = inspectedCard.id
-                            Task { @MainActor in
-                                _ = await coordinator.updateSnippetMetadata(id: targetID, patch: patch)
-                            }
-                        },
-                        editingMetadataChanged: { isEditing in
-                            guard focusModel.isEditingInspectorMetadata != isEditing else { return }
-                            focusModel.isEditingInspectorMetadata = isEditing
-                            if isEditing {
-                                isSearchFocused = false
-                                onRequestKeyFocus()
-                            } else {
-                                onResignTextInput()
-                            }
-                        }
-                    )
-                )
+            if case .place(let ref) = c.hudSection {
+                headers.append(NSStackView.row([
+                    RewindButton(AppStrings.backToMapButton(in: lang), id: ID.placeBack) { c.hudSection = .map },
+                    RewindUI.label(c.placeTitle(for: ref), weight: .semibold), RewindUI.caption("#" + ref.tag)
+                ]))
             }
-            .id(inspectedCard.id)
-        } else {
-            VStack(spacing: 8) {
-                Image(systemName: "text.magnifyingglass")
-                    .font(.system(size: 24))
-                    .foregroundStyle(.secondary.opacity(0.6))
-                Text(AppStrings.paletteEmptyInspectorText(in: lang))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 260)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(Color.primary.opacity(0.03))
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var browseList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if case .place(let ref) = coordinator.hudSection {
-                HStack(spacing: 6) {
-                    Button(AppStrings.backToMapButton(in: lang)) { coordinator.hudSection = .map }
-                        .rewindButtonRole(.toolbar)
-                        .font(.system(size: 11))
-                        .accessibilityIdentifier(AXID.HUD.placeBack)
-                    Text(coordinator.placeTitle(for: ref))
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text("#\(ref.tag)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            let records = coordinator.browseRecords
-            if records.isEmpty {
-                Text(AppStrings.browseEmpty(coordinator.hudSection, in: lang))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                let targetID = coordinator.placeTargetID
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(records) { record in
-                                Pass1Bridge(HUDRecordRowView()) {
-                                    $0.update(
-                                        record: record,
-                                        isFocused: record.id == targetID,
-                                        placeTitle: coordinator.placeTitle(for:),
-                                        language: lang,
-                                        onFocus: { coordinator.focusHUDCard(id: record.id) },
-                                        onRemovePlace: { ref in
-                                            Task { @MainActor in await coordinator.removePlace(ref, from: record.id) }
-                                        }
-                                    )
-                                }
-                                .id(record.id)
-                            }
-                        }
-                        .padding(.trailing, 2)
-                    }
-                    .onChange(of: targetID) { _, newID in
-                        if let newID {
-                            proxy.scrollTo(newID)
-                        }
-                    }
-                }
+            target = c.placeTargetID
+            if c.browseRecords.isEmpty { list.appendRow(RewindUI.label(AppStrings.browseEmpty(c.hudSection, in: lang), lines: 0)) }
+            for record in c.browseRecords {
+                let row = HUDRecordRowView()
+                row.update(record: record, isFocused: record.id == target, placeTitle: c.placeTitle(for:), language: lang,
+                           onFocus: { c.focusHUDCard(id: record.id) },
+                           onRemovePlace: { ref in Task { await c.removePlace(ref, from: record.id) } })
+                list.appendRow(row)
+                if record.id == target { focused = row }
             }
         }
-    }
-
-    private var emptyStateView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Spacer(minLength: 16)
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.blue)
-                Text(AppStrings.emptyStateHeading(isAllCardsEmpty: coordinator.cards.isEmpty && (coordinator.libraryRecords ?? []).isEmpty, in: lang))
-                    .font(.system(size: 12.5, weight: .semibold))
+        left.display(headers + [scroll])
+        if focusedID != target, let focused {
+            DispatchQueue.main.async { [weak focused] in
+                guard let focused else { return }
+                focused.window?.layoutIfNeeded()
+                focused.scrollToVisible(focused.bounds)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Text("• \(shortcuts.instruction(for: .captureSelection))")
-                Text(
-                    AppStrings.emptyBulletToggleAndLaunch(
-                        toggleInstruction: shortcuts.instruction(for: .toggleHUD),
-                        in: lang
-                    )
-                )
-                Text(AppStrings.emptyBulletMemosAndOffline(in: lang))
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                Button(AppStrings.settingsShortcutHelp(in: lang)) { onCommand(.openSettings) }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.HUD.emptySettings)
-                if !coordinator.cards.isEmpty || !(coordinator.libraryRecords ?? []).isEmpty {
-                    Button(AppStrings.clearFiltersButton(in: lang)) {
-                        coordinator.searchText = ""
-                        coordinator.statusFilter = .all
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .font(.system(size: 11))
-                    .accessibilityIdentifier(AXID.HUD.emptyClearFilters)
-                }
-            }
-            .padding(.top, 2)
-            Spacer(minLength: 16)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        focusedID = target
     }
 
-    private func cardRow(_ card: RewindCard, isFocused: Bool) -> some View {
+    private func emptyState() -> NSView {
+        let c = coordinator
+        let empty = c.cards.isEmpty && (c.libraryRecords ?? []).isEmpty
+        let buttons = NSStackView.row([
+            RewindButton(AppStrings.settingsShortcutHelp(in: lang), id: ID.emptySettings, role: .secondary) {
+                [onCommand] in onCommand(.openSettings)
+            }
+        ])
+        if !empty {
+            buttons.addArrangedSubview(RewindButton(AppStrings.clearFiltersButton(in: lang), id: ID.emptyClearFilters) {
+                c.searchText = ""
+                c.statusFilter = .all
+            })
+        }
+        buttons.addArrangedSubview(NSView.spring())
+        return NSStackView.column([
+            NSStackView.row([RewindUI.symbol("sparkles.rectangle.stack"),
+                RewindUI.label(AppStrings.emptyStateHeading(isAllCardsEmpty: empty, in: lang), weight: .semibold, lines: 0)]),
+            RewindUI.label("• " + shortcuts.instruction(for: .captureSelection), lines: 0),
+            RewindUI.label(AppStrings.emptyBulletToggleAndLaunch(toggleInstruction: shortcuts.instruction(for: .toggleHUD), in: lang), lines: 0),
+            RewindUI.label(AppStrings.emptyBulletMemosAndOffline(in: lang), lines: 0), buttons
+        ]).surface(inset: 12)
+    }
+
+    private func updateInspector() {
+        guard let card = activeInspectorCard else {
+            inspector = nil
+            right.install(NSStackView.column([NSView.spring(), RewindUI.symbol("text.magnifyingglass", size: 24),
+                RewindUI.label(AppStrings.paletteEmptyInspectorText(in: lang), color: .secondaryLabelColor, lines: 0),
+                NSView.spring()]).surface())
+            return
+        }
+        let c = coordinator
+        let view = inspector ?? HUDCardInspectorView()
+        if inspector == nil { right.install(view); inspector = view }
+        view.update(card: card, detailState: c.cardDetailState(for: card.id), language: lang,
+                    isLocked: c.isCardLocked(card.id), showsCloseButton: c.inspectedCardID != nil,
+                    placeTitle: c.placeTitle(for:), actions: HUDCardInspectorActions(
+            host: .live(coordinator: c),
+            copyText: { c.copyClipText(card.verbatimText) },
+            sourceAction: { c.performSourceAction(for: card) },
+            exportOriginal: { Task { await c.exportOriginal(clipID: card.id) } },
+            retry: { c.reloadCardDetail(id: card.id) },
+            close: { c.closeCardPreview() },
+            updateMetadata: { patch in Task { _ = await c.updateSnippetMetadata(id: card.id, patch: patch) } },
+            editingMetadataChanged: { [focusModel, onRequestKeyFocus, onResignTextInput] editing in
+                guard focusModel.isEditingInspectorMetadata != editing else { return }
+                focusModel.isEditingInspectorMetadata = editing
+                if editing { onRequestKeyFocus() } else { onResignTextInput() }
+            }))
+    }
+
+    private func footer() -> [NSView] {
+        let c = coordinator
+        let host = c.effectiveConversationHost
+        var rows: [NSView] = []
+        if c.canEndUnarchivedConversation {
+            rows.append(RewindButton(AppStrings.keepClipsSkipArchiveButton(in: lang), id: ID.handoffSkipArchive,
+                                     role: .secondary) { c.endUnarchivedConversation() })
+        }
+        if c.canEndUnconfirmedConversation {
+            rows.append(RewindButton(AppStrings.clearUnconfirmedButton(hostName: host.displayName, in: lang),
+                                     id: ID.handoffClearUnconfirmed, role: .secondary) { c.endUnconfirmedConversation() })
+        }
+        if let pending = c.pendingDeleteConfirmation {
+            let message = AppStrings.deleteConfirmationMessage(count: pending.cardIDs.count,
+                                                                allOfflinePending: pending.allOfflinePending, in: lang)
+            rows.append(RewindUI.deleteBar(message, coordinator: c, bar: ID.confirmDeleteBar,
+                                           cancel: ID.confirmDeleteCancel, confirm: ID.confirmDeleteConfirm))
+        }
+        let count = c.checkedCardIDs.count
+        let toggle = RewindToggle(AppStrings.archiveOnLaunchTitle(for: host, in: lang), c.markSynthesizedOnLaunch,
+                                  id: ID.archiveOnLaunch) { c.markSynthesizedOnLaunch = $0 }
+        toggle.setAccessibilityHelp(AppStrings.archiveOnLaunchHelp(for: host, in: lang))
+        let row = NSStackView.row([RewindUI.caption(AppStrings.selectedCountText(count: count, in: lang)), toggle])
+        let ids = c.checkedActionableCardIDs
+        if !ids.isEmpty {
+            let enabled = !c.isMutatingCards && !ids.contains(where: c.isCardLocked)
+            row.addArrangedSubview(RewindButton(AppStrings.archiveSelectedShortButton(in: lang), id: ID.archiveSelected,
+                role: .secondary, help: AppStrings.archiveSelectedHelp(in: lang)) {
+                    Task { await c.archiveCards(ids: c.checkedActionableCardIDs) }
+                }.enabled(enabled))
+            row.addArrangedSubview(RewindButton(AppStrings.deleteSelectedShortButton(in: lang), id: ID.deleteSelected,
+                role: .secondary, help: AppStrings.deleteSelectedHelp(in: lang)) { [weak self] in
+                    self?.requestDeleteCards(ids: c.checkedActionableCardIDs, bypassConfirmation: isOptionKeyHeld())
+                }.enabled(enabled))
+        }
+        row.addArrangedSubview(NSView.spring())
+        row.addArrangedSubview(RewindPicker(ConversationHost.allCases, selected: host, id: ID.conversationHost,
+            label: AppStrings.conversationHostLabel(in: lang), title: { $0.displayName }) {
+                c.conversationHost = $0
+            }.enabled(!c.isLaunchingConversation && c.activeConversationHost == nil))
+        let enabled = count > 0 && !c.isLaunchingConversation
+        let launch = RewindButton(c.conversationActionTitle + "  ⌘↵", id: ID.launch, role: .primary) {
+            [onCommand] in onCommand(.launchConversation)
+        }
+        launch.setAccessibilityLabel(c.conversationActionTitle)
+        launch.setAccessibilityValue(AXID.SemanticValue.hudLaunch(enabled: enabled, selectedCount: count, host: host))
+        row.addArrangedSubview(launch.enabled(enabled))
+        rows += [RewindUI.divider(), row, RewindUI.caption(AppStrings.paletteShortcutBarHint(in: lang)).identified(ID.shortcutBar)]
+        return rows
+    }
+
+    private func cardRow(_ card: RewindCard, isFocused: Bool) -> NSView {
         let checked = coordinator.checkedCardIDs.contains(card.id)
         let isInspected = coordinator.inspectedCardID == card.id || isFocused
         let isLocked = coordinator.isCardLocked(card.id)
         let isPendingDelete = coordinator.pendingDeleteConfirmation?.cardIDs.contains(card.id) == true
+        let coordinator = self.coordinator
         return HUDCardRowView(
             card: card,
             isChecked: checked,
@@ -1141,7 +798,10 @@ public struct QuickPeekHUDRootView: View {
                     coordinator.focusedCardID = card.id
                     coordinator.toggleCheck(for: card.id)
                 },
-                togglePreview: { coordinator.toggleCardPreview(id: card.id) },
+                togglePreview: { [weak self] in
+                    coordinator.toggleCardPreview(id: card.id)
+                    self?.observation.refresh()
+                },
                 copyText: { coordinator.copyClipText(card.verbatimText) },
                 sourceAction: { coordinator.performSourceAction(for: card) },
                 archive: {
@@ -1149,11 +809,11 @@ public struct QuickPeekHUDRootView: View {
                         await coordinator.archiveCards(ids: [card.id])
                     }
                 },
-                delete: { bypass in
-                    requestDeleteCards(ids: [card.id], bypassConfirmation: bypass)
+                delete: { [weak self] bypass in
+                    self?.requestDeleteCards(ids: [card.id], bypassConfirmation: bypass)
                 }
             )
-        )
+        ).makeView()
     }
 }
 
@@ -1172,7 +832,7 @@ private struct HUDCardRowActions {
 }
 
 @MainActor
-private struct HUDCardRowView: View {
+private struct HUDCardRowView {
     let card: RewindCard
     let isChecked: Bool
     let isFocused: Bool
@@ -1183,180 +843,90 @@ private struct HUDCardRowView: View {
     let language: AppLanguage
     let actions: HUDCardRowActions
 
-    @State private var isHovered = false
-
-    var body: some View {
-        let backgroundColor: Color = isPendingDelete
-            ? Color.red.opacity(0.10)
-            : (isChecked
-                ? Color.accentColor.opacity(0.12)
-                : (isFocused ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor)))
-        let actionOpacity = (isHovered || isChecked || isFocused || isPendingDelete) ? 0.95 : 0.55
-
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Button(action: actions.toggleSelect) {
-                    Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(isChecked ? Color.accentColor : .secondary)
-                }
-                .rewindButtonRole(.toolbar)
-                .focusEffectDisabled()
-
-                Circle()
-                    .fill(card.status == .ready ? Color.green : Color.orange)
-                    .frame(width: 5, height: 5)
-                    .accessibilityHidden(true)
-
-                Text("#\(card.sourcePlatform)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                if card.isOfflinePending {
-                    Text(AppStrings.pendingSyncBadge(in: language))
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 2)
-
-                HStack(spacing: 3) {
-                    Button(action: actions.togglePreview) {
-                        Text(AppStrings.contextPreviewButton(in: language))
-                            .font(.system(size: 9.5, weight: isInspected ? .semibold : .regular))
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .contentShape(Rectangle())
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .foregroundStyle(isInspected ? Color.accentColor : Color.secondary)
-                    .opacity(isInspected ? 1.0 : actionOpacity)
-                    .accessibilityAddTraits(isInspected ? [.isSelected] : [])
-                    .accessibilityIdentifier(AXID.HUD.cardPreview(card.id))
-                    .help(AppStrings.contextPreviewHelp(isInspected: isInspected, in: language))
-
-                    if let locator = card.sourceLocator {
-                        Button(AppStrings.sourceActionButton(for: locator, in: language), action: actions.sourceAction)
-                            .rewindButtonRole(.toolbar)
-                            .focusEffectDisabled()
-                            .font(.system(size: 9.5))
-                            .lineLimit(1)
-                            .accessibilityIdentifier(AXID.HUD.cardSource(card.id))
-                    }
-
-                    Button(action: actions.archive) {
-                        Image(systemName: "archivebox")
-                            .font(.system(size: 10.5))
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .foregroundStyle(Color.secondary)
-                    .opacity(actionOpacity)
-                    .accessibilityIdentifier(AXID.HUD.cardArchive(card.id))
-                    .accessibilityLabel(AppStrings.archiveClipLabel(in: language))
-                    .help(AppStrings.archiveClipHelp(in: language))
-                    .disabled(isLocked || isMutating)
-
-                    Button {
-                        actions.delete(isOptionKeyHeld())
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10.5))
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .rewindButtonRole(.toolbar)
-                    .focusEffectDisabled()
-                    .foregroundStyle((isHovered || isPendingDelete) ? Color.red : Color.secondary)
-                    .opacity(actionOpacity)
-                    .accessibilityIdentifier(AXID.HUD.cardDelete(card.id))
-                    .accessibilityLabel(AppStrings.deleteClipLabel(in: language))
-                    .help(AppStrings.deleteClipHelp(in: language))
-                    .disabled(isLocked || isMutating)
-                }
-            }
-
-            if let title = card.title, !title.isEmpty {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-            }
-
-            Pass1Bridge(HUDPlaceChipStrip()) {
-                $0.update(
-                    snippetID: card.id,
-                    refs: card.places,
-                    namespace: .hud,
-                    title: actions.placeTitle,
-                    language: language,
-                    onRemove: actions.removePlace
-                )
-            }
-
-            Text(card.verbatimText)
-                .font(card.verbatimText.contains("```") ? .system(size: 11, design: .monospaced) : .system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineSpacing(1.5)
-                .lineLimit(2)
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(backgroundColor))
-        .overlay(alignment: .leading) {
-            if let color = card.color {
-                Rectangle()
-                    .fill(color.displayColor)
-                    .frame(width: 3)
+    func makeView() -> NSView {
+        typealias ID = AXID.HUD
+        let toggle = RewindButton("", symbol: isChecked ? "checkmark.square.fill" : "square", action: actions.toggleSelect)
+        toggle.imagePosition = .imageOnly
+        toggle.setAccessibilitySelected(isChecked)
+        let header = NSStackView.row([toggle, RewindUI.symbol("circle.fill", size: 5, color: card.status == .ready ? .systemGreen : .systemOrange),
+                                      RewindUI.caption("#" + card.sourcePlatform)], spacing: 4)
+        if card.isOfflinePending { header.addArrangedSubview(RewindUI.label(AppStrings.pendingSyncBadge(in: language), size: 9, color: .systemOrange)) }
+        header.addArrangedSubview(NSView.spring())
+        let preview = RewindButton(AppStrings.contextPreviewButton(in: language), id: ID.cardPreview(card.id),
+                                   help: AppStrings.contextPreviewHelp(isInspected: isInspected, in: language), action: actions.togglePreview)
+        preview.select(isInspected)
+        preview.contentTintColor = isInspected ? .controlAccentColor : .secondaryLabelColor
+        header.addArrangedSubview(preview)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(RewindMenuItem(AppStrings.toggleContextMenu(isInspected: isInspected, in: language), action: actions.togglePreview))
+        menu.addItem(RewindMenuItem(AppStrings.copyClipTextMenu(in: language), action: actions.copyText))
+        if let locator = card.sourceLocator {
+            let title = AppStrings.sourceActionButton(for: locator, in: language)
+            header.addArrangedSubview(RewindButton(title, id: ID.cardSource(card.id), action: actions.sourceAction))
+            menu.addItem(RewindMenuItem(title, action: actions.sourceAction))
+            if case .antigravitySession = locator {
+                menu.addItem(RewindMenuItem(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity))
+            } else if case .dshSession(let sessionID) = locator {
+                menu.addItem(RewindMenuItem(AppStrings.copySessionIDButton(in: language)) { actions.host.copySessionID(sessionID) })
+                menu.addItem(RewindMenuItem(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH))
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            if isPendingDelete {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.red.opacity(0.65), lineWidth: 1)
-            } else if isFocused {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1)
-            }
+        let enabled = !isLocked && !isMutating
+        let archiveTitle = AppStrings.archiveClipLabel(in: language)
+        let archive = RewindUI.icon("archivebox", archiveTitle, ID.cardArchive(card.id),
+                                    help: AppStrings.archiveClipHelp(in: language), action: actions.archive)
+        let delete = RewindUI.icon("trash", AppStrings.deleteClipLabel(in: language), ID.cardDelete(card.id),
+                                   help: AppStrings.deleteClipHelp(in: language)) { actions.delete(isOptionKeyHeld()) }
+        header.addArrangedSubview(archive.enabled(enabled))
+        header.addArrangedSubview(delete.enabled(enabled))
+        menu.addItem(RewindMenuItem(archiveTitle, enabled: enabled, action: actions.archive))
+        menu.addItem(.separator())
+        menu.addItem(RewindMenuItem(AppStrings.deleteClipMenuEllipsis(in: language), enabled: enabled) { actions.delete(false) })
+        let lines = NSStackView.column([header], spacing: 4)
+        if let title = card.title, !title.isEmpty { lines.appendRow(RewindUI.label(title, size: 12.5, weight: .semibold)) }
+        if !card.places.isEmpty {
+            let chips = HUDPlaceChipStrip()
+            chips.update(snippetID: card.id, refs: card.places, namespace: .hud, title: actions.placeTitle,
+                         language: language, onRemove: actions.removePlace)
+            lines.appendRow(chips)
         }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.HUD.card(card.id))
-        .accessibilityAddTraits(isChecked ? [.isSelected] : [])
-        .onTapGesture {
-            actions.focusCard()
+        let body = RewindUI.label(card.verbatimText, color: .secondaryLabelColor, lines: 2)
+        if card.verbatimText.contains("```") { body.font = .monospacedSystemFont(ofSize: 11, weight: .regular) }
+        lines.appendRow(body)
+        let view = ClipSurface().identified(ID.card(card.id), role: .group)
+        view.setAccessibilitySelected(isChecked)
+        view.menu = menu
+        view.clicked = actions.focusCard
+        let color: NSColor = isPendingDelete ? .systemRed : isChecked || isFocused ? .controlAccentColor : .controlBackgroundColor
+        let box = lines.surface(color, opacity: isPendingDelete || isChecked || isFocused ? 0.11 : 1)
+        if isFocused || isPendingDelete { box.borderColor = color.withAlphaComponent(0.6) }
+        view.install(box)
+        if let tint = card.color?.tint {
+            view.addStripe(tint)
         }
-        .onHover { isHovered = $0 }
-        .contextMenu {
-            Button(AppStrings.toggleContextMenu(isInspected: isInspected, in: language), action: actions.togglePreview)
-
-            Button(AppStrings.copyClipTextMenu(in: language), action: actions.copyText)
-
-            if let locator = card.sourceLocator {
-                Button(AppStrings.sourceActionButton(for: locator, in: language), action: actions.sourceAction)
-                if case .antigravitySession = locator {
-                    Button(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity)
-                } else if case .dshSession(let sessionID) = locator {
-                    Button(AppStrings.copySessionIDButton(in: language)) {
-                        actions.host.copySessionID(sessionID)
-                    }
-                    Button(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH)
-                }
-            }
-
-            Button(AppStrings.archiveClipLabel(in: language), action: actions.archive)
-                .disabled(isLocked || isMutating)
-
-            Divider()
-
-            Button(AppStrings.deleteClipMenuEllipsis(in: language), role: .destructive) {
-                actions.delete(false)
-            }
-            .disabled(isLocked || isMutating)
+        view.hover = { hovering in
+            archive.alphaValue = hovering || isFocused || isPendingDelete || isChecked ? 1 : 0.55
+            delete.alphaValue = archive.alphaValue
+            delete.contentTintColor = hovering || isPendingDelete ? .systemRed : .secondaryLabelColor
         }
+        view.hover?(false)
+        return view
+    }
+}
+
+extension RewindUI {
+    static func deleteBar(_ message: String, coordinator c: AppCoordinator,
+                          bar: String, cancel: String, confirm: String) -> NSView {
+        let button = RewindButton(AppStrings.confirmDeleteButton(in: c.language), id: confirm, role: .primary) {
+            Task { await c.confirmPendingDelete() }
+        }
+        button.accent = .systemRed
+        return NSStackView.row([
+            symbol("exclamationmark.triangle.fill", color: .systemRed), label(message, lines: 0), NSView.spring(),
+            RewindButton(AppStrings.cancelButton(in: c.language), id: cancel, role: .secondary) { c.cancelDeleteConfirmation() },
+            button.enabled(!c.isMutatingCards)
+        ]).surface(.systemRed, opacity: 0.10).identified(bar, role: .group)
     }
 }
 

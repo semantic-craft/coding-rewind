@@ -1,394 +1,201 @@
 // SPDX-License-Identifier: MIT
 
+import AppKit
 import CodingRewindCore
-import SwiftUI
 
-extension View {
-    func librarySurface(cornerRadius: CGFloat = 8, fillOpacity: Double = 0.045, borderOpacity: Double = 0) -> some View {
-        background(RoundedRectangle(cornerRadius: cornerRadius).fill(Color.primary.opacity(fillOpacity)))
-            .overlay {
-                if borderOpacity > 0 {
-                    RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Color.primary.opacity(borderOpacity), lineWidth: 1)
-                }
-            }
-    }
-}
+extension LibraryContext {
+    private typealias ID = AXID.Library
 
-@MainActor
-struct LibraryClipSourceBadge: View {
-    let source: CaptureSourceKind?
-    let platform: String
-    let language: AppLanguage
-
-    private var symbolName: String {
-        switch source {
-        case .geminiWeb: return "sparkles"
-        case .antigravity: return "bolt.horizontal.circle"
-        case .chatGPTApp: return "bubble.left.and.bubble.right"
-        case .x: return "at"
-        case nil: return "doc.text"
+    func source(_ kind: CaptureSourceKind?, _ platform: String) -> NSView {
+        let symbol: String = switch kind {
+        case .geminiWeb: "sparkles"
+        case .antigravity: "bolt.horizontal.circle"
+        case .chatGPTApp: "bubble.left.and.bubble.right"
+        case .x: "at"
+        case nil: "doc.text"
         }
+        return NSStackView.row([RewindUI.symbol(symbol, size: 10),
+            RewindUI.caption(AppStrings.librarySourceDisplayName(source: kind, platform: platform, in: lang))], spacing: 3)
     }
 
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbolName).font(.system(size: 10, weight: .semibold))
-            Text(AppStrings.librarySourceDisplayName(source: source, platform: platform, in: language))
-                .font(.system(size: 10.5, weight: .medium)).lineLimit(1)
-        }
-        .foregroundStyle(.secondary)
-
+    func role(_ role: SnippetRole, id: String) -> NSView {
+        let name = AppStrings.snippetRoleName(role, in: lang)
+        return NSStackView.row([RewindUI.symbol(role.symbolName, size: 10, color: role.tint),
+            RewindUI.label(name, size: 10, weight: .medium, color: role.tint)], spacing: 3)
+            .identified(id, label: name, role: .group)
     }
-}
 
-@MainActor
-struct LibraryBentoGridView: View {
-    let projection: LibraryWorkspaceProjection
-    let scope: LibraryScope
-    let checkedIDs: Set<String>
-    let focusedID: String?
-    let lockedIDs: Set<String>
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
+    func excerpt(_ item: LibraryClipItem, lines: Int) -> NSTextField {
+        let preview = lines > 0 && !item.codePreviewLines.isEmpty ? item.codePreviewLines : item.verbatimMarkdown
+        let label = RewindUI.label(preview, size: 12, lines: lines, selectable: lines == 0)
+        if item.isCodeDominant { label.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular) }
+        return label
+    }
 
-    private let columns = [GridItem(.adaptive(minimum: 278, maximum: 540), spacing: 14)]
+    func card(_ item: LibraryClipItem, id: String, content: NSView) -> ClipSurface {
+        let view = ClipSurface().identified(id, role: .group)
+        let checked = coordinator.checkedCardIDs.contains(item.id)
+        let box = content.surface(checked ? .controlAccentColor : .textBackgroundColor,
+                                  opacity: checked ? 0.09 : 1, radius: 10, inset: 11)
+        box.borderColor = focused == item.id ? .controlAccentColor : .separatorColor
+        view.install(box)
+        view.clicked = { [coordinator] in Task { await coordinator.handleLibraryIntent(.focusClip(item.id)) } }
+        if let tint = item.color?.tint { view.addStripe(tint) }
+        return view
+    }
 
-    var body: some View {
-        if projection.visibleItems.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: scope == .tensions ? "checkmark.circle" : "tray").font(.system(size: 28)).foregroundStyle(.secondary)
-                Text(scope == .tensions ? AppStrings.libraryEmptyTensionsHint(in: language) : AppStrings.libraryEmptyScopeTitle(in: language))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    func tensionHeader(_ tension: KnowledgeTension, reading: Bool) -> NSView {
+        let id = tension.id
+        let related = tension.relatedTitles.first ?? ""
+        let title = tension.primaryTitle + (related.isEmpty ? "" : " ↔ " + related)
+        let kind = AppStrings.libraryTensionKindTitle(tension.kind, in: lang)
+        let label = kind + "  " + title
+        let row = NSStackView.row()
+        if reading {
+            row.addArrangedSubview(RewindUI.label(label, weight: .medium, color: tension.kind.tint, lines: 2))
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if scope == .unplacedInbox {
-                        LibraryTriageBannerView(
-                            progress: projection.triageProgress,
-                            inspectedItem: projection.inspectedItem,
-                            language: language,
-                            onIntent: onIntent
-                        )
-                    } else if scope == .tensions && !projection.tensions.isEmpty {
-                        LibraryTensionsBannerView(
-                            tensions: projection.tensions,
-                            focusedID: focusedID,
-                            language: language,
-                            onIntent: onIntent
-                        )
-                    }
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(projection.visibleItems) { item in
-                            LibraryBentoCardView(
-                                item: item,
-                                isInbox: scope == .unplacedInbox,
-                                isChecked: checkedIDs.contains(item.id),
-                                isFocused: focusedID == item.id || (focusedID == nil && projection.inspectedItem?.id == item.id),
-                                isLocked: lockedIDs.contains(item.id),
-                                placeTitle: placeTitle,
-                                language: language,
-                                onIntent: onIntent
-                            )
-                        }
-                    }
-                }
-                .padding(16)
-            }
+            let focus = button(label, ID.tensionFocus(id), .focusClip(tension.primaryClipID), symbol: tension.kind.symbolName)
+            focus.contentTintColor = tension.kind.tint
+            focus.select(focused == tension.primaryClipID)
+            row.addArrangedSubview(focus)
         }
+        row.addArrangedSubview(NSView.spring())
+        if tension.involvedClipIDs.count >= 2 {
+            row.addArrangedSubview(button(AppStrings.libraryCompareButton(in: lang),
+                reading ? ID.readingStripTensionCompare(id) : ID.tensionCompare(id), .openCompareBench(tension.involvedClipIDs)))
+        }
+        if tension.kind == .supersededActive || tension.kind == .answeredOpenQuestion {
+            row.addArrangedSubview(button(AppStrings.libraryArchiveButton(in: lang),
+                reading ? ID.readingStripTensionArchive(id) : ID.tensionArchive(id), .archiveClips([tension.primaryClipID]))
+                .enabled(!reading || !coordinator.lockedConversationCardIDs.contains(tension.primaryClipID)))
+        }
+        row.addArrangedSubview(button(AppStrings.libraryTensionSendToChatButton(in: lang),
+            reading ? ID.readingStripTensionChat(id) : ID.tensionChat(id), .stageAndOpenHandoff(clipIDs: tension.involvedClipIDs)))
+        return row
+    }
+
+    func emptyState() -> NSView {
+        let tensions = coordinator.libraryScope == .tensions
+        let hint = tensions ? AppStrings.libraryEmptyTensionsHint(in: lang) : AppStrings.libraryEmptyScopeTitle(in: lang)
+        return NSStackView.column([RewindUI.symbol(tensions ? "checkmark.circle" : "tray", size: 26),
+                                   RewindUI.label(hint, color: .secondaryLabelColor, lines: 0)]).padded(24)
     }
 }
 
-@MainActor
-private struct LibraryTriageBannerView: View {
-    let progress: TriageProgressSnapshot
-    let inspectedItem: LibraryClipItem?
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
+final class LibraryBentoGridView: RewindView {
+    private typealias ID = AXID.Library
+    private let document = NSStackView.column(spacing: 14)
+    private let grid = NSStackView.column(spacing: 14)
+    private var cards: [NSView] = []
+    private var columns = 0
 
-    var body: some View {
-        let total = max(progress.remainingUnplacedCount + progress.triagedInSessionCount, 1)
-        let ratio = min(max(Double(progress.triagedInSessionCount) / Double(total), 0), 1)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Text(AppStrings.libraryTriageHeadline(remaining: progress.remainingUnplacedCount, triaged: progress.triagedInSessionCount, in: language))
-                    .font(.system(size: 12.5, weight: .semibold))
-                Spacer(minLength: 8)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.10)).frame(width: 110, height: 6)
-                    Capsule().fill(Color.accentColor).frame(width: max(6, 110 * ratio), height: 6)
-                }
-            }
-            if let item = inspectedItem {
-                HStack(spacing: 6) {
-                    ForEach(Array(item.suggestedPlaces.prefix(3).enumerated()), id: \.element) { index, candidate in
-                        Button {
-                            onIntent(.acceptSuggestedPlaces(clipID: item.id, refs: [candidate.place.ref], advanceFocus: false))
-                        } label: {
-                            Text("[\(index + 1)] \(candidate.place.title) · \(AppStrings.librarySuggestionReason(candidate.reason, in: language))")
-                                .font(.system(size: 11, weight: .medium)).lineLimit(1)
-                        }
-                        .rewindButtonRole(.secondary)
-                        .accessibilityIdentifier(AXID.Library.triageSuggest(index))
-                    }
-                    Spacer(minLength: 4)
-                    if let first = item.suggestedPlaces.first {
-                        Button(AppStrings.libraryAcceptAndNextButton(in: language)) {
-                            onIntent(.acceptSuggestedPlaces(clipID: item.id, refs: [first.place.ref], advanceFocus: true))
-                        }
-                        .rewindButtonRole(.primary).controlSize(.small)
-                        .accessibilityIdentifier(AXID.Library.triageAcceptNext)
-                    }
-                    Button(AppStrings.libraryChoosePlaceButton(in: language)) {
-                        onIntent(.openPlacePicker(clipIDs: [item.id]))
-                    }
-                    .rewindButtonRole(.secondary)
-                    .accessibilityIdentifier(AXID.Library.triageOpenPicker)
-                }
-            }
+    func update(_ context: LibraryContext) {
+        if subviews.isEmpty { install(NSScrollView.scrolling(document.padded(3))) }
+        let p = context.projection
+        document.clearRows()
+        cards = []
+        grid.clearRows()
+        guard !p.visibleItems.isEmpty else { document.appendRow(context.emptyState()); return }
+        if context.coordinator.libraryScope == .unplacedInbox {
+            document.appendRow(triage(context))
+        } else if context.coordinator.libraryScope == .tensions && !p.tensions.isEmpty {
+            let banner = NSStackView.column([RewindUI.caption(AppStrings.libraryTensionsBannerHeadline(p.tensions.count, in: context.lang))])
+            for tension in p.tensions.prefix(8) { banner.appendRow(context.tensionHeader(tension, reading: false)) }
+            document.appendRow(banner.surface(.systemOrange, opacity: 0.07).identified(ID.tensionsBanner, role: .group))
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.08)))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.triageBanner)
-    }
-}
-
-@MainActor
-private struct LibraryTensionsBannerView: View {
-    let tensions: [KnowledgeTension]
-    let focusedID: String?
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "bolt.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x06 / 255.0))
-                Text(AppStrings.libraryTensionsBannerHeadline(tensions.count, in: language))
-                    .font(.system(size: 12.5, weight: .semibold))
-                Spacer(minLength: 4)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(tensions.prefix(8)) { tension in
-                    let isSelected = focusedID == tension.primaryClipID
-                    HStack(alignment: .center, spacing: 8) {
-                        Button {
-                            onIntent(.focusClip(tension.primaryClipID))
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: tension.kind.symbolName)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(tension.kind.displayColor)
-                                Text(AppStrings.libraryTensionKindTitle(tension.kind, in: language))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(tension.kind.displayColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(tension.kind.displayColor.opacity(0.14)))
-                                Text(tensionTitle(tension))
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .rewindButtonRole(.toolbar)
-                        .focusEffectDisabled()
-                        .accessibilityIdentifier(AXID.Library.tensionFocus(tension.id))
-
-                        if tension.involvedClipIDs.count >= 2 {
-                            Button(AppStrings.libraryCompareButton(in: language)) {
-                                onIntent(.openCompareBench(tension.involvedClipIDs))
-                            }
-                            .rewindButtonRole(.secondary)
-                            .controlSize(.mini)
-                            .accessibilityIdentifier(AXID.Library.tensionCompare(tension.id))
-                        }
-                        if tension.kind == .supersededActive || tension.kind == .answeredOpenQuestion {
-                            Button(AppStrings.libraryArchiveButton(in: language)) {
-                                onIntent(.archiveClips([tension.primaryClipID]))
-                            }
-                            .rewindButtonRole(.secondary)
-                            .controlSize(.mini)
-                            .accessibilityIdentifier(AXID.Library.tensionArchive(tension.id))
-                        }
-                        Button(AppStrings.libraryTensionSendToChatButton(in: language)) {
-                            onIntent(.stageAndOpenHandoff(clipIDs: tension.involvedClipIDs))
-                        }
-                        .rewindButtonRole(.secondary)
-                        .controlSize(.mini)
-                        .accessibilityIdentifier(AXID.Library.tensionChat(tension.id))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(isSelected ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor).opacity(0.75))
-                    )
-                }
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.08)))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color(red: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0).opacity(0.24), lineWidth: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.tensionsBanner)
+        cards = p.visibleItems.map { card($0, context) }
+        document.appendRow(grid)
+        columns = 0
+        arrange()
     }
 
-    private func tensionTitle(_ tension: KnowledgeTension) -> String {
-        if let firstRelated = tension.relatedTitles.first, !firstRelated.isEmpty {
-            return "\(tension.primaryTitle) ↔ \(firstRelated)"
-        }
-        return tension.primaryTitle
+    override func layout() {
+        super.layout()
+        arrange()
     }
-}
 
-@MainActor
-private struct LibraryBentoCardView: View {
-    let item: LibraryClipItem
-    let isInbox: Bool
-    let isChecked: Bool
-    let isFocused: Bool
-    let isLocked: Bool
-    let placeTitle: (PlaceRef) -> String
-    let language: AppLanguage
-    let onIntent: @MainActor (LibraryUserIntent) -> Void
-
-    var body: some View {
-        let previewText = item.codePreviewLines.isEmpty ? item.verbatimMarkdown : item.codePreviewLines
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Button { onIntent(.toggleChecked(item.id)) } label: {
-                    Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 13)).foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
-                }
-                .rewindButtonRole(.toolbar).focusEffectDisabled().disabled(isLocked)
-                .accessibilityIdentifier(AXID.Library.cardCheck(item.id))
-
-                Text(item.title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private func arrange() {
+        let count = max(1, Int((bounds.width + 8) / 292))
+        guard columns != count, !cards.isEmpty else { return }
+        columns = count
+        grid.clearRows()
+        for start in stride(from: 0, to: cards.count, by: columns) {
+            let row = NSStackView.row(spacing: 14)
+            row.alignment = .top
+            row.distribution = .fillEqually
+            for index in start..<(start + columns) {
+                let view = index < cards.count ? cards[index] : NSView.spring()
+                view.removeFromSuperview()
+                row.addArrangedSubview(view)
             }
-            if let eyebrow = item.precedingPromptEyebrow, !eyebrow.isEmpty {
-                Label(eyebrow, systemImage: "text.bubble")
-                    .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
-            }
-            if item.isCodeDominant {
-                Text(previewText).font(.system(size: 12, design: .monospaced)).lineSpacing(2).lineLimit(6)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(8).librarySurface()
-            } else {
-                Text(previewText).font(.system(size: 12)).lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            grid.appendRow(row)
+        }
+    }
 
-            Divider()
-            HStack(spacing: 6) {
-                LibraryClipSourceBadge(source: item.source, platform: item.sourcePlatform, language: language)
-                if let role = item.role {
-                    HStack(spacing: 3) {
-                        Image(systemName: role.symbolName).font(.system(size: 9, weight: .semibold))
-                        Text(AppStrings.snippetRoleName(role, in: language)).font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(role.displayColor)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(role.displayColor.opacity(0.13)))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier(AXID.Library.cardRole(item.id))
-                }
-                if !item.resolvedLinks.isEmpty {
-                    HStack(spacing: 3) {
-                        Image(systemName: "link").font(.system(size: 9, weight: .semibold))
-                        Text("\(item.resolvedLinks.count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.06)))
-                }
-                if let slot = item.hitSlot {
-                    Text(AppStrings.libraryHitSlotBadge(slot, in: language))
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                }
-                if item.isQueuedOffline {
-                    Text(AppStrings.pendingSyncBadge(in: language)).font(.system(size: 10, weight: .medium)).foregroundStyle(.orange)
-                }
-                Spacer(minLength: 4)
-                Text(item.createdAt, format: .dateTime.month().day().hour().minute())
-                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+    private func triage(_ context: LibraryContext) -> NSView {
+        let lang = context.lang
+        let progress = context.projection.triageProgress
+        let done = progress.triagedInSessionCount
+        let remaining = progress.remainingUnplacedCount
+        let bar = NSProgressIndicator()
+        bar.isIndeterminate = false
+        bar.maxValue = 1
+        bar.doubleValue = min(1, max(0, Double(done) / Double(max(1, remaining + done))))
+        let heading = AppStrings.libraryTriageHeadline(remaining: remaining, triaged: done, in: lang)
+        let column = NSStackView.column([NSStackView.row([RewindUI.caption(heading), NSView.spring(), bar.sized(width: 110)])])
+        if let item = context.projection.inspectedItem {
+            let row = NSStackView.row()
+            for (index, candidate) in item.suggestedPlaces.prefix(3).enumerated() {
+                let title = "[\(index + 1)] \(candidate.place.title) · \(AppStrings.librarySuggestionReason(candidate.reason, in: lang))"
+                row.addArrangedSubview(context.button(title, ID.triageSuggest(index),
+                    .acceptSuggestedPlaces(clipID: item.id, refs: [candidate.place.ref], advanceFocus: false), role: .chip))
             }
+            if let first = item.suggestedPlaces.first {
+                row.addArrangedSubview(context.button(AppStrings.libraryAcceptAndNextButton(in: lang), ID.triageAcceptNext,
+                    .acceptSuggestedPlaces(clipID: item.id, refs: [first.place.ref], advanceFocus: true), role: .secondary))
+            }
+            row.addArrangedSubview(context.button(AppStrings.libraryChoosePlaceButton(in: lang), ID.triageOpenPicker,
+                                                  .openPlacePicker(clipIDs: [item.id])))
+            column.appendRow(NSScrollView.scrolling(row, horizontal: true))
+        }
+        return column.surface(.controlAccentColor, opacity: 0.08).identified(ID.triageBanner, role: .group)
+    }
 
-            HStack(spacing: 6) {
-                if !item.places.isEmpty {
-                    Pass1Bridge(HUDPlaceChipStrip()) {
-                        $0.update(
-                            snippetID: item.id,
-                            refs: item.places,
-                            namespace: .libraryCard,
-                            title: placeTitle,
-                            language: language
-                        ) { ref in
-                            onIntent(.removePlace(clipID: item.id, ref: ref))
-                        }
-                    }
-                } else if isInbox && !item.suggestedPlaces.isEmpty {
-                    ForEach(item.suggestedPlaces.prefix(2), id: \.self) { candidate in
-                        Button("+ \(candidate.place.title)") {
-                            onIntent(.acceptSuggestedPlaces(clipID: item.id, refs: [candidate.place.ref], advanceFocus: false))
-                        }
-                        .rewindButtonRole(.toolbar).focusEffectDisabled()
-                        .font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.10)))
-                        .accessibilityIdentifier(AXID.Library.cardSuggest(item.id, tag: candidate.place.ref.tag))
-                    }
-                }
-                Spacer(minLength: 4)
-                Button(AppStrings.libraryChoosePlaceButton(in: language)) {
-                    onIntent(.openPlacePicker(clipIDs: [item.id]))
-                }
-                .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11)).foregroundStyle(.secondary)
-                .accessibilityIdentifier(AXID.Library.cardChoosePlace(item.id))
-
-                Button(item.status == .synthesized ? AppStrings.libraryUnarchiveButton(in: language) : AppStrings.libraryArchiveButton(in: language)) {
-                    onIntent(item.status == .synthesized ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
-                }
-                .rewindButtonRole(.toolbar).focusEffectDisabled().font(.system(size: 11)).foregroundStyle(.secondary).disabled(isLocked)
-                .accessibilityIdentifier(AXID.Library.cardArchive(item.id))
+    private func card(_ item: LibraryClipItem, _ context: LibraryContext) -> NSView {
+        let lang = context.lang
+        let lines = NSStackView.column([NSStackView.row([context.check(item, ID.cardCheck(item.id)),
+            RewindUI.label(item.title, size: 13, weight: .semibold, lines: 2)])])
+        if let prompt = item.precedingPromptEyebrow, !prompt.isEmpty {
+            lines.appendRow(RewindUI.label(prompt, color: .secondaryLabelColor, lines: 2))
+        }
+        lines.appendRow(context.excerpt(item, lines: item.isCodeDominant ? 6 : 4))
+        let badges = NSStackView.row([context.source(item.source, item.sourcePlatform)])
+        if let role = item.role { badges.addArrangedSubview(context.role(role, id: ID.cardRole(item.id))) }
+        if !item.resolvedLinks.isEmpty {
+            badges.addArrangedSubview(RewindUI.symbol("link", size: 10))
+            badges.addArrangedSubview(RewindUI.caption(String(item.resolvedLinks.count)))
+        }
+        if let slot = item.hitSlot { badges.addArrangedSubview(RewindUI.caption(AppStrings.libraryHitSlotBadge(slot, in: lang))) }
+        if item.isQueuedOffline { badges.addArrangedSubview(RewindUI.caption(AppStrings.pendingSyncBadge(in: lang))) }
+        badges.addArrangedSubview(NSView.spring())
+        badges.addArrangedSubview(RewindUI.caption(item.createdAt.formatted(.dateTime.month().day().hour().minute().locale(lang.locale))))
+        lines.appendRow(badges)
+        if !item.places.isEmpty { lines.appendRow(context.chips(item)) }
+        let row = NSStackView.row()
+        if item.places.isEmpty && context.coordinator.libraryScope == .unplacedInbox {
+            for candidate in item.suggestedPlaces.prefix(2) {
+                row.addArrangedSubview(context.button("+ " + candidate.place.title, ID.cardSuggest(item.id, tag: candidate.place.ref.tag),
+                    .acceptSuggestedPlaces(clipID: item.id, refs: [candidate.place.ref], advanceFocus: false), role: .chip))
             }
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 11).fill(isChecked ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor)))
-        .overlay(alignment: .leading) {
-            if let color = item.color {
-                Rectangle()
-                    .fill(color.displayColor)
-                    .frame(width: 3)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 11))
-        .overlay {
-            RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(isFocused ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: isFocused ? 1.5 : 1)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { onIntent(.focusClip(item.id)) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AXID.Library.card(item.id))
+        row.addArrangedSubview(NSView.spring())
+        row.addArrangedSubview(context.button(AppStrings.libraryChoosePlaceButton(in: lang), ID.cardChoosePlace(item.id),
+                                              .openPlacePicker(clipIDs: [item.id])))
+        let archived = item.status == .synthesized
+        row.addArrangedSubview(context.button(archived ? AppStrings.libraryUnarchiveButton(in: lang) : AppStrings.libraryArchiveButton(in: lang),
+            ID.cardArchive(item.id), archived ? .unarchiveClips([item.id]) : .archiveClips([item.id]))
+            .enabled(!context.coordinator.lockedConversationCardIDs.contains(item.id)))
+        lines.appendRow(row)
+        return context.card(item, id: ID.card(item.id), content: lines)
     }
 }

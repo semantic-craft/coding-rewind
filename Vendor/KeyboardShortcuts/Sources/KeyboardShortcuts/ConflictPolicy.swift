@@ -1,5 +1,7 @@
 #if os(macOS)
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 import SwiftUI
+#endif
 
 extension KeyboardShortcuts {
 	/**
@@ -77,6 +79,7 @@ extension KeyboardShortcuts {
 	}
 }
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 extension EnvironmentValues {
 	@Entry
 	var keyboardShortcutsConflictPolicy = KeyboardShortcuts.ConflictPolicy.default
@@ -98,4 +101,5 @@ extension View {
 		environment(\.keyboardShortcutsConflictPolicy, policy)
 	}
 }
+#endif
 #endif

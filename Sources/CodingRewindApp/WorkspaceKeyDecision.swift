@@ -36,10 +36,10 @@ package enum WorkspaceKeyInput {
     }
 
     @MainActor
-    package static func resignHostedFirstResponderIfNeeded(in window: NSWindow, hostingView: NSView?) {
-        guard let hostingView,
+    package static func resignContentFirstResponderIfNeeded(in window: NSWindow, contentRoot: NSView?) {
+        guard let contentRoot,
               let responder = window.firstResponder as? NSView,
-              responder.isDescendant(of: hostingView) else {
+              responder.isDescendant(of: contentRoot) else {
             return
         }
         if !window.makeFirstResponder(nil) {
@@ -94,20 +94,6 @@ package enum WorkspaceKeyInput {
             }
         }
         return nil
-    }
-
-    @MainActor
-    @discardableResult
-    static func focusSearchTextField(in window: NSWindow, container: NSView?, selectAll: Bool = false) -> Bool {
-        guard let container else { return false }
-        let field = findEditableTextField(in: container, matchingIdentifier: AXID.HUD.search)
-            ?? findEditableTextField(in: container)
-        guard let field else { return false }
-        let focused = window.makeFirstResponder(field)
-        if focused, selectAll, let editor = field.currentEditor() {
-            editor.selectAll(nil)
-        }
-        return focused
     }
 }
 

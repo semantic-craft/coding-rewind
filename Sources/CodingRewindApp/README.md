@@ -1,7 +1,7 @@
 # CodingRewindApp (`Sources/CodingRewindApp`)
 
 ## Overview
-Native macOS 14+ AppKit + SwiftUI desktop application (`CodingRewindApp`) implementing the `NSApplicationDelegate` lifecycle, menu bar status item (`NSStatusItem` + `NSMenu` + `StatusTextTray` popover), non-activating 72-hour frosted Quick Peek HUD (`QuickPeekHUDPanel`), Quick Capture modal (`QuickCapturePanel` with file/screenshot OCR/PDF derivation), selection capture and floating stash capsule (`MacOSSelection`, `SelectionPopupController`, `HostAccessibilityTree`, `NativeChatCapture`), global shortcuts (`AppShortcuts`), Settings window (`SettingsViews`), login item management (`LoginItemController`), signed self-updater (`AppUpdater`), and the three-column Library window (`./Library/README.md`).
+Native macOS 14+ AppKit desktop application (`CodingRewindApp`) implementing the `NSApplicationDelegate` lifecycle, menu bar status item (`NSStatusItem` + `NSMenu` + `StatusTextTray` popover), non-activating 72-hour frosted Quick Peek HUD (`QuickPeekHUDPanel`), Quick Capture modal (`QuickCapturePanel` with file/screenshot OCR/PDF derivation), selection capture and floating stash capsule (`MacOSSelection`, `SelectionPopupController`, `HostAccessibilityTree`, `NativeChatCapture`), global shortcuts (`AppShortcuts`), Settings window (`SettingsViews`), login item management (`LoginItemController`), signed self-updater (`AppUpdater`), and the three-column Library window (`./Library/README.md`).
 
 ## Interface
 - Child package:

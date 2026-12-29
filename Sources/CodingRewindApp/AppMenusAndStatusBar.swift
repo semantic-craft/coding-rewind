@@ -3,7 +3,6 @@
 import AppKit
 import CodingRewindCore
 import KeyboardShortcuts
-import SwiftUI
 
 public enum AppCommand: Equatable, Sendable {
     case toggleHUD
@@ -699,7 +698,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
                 window?.close()
             }
         )
-        window.contentView = NSHostingView(rootView: rootView)
+        window.contentView = rootView
         window.setContentSize(SettingsLayout.contentSize)
         super.init(window: window)
         window.delegate = self

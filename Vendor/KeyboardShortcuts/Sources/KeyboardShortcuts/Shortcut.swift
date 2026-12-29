@@ -1,7 +1,9 @@
 #if os(macOS)
 import AppKit
 import Carbon.HIToolbox
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 import SwiftUI
+#endif
 
 extension KeyboardShortcuts {
 	/**
@@ -447,6 +449,7 @@ extension SpecialKey {
 		}
 	}
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 	@available(macOS 11.0, *)
 	fileprivate var swiftUIKeyEquivalent: SwiftUI.KeyEquivalent? {
 		switch self {
@@ -562,6 +565,7 @@ extension SpecialKey {
 			nil
 		}
 	}
+#endif
 
 	fileprivate var appKitMenuItemKeyEquivalent: Character? {
 		switch self {
@@ -777,6 +781,7 @@ extension KeyboardShortcuts.Shortcut: CustomStringConvertible {
 	}
 }
 
+#if !KEYBOARD_SHORTCUTS_APPKIT_ONLY
 extension KeyboardShortcuts.Shortcut {
 	/**
 	Converts this shortcut to a SwiftUI `KeyboardShortcut`.
@@ -815,4 +820,5 @@ extension KeyboardShortcuts.Shortcut {
 		return nil
 	}
 }
+#endif
 #endif

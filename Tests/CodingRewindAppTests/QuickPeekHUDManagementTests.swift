@@ -586,7 +586,7 @@ extension AppShortcutsTests {
         #expect(!harness.coordinator.hotCache.loadCards().contains(where: { $0.id == "rw-card-2" }))
     }
 
-    @Test func quickPeekHUDTwoStepEscapePreservesPanelAndThenUnmountsHostingView() async throws {
+    @Test func quickPeekHUDTwoStepEscapePreservesPanelAndThenUnmountsNativeView() async throws {
         let harness = try HUDManagementHarness.make()
         defer { harness.tearDown() }
 

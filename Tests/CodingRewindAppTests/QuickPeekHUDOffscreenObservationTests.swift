@@ -361,7 +361,7 @@ extension AppShortcutsTests {
         #expect(!harness.panel.viewsNeedDisplay)
     }
 
-    @Test func quickPeekHUDUnmountsAndDeallocatesHostingViewAcrossAllDismissPaths() async throws {
+    @Test func quickPeekHUDUnmountsAndDeallocatesNativeViewAcrossAllDismissPaths() async throws {
         let harness = try HUDOffscreenHarness.make()
         defer { harness.tearDown() }
 
@@ -481,6 +481,16 @@ extension AppShortcutsTests {
         #expect(hasAccessibilityText(AppStrings.searchAccessibilityLabel(in: .en), in: harness.panel))
 
         let mountedBeforeResize = try #require(harness.panel.contentView?.subviews.first)
+        func findInspector(in view: NSView) -> HUDCardInspectorView? {
+            if let inspector = view as? HUDCardInspectorView { return inspector }
+            for child in view.subviews {
+                if let inspector = findInspector(in: child) { return inspector }
+            }
+            return nil
+        }
+        let inspector = try #require(findInspector(in: mountedBeforeResize))
+        let originalWidth = inspector.bounds.width
+        #expect(originalWidth > mountedBeforeResize.bounds.width / 2)
         harness.panel.setFrame(
             NSRect(origin: harness.panel.frame.origin, size: NSSize(width: 840, height: 600)),
             display: true
@@ -488,6 +498,7 @@ extension AppShortcutsTests {
         drainHUDRunLoop(0.02)
         #expect(harness.panel.frame.size == NSSize(width: 840, height: 600))
 
+        #expect(inspector.bounds.width > originalWidth)
         harness.panel.presentNonActivating()
         drainHUDRunLoop(0.02)
         #expect(harness.panel.contentView?.subviews.first === mountedBeforeResize)

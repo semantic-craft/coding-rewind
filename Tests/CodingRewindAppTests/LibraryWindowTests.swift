@@ -4,7 +4,6 @@ import AppKit
 import CodingRewindCore
 import Foundation
 import os
-import SwiftUI
 import Testing
 @testable import CodingRewindApp
 @testable import KeyboardShortcuts
@@ -685,7 +684,7 @@ extension AppShortcutsTests {
             try await settleLibraryLoop()
             #expect(harness.controller.isContentMounted == true)
             #expect(window.isVisible)
-            #expect(window.contentView is NSHostingView<LibrarySplitRootView>)
+            #expect(window.contentView is LibrarySplitRootView)
             #expect(!(window.firstResponder is NSTextView))
             #expect(window.firstResponder == nil || window.firstResponder === window)
 
@@ -957,7 +956,7 @@ extension AppShortcutsTests {
             #expect(window.isVisible)
         }
 
-        @Test("Miniaturize and NSApplication hide unmount SwiftUI content, while deminiaturize and unhide remount")
+        @Test("Miniaturize and NSApplication hide unmount native content, while deminiaturize and unhide remount")
         func miniaturizeAndHideUnmountContent() async throws {
             let seeded = try makeSeededServer()
             let harness = try makeHarness(server: seeded.server, language: .en)
@@ -1531,6 +1530,41 @@ extension AppShortcutsTests {
             #expect(pressLibraryAXElement(identifier: "library.compareBench.close", in: window))
             #expect(try await waitForLibraryCondition {
                 !harness.coordinator.libraryProjection.compareBench.isActive
+            })
+        }
+
+        @Test("Return advances from the synthesis title and submits a link rationale")
+        func compareBenchReturnKey() async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+
+            await harness.coordinator.refreshLibraryWorkspace()
+            let ids = ["clip-hot-chatgpt", "clip-hot-gemini"]
+            await harness.coordinator.handleLibraryIntent(.openCompareBench(ids))
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            typealias ID = AXID.Library.CompareBench
+            func field(_ id: String) -> NSTextField? {
+                WorkspaceKeyInput.findEditableTextField(in: root, matchingIdentifier: id)
+            }
+            let enter = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 36, characters: "\r")
+            let title = try #require(field(ID.synthTitle))
+            #expect(window.makeFirstResponder(title))
+            window.sendEvent(enter)
+            let body = try #require(field(ID.synthBody))
+            #expect(body.currentEditor() != nil)
+
+            #expect(pressLibraryAXElement(identifier: ID.tabLinks, in: window))
+            try await settleLibraryLoop()
+            let reason = try #require(field(ID.linkRationale))
+            #expect(window.makeFirstResponder(reason))
+            reason.setAccessibilityValue("Return key test")
+            window.sendEvent(enter)
+            #expect(try await waitForLibraryCondition {
+                seeded.server.memoContent(id: ids[0])?.contains("Return key test") == true
             })
         }
 
