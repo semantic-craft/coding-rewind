@@ -5,6 +5,20 @@ import lint_invariants as lint
 
 
 class AppKitGuardTests(unittest.TestCase):
+    def test_conditional_escaped_and_hosted_swiftui(self):
+        source = """#if canImport(SwiftUI)
+import `SwiftUI`
+let host: UIHostingController<Content>
+#endif
+// #if canImport(SwiftUI)
+import SwiftUIHelpers
+"""
+        self.assertEqual(list(lint.appkit_violations(source)), [
+            (1, "canImport(SwiftUI)"),
+            (2, "import `SwiftUI`"),
+            (3, "UIHostingController"),
+        ])
+
     def test_imports_across_swift_comments(self):
         source = """// import SwiftUI
 import /* native */ SwiftUI

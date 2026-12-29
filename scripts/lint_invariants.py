@@ -71,7 +71,9 @@ class LineIndex:
 
 
 SWIFTUI_RE = re.compile(
-    r"\bimport\s+(?:[A-Za-z_]\w*\s+)*SwiftUI(?:\.[A-Za-z_]\w*)?\b|NSHostingView|NSHostingController"
+    r"\bimport\s+(?:[A-Za-z_]\w*\s+)*(?:SwiftUI\b|`SwiftUI`)(?:\.[A-Za-z_]\w*)?"
+    r"|\bcanImport\s*\(\s*(?:SwiftUI\b|`SwiftUI`)\s*\)"
+    r"|NSHostingView|NSHostingController|UIHostingController"
 )
 SWIFT_TOKEN = re.compile(r'//[^\r\n]*|/\*|#*(?:"""|")|[()]')
 BLOCK_DELIMITER = re.compile(r"/\*|\*/")

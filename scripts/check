@@ -35,7 +35,7 @@ from scripts.lint_invariants import appkit_violations
 
 root = pathlib.Path.cwd()
 res = subprocess.run(
-    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "Sources", "Tests", "Vendor", "scripts", "deploy", "extensions", "dsh-plugin", "antigravity-pane", "verification", ".claude-plugin", ".codex-plugin", "skills", "docs/chrome-web-store", "docs/chrome-web-store-privacy.md"],
+    ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "Package.swift", "Sources", "Tests", "Vendor", "scripts", "deploy", "extensions", "dsh-plugin", "antigravity-pane", "verification", ".claude-plugin", ".codex-plugin", "skills", "docs/chrome-web-store", "docs/chrome-web-store-privacy.md"],
     capture_output=True,
     text=True,
     check=True,
@@ -85,7 +85,7 @@ for rel in files:
     vendor = rel.startswith("Vendor/")
     if vendor and not rel.endswith(".swift"):
         continue
-    appkit_only = vendor or rel.startswith(("Sources/", "Tests/"))
+    appkit_only = vendor or rel == "Package.swift" or rel.startswith(("Sources/", "Tests/"))
     if not appkit_only and ("node_modules" in rel_parts or "dist" in rel_parts):
         continue
     fpath = root / rel

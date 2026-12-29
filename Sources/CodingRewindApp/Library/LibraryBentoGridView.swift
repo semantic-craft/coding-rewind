@@ -33,15 +33,23 @@ extension LibraryContext {
     }
 
     func card(_ item: LibraryClipItem, id: String, content: NSView) -> ClipSurface {
+        framedCard(item, id: id, content: content).view
+    }
+
+    func updateCardStyle(_ box: NSBox, clipID: String) {
+        let checked = coordinator.checkedCardIDs.contains(clipID)
+        box.fillColor = checked ? NSColor.controlAccentColor.withAlphaComponent(0.09) : .textBackgroundColor
+        box.borderColor = focused == clipID ? .controlAccentColor : .separatorColor
+    }
+
+    func framedCard(_ item: LibraryClipItem, id: String, content: NSView) -> (view: ClipSurface, box: NSBox) {
         let view = ClipSurface().identified(id, role: .group)
-        let checked = coordinator.checkedCardIDs.contains(item.id)
-        let box = content.surface(checked ? .controlAccentColor : .textBackgroundColor,
-                                  opacity: checked ? 0.09 : 1, radius: 10, inset: 11)
-        box.borderColor = focused == item.id ? .controlAccentColor : .separatorColor
+        let box = content.surface(radius: 10, inset: 11)
+        updateCardStyle(box, clipID: item.id)
         view.install(box)
         view.clicked = { [coordinator] in Task { await coordinator.handleLibraryIntent(.focusClip(item.id)) } }
         if let tint = item.color?.tint { view.addStripe(tint) }
-        return view
+        return (view, box)
     }
 
     func tensionHeader(_ tension: KnowledgeTension, reading: Bool) -> NSView {

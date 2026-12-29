@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 import AppKit
-import CodingRewindCore
 import Foundation
 import os
 import Testing
 @testable import CodingRewindApp
+@testable import CodingRewindCore
 @testable import KeyboardShortcuts
 
 private final class LibraryWindowMockURLProtocol: URLProtocol {
@@ -558,7 +558,10 @@ extension AppShortcutsTests {
             )
         }
 
-        private func makeSeededServer(now: Date = Date()) throws -> (
+        private func makeSeededServer(
+            now: Date = Date(),
+            chatExcerpt: String = "Hot ChatGPT excerpt inheriting session place."
+        ) throws -> (
             server: LibraryWindowMockServer,
             projectRef: PlaceRef,
             topicRef: PlaceRef
@@ -588,7 +591,7 @@ extension AppShortcutsTests {
                 ),
                 "clip-hot-chatgpt": MemoWireDTO(
                     name: "memos/clip-hot-chatgpt",
-                    content: "#rewind/ready #source/chatgpt\n\n> **Title:** ChatGPT Hot Unplaced\n> **Source:** [ChatGPT](https://chatgpt.com/c/sess-shared) · \(hotChatISO)\n\nHot ChatGPT excerpt inheriting session place.",
+                    content: "#rewind/ready #source/chatgpt\n\n> **Title:** ChatGPT Hot Unplaced\n> **Source:** [ChatGPT](https://chatgpt.com/c/sess-shared) · \(hotChatISO)\n\n\(chatExcerpt)",
                     createTime: hotChatISO
                 ),
                 "clip-hot-gemini": MemoWireDTO(
@@ -1481,6 +1484,127 @@ extension AppShortcutsTests {
             #expect(try await waitForLibraryCondition {
                 !harness.coordinator.libraryProjection.compareBench.isActive
             })
+        }
+
+        @Test("Pausing global shortcuts refreshes settings without ending recording")
+        func shortcutRecordingSurvivesRefresh() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            let root = SettingsRootView(coordinator: harness.coordinator,
+                appearance: AppAppearancePreferences(defaults: AppShortcutsTests.defaults, applyPolicy: { _ in true }),
+                shortcuts: harness.shortcuts, navigationModel: SettingsNavigationModel(selectedPage: .keyboard),
+                onCommand: { _ in }, onClose: {})
+            let window = NSWindow(contentRect: root.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = root
+            defer { window.contentView = nil }
+            try await settleLibraryLoop()
+            let recorder = try #require(root.control(KeyboardShortcuts.RecorderCocoa.self,
+                identifiedBy: AXID.Settings.shortcutRecorder(.captureSelection)))
+            let revision = harness.shortcuts.revision
+            try #require(window.makeFirstResponder(recorder))
+            try #require(KeyboardShortcuts.isPaused)
+            try await settleLibraryLoop()
+            #expect(harness.shortcuts.revision > revision)
+            #expect(KeyboardShortcuts.isPaused)
+            #expect(recorder.currentEditor() === window.firstResponder)
+        }
+
+        enum PickerChange: CaseIterable { case unmount, remap, reopen }
+
+        @Test("Place creation follows the original picker across unmount and remap", arguments: PickerChange.allCases)
+        func placeCreationSurvivesRefresh(change: PickerChange) async throws {
+            let seeded = try makeSeededServer()
+            let harness = try makeHarness(server: seeded.server)
+            defer { harness.tearDown() }
+            let coordinator = harness.coordinator
+            let target = "clip-hot-chatgpt"
+            await coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            try #require(coordinator.openPlacePicker(for: change == .remap ? "offline-id" : target))
+            coordinator.updatePlacePickerQuery("Orchard")
+            try await settleLibraryLoop()
+            let root = try #require(harness.controller.window?.contentView)
+            let create = try #require(root.control(RewindButton.self, identifiedBy: AXID.PlacePicker.create))
+            try #require(create.accessibilityPerformPress())
+            // Change state before the submitted task can resume on the main actor.
+            switch change {
+            case .remap:
+                coordinator.reconcileIDRemap(from: "offline-id", to: target)
+            case .unmount:
+                harness.controller.unmountContentIfNeeded()
+                #expect(create.window == nil)
+            case .reopen:
+                coordinator.closePlacePicker()
+                try #require(coordinator.openPlacePicker(for: target))
+                coordinator.updatePlacePickerQuery("Orchard")
+                #expect(try await waitForLibraryCondition { coordinator.activePlaces.contains { $0.title == "Orchard" } })
+                #expect(coordinator.placePicker?.targetID == target)
+                #expect(!headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
+                return
+            }
+            #expect(try await waitForLibraryCondition {
+                coordinator.currentPlaces(of: target).contains { $0.tag == "project/orchard" }
+            })
+            #expect(headerTags(from: seeded.server.memoContent(id: target)).contains("#project/orchard"))
+            #expect(coordinator.activePlaces.contains { $0.title == "Orchard" })
+            #expect(coordinator.placePicker == nil)
+        }
+
+        @Test("Compare bench retains selection and scroll offset through focus and Cmd+I", arguments: [2, 4])
+        func compareBenchPreservesReadingPosition(count: Int) async throws {
+            let excerpt = String(repeating: "Some text to compare.\n", count: 100)
+            let seeded = try makeSeededServer(chatExcerpt: excerpt)
+            let harness = try makeHarness(server: seeded.server, language: .en)
+            defer { harness.tearDown() }
+            let coordinator = harness.coordinator
+            await coordinator.refreshLibraryWorkspace()
+            let ids = ["clip-hot-chatgpt", "clip-hot-gemini", "clip-old-ag", "clip-old-gemini"]
+            await coordinator.handleLibraryIntent(.openCompareBench(Array(ids.prefix(count))))
+            try #require(coordinator.libraryProjection.compareBench.items.count == count)
+            harness.controller.presentAndFocus()
+            try await settleLibraryLoop()
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            func findExcerpt(_ view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isSelectable, field.stringValue.hasPrefix("Some text to compare.") {
+                    return field
+                }
+                for child in view.subviews {
+                    if let match = findExcerpt(child) { return match }
+                }
+                return nil
+            }
+            let field = try #require(findExcerpt(root))
+            let scroll = try #require(field.enclosingScrollView)
+            field.selectText(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            let selection = NSRange(location: 220, length: 9)
+            editor.setSelectedRange(selection)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
+            let offset = scroll.contentView.bounds.origin
+            try #require(offset.y > 0)
+            func expectReadingPosition() {
+                #expect(findExcerpt(root) === field)
+                #expect(field.enclosingScrollView === scroll)
+                #expect(field.currentEditor() === editor)
+                #expect(scroll.contentView.bounds.origin == offset)
+                #expect(editor.selectedRange() == selection)
+            }
+
+            await coordinator.handleLibraryIntent(.focusClip(ids[1]))
+            try await settleLibraryLoop()
+            #expect(coordinator.libraryProjection.inspectedItem?.id == ids[1])
+            expectReadingPosition()
+
+            let cmdI = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 34,
+                                               characters: "i", modifiers: [.command])
+            for _ in 0..<2 {
+                let wasOpen = coordinator.isLibraryInspectorPresented
+                try #require(window.performKeyEquivalent(with: cmdI))
+                try await settleLibraryLoop()
+                #expect(coordinator.isLibraryInspectorPresented != wasOpen)
+                expectReadingPosition()
+            }
         }
 
         @Test("Return advances from the synthesis title and submits a link rationale")

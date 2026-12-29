@@ -8,7 +8,16 @@ final class LibraryCompareBenchView: RewindView {
     private enum DrawerTab: String { case synthesis, links }
     private static let synthesisRoles: [SnippetRole] = [.claim, .decision, .question, .evidence]
 
+    private struct ColumnContent: Equatable {
+        let bench: LibraryCompareBenchProjection
+        let language: AppLanguage
+        let lockedIDs: Set<String>
+    }
+
     private let content = NSStackView.column()
+    private var renderedColumns: ColumnContent?
+    private var columnBoxes: [String: NSBox] = [:]
+    private let columnArea = RewindView()
     private let drawer = NSStackView.column()
     private let titleField = RewindField()
     private let bodyField = RewindField()
@@ -93,6 +102,20 @@ final class LibraryCompareBenchView: RewindView {
         header.addArrangedSubview(context.button(AppStrings.libraryCompareSendToChatButton(in: language), ID.handoff,
                                                 .stageAndOpenHandoff(clipIDs: benchItemIDs), role: .secondary))
         header.addArrangedSubview(context.button(AppStrings.libraryCompareCloseButton(in: language), ID.close, .closeCompareBench))
+        updateColumns()
+        content.display([header, columnArea, RewindUI.divider(), drawer])
+        renderDrawer()
+    }
+
+    private func updateColumns() {
+        // Leave the scroll views and AppKit field editor attached during focus and inspector changes.
+        let next = ColumnContent(bench: bench, language: language, lockedIDs: lockedIDs)
+        if renderedColumns == next {
+            for (id, box) in columnBoxes { context.updateCardStyle(box, clipID: id) }
+            return
+        }
+        renderedColumns = next
+        columnBoxes.removeAll()
         let columns = NSStackView.panes(bench.items.map(column))
         columns.distribution = .fillEqually
         let area: NSView
@@ -109,8 +132,7 @@ final class LibraryCompareBenchView: RewindView {
                 columns.widthAnchor.constraint(equalToConstant: CGFloat(bench.items.count) * 290)])
             area = scroll
         } else { area = columns }
-        content.display([header, area, RewindUI.divider(), drawer])
-        renderDrawer()
+        columnArea.install(area)
     }
 
     private func column(_ item: LibraryClipItem) -> NSView {
@@ -144,8 +166,10 @@ final class LibraryCompareBenchView: RewindView {
         }
         let date = item.createdAt.formatted(.dateTime.month().day().hour().minute().locale(language.locale))
         let source = NSStackView.row([context.source(item.source, item.sourcePlatform), NSView.spring(), RewindUI.caption(date)])
-        return context.card(item, id: ID.column(id), content: NSStackView.column([header, source, RewindUI.divider(),
-                                                                               NSScrollView.scrolling(text.padded(2))]))
+        let body = NSStackView.column([header, source, RewindUI.divider(), NSScrollView.scrolling(text.padded(2))])
+        let card = context.framedCard(item, id: ID.column(id), content: body)
+        columnBoxes[id] = card.box
+        return card.view
     }
 
     private func remove(_ link: LibraryBenchLink, id: String) -> NSView {

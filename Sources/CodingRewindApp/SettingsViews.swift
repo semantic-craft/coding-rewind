@@ -259,8 +259,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
     private var place: PlaceRef?
     private var includeContext = true
     private var enrichWithAI = true
-    private var recorders: [ShortcutAction: KeyboardShortcuts.RecorderCocoa] = [:]
-    private var recorderLanguage: AppLanguage?
+    private var shortcutRows: [ShortcutAction: ShortcutRow] = [:]
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -286,7 +285,6 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
                 }
             }
         }
-        if recorderLanguage != lang { recorders.removeAll(); recorderLanguage = lang }
         navigation.clearRows()
         navigation.setAccessibilityLabel(AppStrings.settingsCategoriesLabel(in: lang))
         for item in SettingsPage.allCases {
@@ -383,21 +381,41 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         ])
     }
 
-    private func shortcut(_ action: ShortcutAction) -> NSView {
-        let recorder = recorders[action] ?? KeyboardShortcuts.RecorderCocoa(for: action.name)
-        recorders[action] = recorder
-        recorder.validateShortcut = { [shortcuts] in shortcuts.validate($0, for: action) }
-        recorder.conflictPolicy = .init(systemShortcut: .block)
-        recorder.identified(ID.shortcutRecorder(action), label: action.title(in: lang))
-        let buttons = NSStackView.row([recorder,
-            RewindButton(AppStrings.restoreDefaultButton(in: lang), id: ID.shortcutRestoreDefault(action), role: .secondary) {
-                [shortcuts] in shortcuts.restoreDefault(for: action)
-            }])
-        if case .failed = shortcuts.state(for: action) {
-            buttons.addArrangedSubview(RewindButton(AppStrings.retryButton(in: lang), id: ID.shortcutRetry(action),
-                                                   role: .secondary) { [shortcuts] in shortcuts.retry(action) })
+    // Detaching a recorder, even briefly, ends the recording that triggered the refresh.
+    @MainActor
+    private final class ShortcutRow {
+        let view: NSView
+        let title = RewindUI.label("", size: 12, weight: .medium, lines: 0)
+        let status = RewindUI.label("", size: 11.5, color: .secondaryLabelColor, lines: 0)
+        let recorder: KeyboardShortcuts.RecorderCocoa
+        let restore: RewindButton
+        let retry: RewindButton
+
+        init(_ action: ShortcutAction, shortcuts: AppShortcuts) {
+            recorder = KeyboardShortcuts.RecorderCocoa(for: action.name)
+            recorder.validateShortcut = { shortcuts.validate($0, for: action) }
+            recorder.conflictPolicy = .init(systemShortcut: .block)
+            restore = RewindButton("", id: ID.shortcutRestoreDefault(action), role: .secondary) {
+                shortcuts.restoreDefault(for: action)
+            }
+            retry = RewindButton("", id: ID.shortcutRetry(action), role: .secondary) { shortcuts.retry(action) }
+            let labels = NSStackView.column([title, status], spacing: 3)
+            let buttons = NSStackView.row([recorder, restore, retry])
+            view = NSStackView.row([labels, NSView.spring(), buttons], spacing: 8).surface(opacity: 0.03, inset: 10)
         }
-        return row(action.title(in: lang), shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action), buttons)
+    }
+
+    private func shortcut(_ action: ShortcutAction) -> NSView {
+        let row = shortcutRows[action] ?? ShortcutRow(action, shortcuts: shortcuts)
+        shortcutRows[action] = row
+        row.title.stringValue = action.title(in: lang)
+        row.recorder.identified(ID.shortcutRecorder(action), label: row.title.stringValue)
+        row.status.stringValue = shortcuts.validationMessages[action] ?? shortcuts.statusText(for: action)
+        row.restore.title = AppStrings.restoreDefaultButton(in: lang)
+        row.retry.title = AppStrings.retryButton(in: lang)
+        if case .failed = shortcuts.state(for: action) { row.retry.isHidden = false }
+        else { row.retry.isHidden = true }
+        return row.view
     }
 
     private func capture() {

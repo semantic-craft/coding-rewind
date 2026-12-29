@@ -233,7 +233,6 @@ class PlaceForm: RewindView {
             do {
                 let place = try await coordinator.createPlace(kind: .project, title: name, aliases: names,
                                                               externalRef: ref.isEmpty ? nil : ref)
-                guard self?.window != nil else { return }
                 await success(coordinator, place)
             } catch {
                 guard let self else { return }
@@ -264,7 +263,8 @@ final class HUDQuickCreatePlaceView: PlaceForm {
             }
             submit.invoke = { [weak self] in
                 self?.create(refresh: { [weak self] in self?.refresh() }) { [weak self] coordinator, place in
-                    self?.cancel.invoke()
+                    guard let self, window != nil else { return }
+                    cancel.invoke()
                     await coordinator.showPlace(place.ref)
                 }
             }
@@ -369,7 +369,7 @@ final class HUDPlacePickerView: PlaceForm {
     private func choose(_ place: PlaceRecord) {
         guard !submitting, let coordinator, let picker = coordinator.placePicker else { return }
         Task {
-            guard coordinator.placePicker == picker else { return }
+            guard coordinator.placePicker?.sessionID == picker.sessionID else { return }
             await coordinator.commitPlacePicker(place)
         }
     }
@@ -377,7 +377,7 @@ final class HUDPlacePickerView: PlaceForm {
     private func createAndAssign() {
         guard canCreate, let picker = coordinator?.placePicker else { return }
         create(refresh: { [weak self] in self?.refresh() }) { coordinator, place in
-            guard coordinator.placePicker == picker else { return }
+            guard coordinator.placePicker?.sessionID == picker.sessionID else { return }
             await coordinator.commitPlacePicker(place)
         }
     }
