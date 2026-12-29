@@ -32,22 +32,25 @@ extension LibraryContext {
         return label
     }
 
-    func card(_ item: LibraryClipItem, id: String, content: NSView) -> ClipSurface {
-        framedCard(item, id: id, content: content).view
+    func card(_ item: LibraryClipItem, id: String, content: NSView, onPress: (() -> Void)? = nil) -> ClipSurface {
+        framedCard(item, id: id, content: content, onPress: onPress).view
     }
 
     func updateCardStyle(_ box: NSBox, clipID: String) {
-        let checked = coordinator.checkedCardIDs.contains(clipID)
+        let checked = coordinator.selection(for: clipID).checked
         box.fillColor = checked ? NSColor.controlAccentColor.withAlphaComponent(0.09) : .textBackgroundColor
         box.borderColor = focused == clipID ? .controlAccentColor : .separatorColor
     }
 
-    func framedCard(_ item: LibraryClipItem, id: String, content: NSView) -> (view: ClipSurface, box: NSBox) {
-        let view = ClipSurface().identified(id, role: .group)
+    func framedCard(_ item: LibraryClipItem, id: String, content: NSView,
+                    onPress: (() -> Void)? = nil) -> (view: ClipSurface, box: NSBox) {
+        let focus: () -> Void = { [coordinator] in
+            Task { await coordinator.handleLibraryIntent(.focusClip(item.id)) }
+        }
+        let view = ClipSurface(onPress: onPress ?? focus).identified(id, role: .group)
         let box = content.surface(radius: 10, inset: 11)
         updateCardStyle(box, clipID: item.id)
         view.install(box)
-        view.clicked = { [coordinator] in Task { await coordinator.handleLibraryIntent(.focusClip(item.id)) } }
         if let tint = item.color?.tint { view.addStripe(tint) }
         return (view, box)
     }

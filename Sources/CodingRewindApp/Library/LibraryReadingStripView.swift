@@ -109,8 +109,8 @@ final class LibraryReadingStripView: RewindView {
             actions.addArrangedSubview(NSView.spring())
             body.appendRow(actions)
         }
-        let surface = context.card(item, id: ID.readingStripRow(id, scopeID: scope), content: body)
-        if focused { surface.clicked = { [weak self] in self?.toggle(id) } }
-        return surface
+        let toggleRow: () -> Void = { [weak self] in self?.toggle(id) }
+        return context.card(item, id: ID.readingStripRow(id, scopeID: scope), content: body,
+                            onPress: focused ? toggleRow : nil)
     }
 }

@@ -31,19 +31,19 @@
 
 - 标签：#macOS原生 #剪贴板 #选区捕获
 - 起因与后果：v0.1 提交 `194cdc0` 在 `kAXSelectedTextAttribute` 未取到文本时没有模拟 `⌘C`，而是直接读取 `NSPasteboard.general` 现有字符串，导致用户在未选中文本或 Electron 特殊视图中按下热键时静默把旧剪贴板内容当成新片段入库。
-- 修复与证据：v0.2 在 [MacOSSelection.swift](Sources/CodingRewindApp/MacOSSelection.swift) 参照 MIT 项目 `tisfeng/SelectedTextKit` 与 `p0deje/Maccy` 重写回退逻辑，先快照全部 `NSPasteboardItem` 原始类型字节与 `changeCount`，投递 `CGEvent` 模拟 `⌘C` 后在有界窗口内检查 `changeCount` 增长，并在 `defer` 块无条件恢复备份条目。
+- 修复与证据：v0.2 在 [MacOSSelection.swift](Sources/CodingRewindApp/Selection/MacOSSelection.swift) 参照 MIT 项目 `tisfeng/SelectedTextKit` 与 `p0deje/Maccy` 重写回退逻辑，先快照全部 `NSPasteboardItem` 原始类型字节与 `changeCount`，投递 `CGEvent` 模拟 `⌘C` 后在有界窗口内检查 `changeCount` 增长，并在 `defer` 块无条件恢复备份条目。
 - 正确做法 `Done right`：优先读取辅助功能选区属性，回退剪贴板时严格以 `changeCount` 递增作为复制成功证据，未递增一律视作无选区并给出提示，绝不误存旧剪贴板且绝不污染用户原有剪贴板。
-- 验证点：查看 [MacOSSelection.swift](Sources/CodingRewindApp/MacOSSelection.swift) 确认包含 `changeCount` 对比与 `defer` 快照还原，运行 `./scripts/check` 通过单元测试。
+- 验证点：查看 [MacOSSelection.swift](Sources/CodingRewindApp/Selection/MacOSSelection.swift) 确认包含 `changeCount` 对比与 `defer` 快照还原，运行 `./scripts/check` 通过单元测试。
 - 复发记录：`Seen 1x (2026-11-11)`，v0.1 提交 `194cdc0` 代码走查检出。
 
 ### Antigravity 插件清单与钩子结构必须严格对齐官方规范
 
-当前状态：最新 Hook 快照不能证明选区归属，该上下文管线已退役，改用 [AntigravityCaptureContext.swift](Sources/CodingRewindCore/AntigravityCaptureContext.swift) 读取已确认会话记录。以下保留早期故障成因，现行安装只清理本插件生成的旧处理器。
+当前状态：最新 Hook 快照不能证明选区归属，该上下文管线已退役，改用 [AntigravityCaptureContext.swift](Sources/CodingRewindCore/Hosts/AntigravityCaptureContext.swift) 读取已确认会话记录。以下保留早期故障成因，现行安装只清理本插件生成的旧处理器。
 
 **生成 Antigravity 2.x 的 `plugin.json` 与 `hooks.json` 时必须使用官方规定的纯字符串提示词数组与扁平处理器数组，并直接读取标准输入载荷。**
 
 - 标签：#宿主契约 #Antigravity #钩子
-- 起因与后果：v0.1 提交 `194cdc0` 在 [AntigravityIntegration.swift](Sources/CodingRewindCore/AntigravityIntegration.swift) 中将 `PostInvocation` 与 `Stop` 误写成嵌套 `hooks` 对象结构，并将 `plugin.json` 的 `suggestedPrompts` 误写成带 `title` 与 `prompt` 的对象数组，钩子还舍弃 `stdin` 现成的 `lastUserInput` 转而逆向猜日志，导致宿主无法正常加载提示词与钩子。
+- 起因与后果：v0.1 提交 `194cdc0` 在 [AntigravityIntegration.swift](Sources/CodingRewindCore/Hosts/AntigravityIntegration.swift) 中将 `PostInvocation` 与 `Stop` 误写成嵌套 `hooks` 对象结构，并将 `plugin.json` 的 `suggestedPrompts` 误写成带 `title` 与 `prompt` 的对象数组，钩子还舍弃 `stdin` 现成的 `lastUserInput` 转而逆向猜日志，导致宿主无法正常加载提示词与钩子。
 - 修复与证据：v0.2 对照 Antigravity 2.x 官方文档将插件内 `hooks.json` 的 `PostInvocation` 与 `Stop` 改为扁平命令处理器数组，将 `suggestedPrompts` 改为 3 条纯字符串数组，并在当时的 `AntigravityHookRunner.swift` 直接提取 `stdin` 的 `lastUserInput`、`conversationId` 及 `transcriptPath` 最近 4 轮对话写入 `active_turn.json`。
 - 正确做法 `Done right`：宿主扩展配置只写官方文档明确支持的字段与层级，优先读取宿主标准输入提供的结构化字段，并用测试固定 JSON Schema。
 - 验证点：运行 `./scripts/check` 执行 `swift test`，确认 `plugin.json` 的 `suggestedPrompts` 为 `[String]` 且 `hooks.json` 为扁平处理器数组。
@@ -77,7 +77,7 @@
 
 - 标签：#macOS原生 #菜单栏 #图标规格 #验收
 - 起因与后果：v0.2 提交 `36cc88b` 在启用 `LSUIElement` 隐藏 Dock 图标的同时，将启动展示限定于 `--show-hud` 参数且未实现 `applicationShouldHandleReopen(_:hasVisibleWindows:)`，导致用户从 Finder 或 Spotlight 打开 `CodingRewind.app` 时窗口数为 `0`；叠加 SwiftUI `MenuBarExtra` 缺少 `NSApp.mainMenu` 导致输入框 `⌘V`/`⌘C` 失效、`Info.plist` 缺失 `CFBundleIconFile` 及默认系统图标在刘海屏右区缺乏辨识度，造成用户点击无响应。
-- 修复与证据：移除 `MenuBarExtra`，在 [CodingRewindAppMain.swift](Sources/CodingRewindApp/CodingRewindAppMain.swift) 与 [AppMenusAndStatusBar.swift](Sources/CodingRewindApp/AppMenusAndStatusBar.swift) 改用纯 AppKit 生命周期、`NSStatusItem` + `NSMenu` 状态菜单与完整四栏 `NSApp.mainMenu`，默认启动与重入均唤出浮窗（仅 `--background` 静默驻留），新增 [QuickPeekHUDViews.swift](Sources/CodingRewindApp/QuickPeekHUDViews.swift) 基于 `auxiliaryTopRightArea` 的刘海安全锚定及独立设置窗口，并通过 [verify-app-icon.swift](scripts/verify-app-icon.swift) 接入 [scripts/check](scripts/check) 校验 `824/1024` 圆角矩形与 `MenuBarIcon` 模板像素边界。
+- 修复与证据：移除 `MenuBarExtra`，在 [CodingRewindAppMain.swift](Sources/CodingRewindApp/CodingRewindAppMain.swift) 与 [AppMenusAndStatusBar.swift](Sources/CodingRewindApp/AppMenusAndStatusBar.swift) 改用纯 AppKit 生命周期、`NSStatusItem` + `NSMenu` 状态菜单与完整四栏 `NSApp.mainMenu`，默认启动与重入均唤出浮窗（仅 `--background` 静默驻留），新增 [QuickPeekHUDViews.swift](Sources/CodingRewindApp/HUD/QuickPeekHUDViews.swift) 基于 `auxiliaryTopRightArea` 的刘海安全锚定及独立设置窗口，并通过 [verify-app-icon.swift](scripts/verify-app-icon.swift) 接入 [scripts/check](scripts/check) 校验 `824/1024` 圆角矩形与 `MenuBarIcon` 模板像素边界。
 - 正确做法 `Done right`：`LSUIElement` 应用统一使用 AppKit `NSApplicationDelegate` 管理启动/重入窗口反馈、显式注册编辑与操作主菜单以打通响应链快捷键，并将 `AppIcon.icns`（与系统 `Mail.app` 误差 `<= 1 px`）和 `@1x/@2x` 菜单栏模板校验纳入 `./scripts/check`。
 - 验证点：运行 `./scripts/check` 通过全部 6 项门禁；通过 `open ~/Applications/CodingRewind.app` 实机验证首次启动与关闭浮窗后二次打开均呈递窗口，且 AX 树包含主菜单与 `Coding Rewind` 状态栏项。
 - 复发记录：`Seen 1x (2026-11-11)`，用户实机启动反馈无响应后复现定位。
@@ -110,9 +110,9 @@
 
 - 标签：#宿主契约 #Antigravity #验收
 - 起因与后果：2026-11-12 实测 Antigravity 2.31.2 的 `agentapi` 虽存在，普通外部进程调用仍报 `ANTIGRAVITY_LS_ADDRESS is not set`，不能据此承诺直接创建会话。
-- 修复与证据：[AppCoordinator.swift](Sources/CodingRewindCore/AppCoordinator.swift) 的回退提示改为复制上下文并打开应用，明确需要新建会话后粘贴发送；运行环境边界见 [README.md](README.md#在-antigravity-接聊)。实机已验证浮窗勾选卡片、完整复制上下文并在 Antigravity 新会话发送。
+- 修复与证据：[AppCoordinator.swift](Sources/CodingRewindCore/Coordination/AppCoordinator.swift) 的回退提示改为复制上下文并打开应用，明确需要新建会话后粘贴发送；运行环境边界见 [README.md](README.md#在-antigravity-接聊)。实机已验证浮窗勾选卡片、完整复制上下文并在 Antigravity 新会话发送。
 - 正确做法 `Done right`：先验证宿主提供的运行环境和真实操作结果。本次后续实现使用官方 `coding-rewind/launcher` sidecar，从已安装 HUD 触发并核对宿主新会话；普通桌面进程不直调 CLI，不把入口发现当作集成完成。
-- 验证点：运行 `./scripts/check`，由 [ConversationHandoffTests.swift](Tests/CodingRewindCoreTests/ConversationHandoffTests.swift) 覆盖结构化回执、重复提交、崩溃恢复与过期清理；从已安装 HUD 核对新会话、原文、失败不归档、应用重启及 sidecar 原位升级。未知结果不自动重发，成功回执不能冒充前台已切换。
+- 验证点：运行 `./scripts/check`，由 [ConversationHandoffTests.swift](Tests/CodingRewindCoreTests/Hosts/ConversationHandoffTests.swift) 覆盖结构化回执、重复提交、崩溃恢复与过期清理；从已安装 HUD 核对新会话、原文、失败不归档、应用重启及 sidecar 原位升级。未知结果不自动重发，成功回执不能冒充前台已切换。
 - 复发记录：`Seen 1x (2026-11-12)`，桌面接聊实机验收检出。
 
 ### 菜单栏许可与 Dock 激活策略分别验收
@@ -121,7 +121,7 @@
 
 - 标签：#macOS原生 #菜单栏 #验收
 - 起因与后果：2026-11-13 实机中，CodingRewind 仍在运行，但系统“菜单栏”的 CodingRewindApp-native 开关关闭；同时应用固定使用 accessory 策略，用户找不到入口。修复后隔离重启又检出，同为 accessory 的重复 setActivationPolicy 返回 false，设置误报失败。
-- 修复与证据：恢复系统开关并读回；[AppAppearancePreferences.swift](Sources/CodingRewindApp/AppAppearancePreferences.swift) 默认显示 Dock，以当前策略判定无需切换的成功情况；设置提供系统菜单栏恢复入口。[AppAppearancePreferencesTests.swift](Tests/CodingRewindAppTests/AppAppearancePreferencesTests.swift) 的真实 AppKit 回归在修复前断言失败，修复后通过。
+- 修复与证据：恢复系统开关并读回；[AppAppearancePreferences.swift](Sources/CodingRewindApp/Settings/AppAppearancePreferences.swift) 默认显示 Dock，以当前策略判定无需切换的成功情况；设置提供系统菜单栏恢复入口。[AppAppearancePreferencesTests.swift](Tests/CodingRewindAppTests/Workspace/AppAppearancePreferencesTests.swift) 的真实 AppKit 回归在修复前断言失败，修复后通过。
 - 正确做法 `Done right`：先核对正在运行的实际可执行文件在系统菜单栏列表中的许可，再核对 Dock 激活策略。应用不循环覆盖系统选择。设置、启动和持久化共用一个偏好所有者。
 - 验证点：运行 [scripts/check](scripts/check)，再按 [代码质量标准](docs/code-quality.md) 验证已安装包的图标、设置入口和重启；[verify-app-presence.swift](scripts/verify-app-presence.swift) 只证明激活策略，屏幕图标仍需单独核验。
 - 复发记录：`Seen 1x (2026-11-13)`，用户反馈和隔离应用重启验收检出。
@@ -154,7 +154,7 @@
 
 - 标签：#状态所有权 #宿主集成
 - 起因与后果：2026-11-13 隔离 GUI 勾选归档后经菜单开聊，磁盘请求仍为 false；真实安装命令的子进程测试又发现 Hook 写入宿主目录而非应用指定目录。
-- 修复与证据：归档意图移入 [AppCoordinator.swift](Sources/CodingRewindCore/AppCoordinator.swift)；[AntigravityIntegration.swift](Sources/CodingRewindCore/AntigravityIntegration.swift) 的安装与校验共用携带目录的命令生成器。对应 Core 和 CLI 行为回归纳入检查。
+- 修复与证据：归档意图移入 [AppCoordinator.swift](Sources/CodingRewindCore/Coordination/AppCoordinator.swift)；[AntigravityIntegration.swift](Sources/CodingRewindCore/Hosts/AntigravityIntegration.swift) 的安装与校验共用携带目录的命令生成器。对应 Core 和 CLI 行为回归纳入检查。
 - 正确做法 `Done right`：UI 绑定共同动作状态，恢复已有请求沿用其已保存意图；宿主不靠猜测或继承桌面环境寻找数据。
 - 验证点：从实际菜单读回 handoff 归档意图，并执行生成的 Hook 命令核对 active_turn.json 落点。
 - 复发记录：`Seen 1x (2026-11-13)`，同轮架构审查检出。
@@ -250,7 +250,7 @@
 
 - 标签：#macOS原生 #辅助功能 #Electron #选区捕获 #验收
 - 起因与后果：2026-11-15 为 ChatGPT 桌面端（`com.openai.codex`）启用划词暂存胶囊时，实机与逆向核查暴露三处宿主差异：Chromium 默认懒初始化辅助功能树，首次查询前未读取 `AXEnhancedUserInterface` 时窗口下不存在 `app://-/index.html` 的 `AXWebArea`；Electron 主菜单 `Edit > Cut` 常驻 `AXEnabled = true`，若沿用原生 AppKit 宿主以 `cutEnabled` 排除输入框的规则会误拒全部对话选区；ChatGPT 自带的 `Add to chat | Side chat` 选区工具栏固定锚定在选区上方 `8pt`，与默认上置胶囊完全重叠。此外用 `ditto` 覆盖已有 `/Applications/CodingRewind.app` 会保留旧包内未重新封签的 `DeveloperCredentials.plist`，破坏严格签名校验。
-- 修复与证据：[SelectionPopupController.swift](Sources/CodingRewindApp/SelectionPopupController.swift) 与 [MacOSSelection.swift](Sources/CodingRewindApp/MacOSSelection.swift) 在激活与探测 `com.openai.codex` 时读取 `AXEnhancedUserInterface` 并支持懒加载重试，改为按 `app://-/index.html` 壳层 `AXWebArea`、`Conversation` 地标、`MarkdownRoot-*` / `CodeSurface-*` 容器与只读 `cm-content` 代码块判定可捕获选区，同时为 `SelectionPopupHost.chatGPTApp` 设置 `.below` 下置 `8pt` 锚定；安装升级直接执行 `./scripts/build-app-bundle.sh /Applications` 先清空旧包再构建封签。WindowServer 实屏截图确认上下双栏零重叠。
+- 修复与证据：[SelectionPopupController.swift](Sources/CodingRewindApp/Selection/SelectionPopupController.swift) 与 [MacOSSelection.swift](Sources/CodingRewindApp/Selection/MacOSSelection.swift) 在激活与探测 `com.openai.codex` 时读取 `AXEnhancedUserInterface` 并支持懒加载重试，改为按 `app://-/index.html` 壳层 `AXWebArea`、`Conversation` 地标、`MarkdownRoot-*` / `CodeSurface-*` 容器与只读 `cm-content` 代码块判定可捕获选区，同时为 `SelectionPopupHost.chatGPTApp` 设置 `.below` 下置 `8pt` 锚定；安装升级直接执行 `./scripts/build-app-bundle.sh /Applications` 先清空旧包再构建封签。WindowServer 实屏截图确认上下双栏零重叠。
 - 正确做法 `Done right`：新接入桌面宿主先核查其辅助功能懒加载属性、菜单项真实启用语义与原生选区浮层几何方位，将方位建模进 `SelectionPopupHost.preferredVerticalPlacement`；升级 `/Applications` 应用包走 `build-app-bundle.sh /Applications` 或先移除旧目录再复制，禁止对签名包做增量目录合并。
 - 验证点：运行 `./scripts/check` 通过 `SelectionPopupTests` 全部用例；运行 `codesign --verify --deep --strict /Applications/CodingRewind.app` 通过；在 `ChatGPT.app` 实机划选对话并经 WindowServer 截图确认顶部 `Add to chat | Side chat` 与底部 `暂存` 胶囊互不遮挡。
 - 复发记录：`Seen 1x (2026-11-15)`，`ChatGPT.app` 实机接入与 WindowServer 截图验收检出。
@@ -272,7 +272,7 @@
 
 - 标签：#宿主契约 #Antigravity #领域建模 #macOS原生
 - 起因与后果：Antigravity 剪藏记录将回链存为聊天面板内专用的 Markdown 链接 `conversation://<uuid>`，但 `/Applications/Antigravity.app` 在 LaunchServices 中仅注册了 `antigravity://`；旧版 `RewindCard.reopenURL` 放行 `conversation` 协议并交由 `NSWorkspace.shared.open` 执行且丢弃 `false` 返回值，导致用户在桌面浮窗点击“查看来源”毫无反应，同时浮窗也缺少原地查看已存上下文评论的展开入口。
-- 修复与证据：在 [DomainModels.swift](Sources/CodingRewindCore/DomainModels.swift) 移除裸 `reopenURL`，引入 `SourceLocator` 枚举严格区分 `.web(url:sessionID:)` 与 `.antigravitySession(sessionID:)`；`AppCoordinator` 校验 `onOpenURL -> Bool` 并在失败时展示错误横幅，Antigravity 卡片改为一键复制会话 ID 与唤醒宿主（接聊提示词仍保留 `conversation://<uuid>` 供宿主内点击），同时在 [QuickPeekHUDViews.swift](Sources/CodingRewindApp/QuickPeekHUDViews.swift) 增设停靠式脉络预览抽屉并在双端补齐 `Session ID`、`Session Opening`、`Page Lead` 与普通网页 W3C `#:~:text=` 精确锚点。
+- 修复与证据：在 [DomainModels.swift](Sources/CodingRewindCore/DomainModels.swift) 移除裸 `reopenURL`，引入 `SourceLocator` 枚举严格区分 `.web(url:sessionID:)` 与 `.antigravitySession(sessionID:)`；`AppCoordinator` 校验 `onOpenURL -> Bool` 并在失败时展示错误横幅，Antigravity 卡片改为一键复制会话 ID 与唤醒宿主（接聊提示词仍保留 `conversation://<uuid>` 供宿主内点击），同时在 [QuickPeekHUDViews.swift](Sources/CodingRewindApp/HUD/QuickPeekHUDViews.swift) 增设停靠式脉络预览抽屉并在双端补齐 `Session ID`、`Session Opening`、`Page Lead` 与普通网页 W3C `#:~:text=` 精确锚点。
 - 正确做法 `Done right`：写入外部打开按钮前先用 `NSWorkspace.shared.urlForApplication(toOpen:)` 与目标应用 `Info.plist` 实测系统协议可达性，用不可构造非法分支的和类型（sum type）区分外部浏览器跳转与宿主内定位标识，绝不丢弃系统打开调用的布尔结果。
 - 验证点：运行 `./scripts/check` 通过 `ProvenanceLeadAndSourceLocatorTests`、`QuickPeekHUDInspectorTests`、网页扩展 71 项测试与 `enricher` 12 项测试；实机打开浮窗点击 Antigravity 卡片验证复制会话 ID 横幅与脉络抽屉展示。
 - 复发记录：`Seen 1x (2026-11-16)`，用户实机点击“查看来源”无响应反馈后定位修复。
@@ -283,7 +283,7 @@
 
 - 标签：#macOS原生 #菜单栏 #悬浮提示 #领域建模
 - 起因与后果：2026-11-20 在 macOS 27.2.1 上下双屏实机中，`StatusItemController` 为状态栏图标设置两行 `button.toolTip` 并通过 `performClick(nil)` 动态切换 `statusItem.menu`，后台状态栏窗口丢失 `mouseExited` 后触发原生 `NSToolTipWindow`（`win=101215`，`layer=103`，`ignoresMouseEvents=true`）滞留在主屏 Dock 顶边上方 `2pt` 处，点击穿透且按 `Esc` 无法关闭；同时状态栏菜单塞入 3 个对话入口与 3 个常驻状态勾，且副标题仅检查 Antigravity 插件而漏检 DSH。
-- 修复与证据：移除 `StatusItemController` 的 `button.toolTip` 与冗余 `updateLanguage(_:)`；在 [AppCoordinator.swift](Sources/CodingRewindCore/AppCoordinator.swift) 的 `MenuStatusSnapshot` 新增 `AttentionIssue` 枚举按辅助功能与当前活跃宿主计算条件告警，[AppMenusAndStatusBar.swift](Sources/CodingRewindApp/AppMenusAndStatusBar.swift) 精简状态栏菜单与主菜单并改为点击告警直达“设置 → 插件与权限”，[LifecycleAndUpdaterTests.swift](Tests/CodingRewindAppTests/LifecycleAndUpdaterTests.swift) 补齐 `toolTip == nil`、健康/本机/异常三态菜单与主菜单回归。
+- 修复与证据：移除 `StatusItemController` 的 `button.toolTip` 与冗余 `updateLanguage(_:)`；在 [AppCoordinator.swift](Sources/CodingRewindCore/Coordination/AppCoordinator.swift) 的 `MenuStatusSnapshot` 新增 `AttentionIssue` 枚举按辅助功能与当前活跃宿主计算条件告警，[AppMenusAndStatusBar.swift](Sources/CodingRewindApp/AppMenusAndStatusBar.swift) 精简状态栏菜单与主菜单并改为点击告警直达“设置 → 插件与权限”，[LifecycleAndUpdaterTests.swift](Tests/CodingRewindAppTests/Workspace/LifecycleAndUpdaterTests.swift) 补齐 `toolTip == nil`、健康/本机/异常三态菜单与主菜单回归。
 - 正确做法 `Done right`：状态栏按钮的旁白识别交由 `setAccessibilityLabel`，不用原生 `toolTip` 承载操作说明；用值类型模型表达菜单告警态，菜单只展示真正需要用户处理的动作，健康态保持克制。
 - 验证点：运行 `./scripts/check` 通过全部 7 项门禁；升级安装 `/Applications/CodingRewind.app` 后实机核对状态栏 AX 元素 `AXHelp` 为空、`AXDescription` 为 `Coding Rewind`，且进程无 `layer=103` 提示窗口残留。
 - 复发记录：`Seen 1x (2026-11-20)`，用户实机反馈屏幕底部悬浮提示无法关闭并要求精简菜单栏后定位修复。
@@ -294,7 +294,7 @@
 
 - 标签：#macOS原生 #窗口层级 #选区捕获 #验收
 - 起因与后果：2026-12-23 用户刚在 macOS 27.3 完成「系统与 App 保护覆盖」授权后直接切回本地 `ChatGPT.app` 拖选多段文字，因 `Coding Rewind 设置`（`800×588`）或 `资料库`（`1280×800`）仍开在 `ChatGPT.app` 背后且 `window.isVisible == true`，`SelectionPopupController.handleGlobalLeftMouseUp` 仅检查 `NSApplication.shared.windows.contains { $0.isVisible && $0.frame.contains(location) }`，将前台 `ChatGPT.app` 正文区域的全部划词静默吞掉。
-- 修复与证据：[SelectionPopupController.swift](Sources/CodingRewindApp/SelectionPopupController.swift) 引入可注入的 `topWindowNumberProvider`（默认 `NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0)`）与 `isPointerOverOwnVisibleTopmostWindow(at:)`，除已激活的胶囊与项目弹层外仅在自身普通窗口确实处于指针处最顶层时才抑制探测；[SelectionPopupTests.swift](Tests/CodingRewindAppTests/SelectionPopupTests.swift) 增加遮挡放行与顶层抑制双分支回归，并在 `Coding Rewind 资料库` 置于 `ChatGPT.app` 背后时用 `cua-driver` 实机验证三段拖选弹窗、项目切换弹层与 Memos 零闪屏落库。
+- 修复与证据：[SelectionPopupController.swift](Sources/CodingRewindApp/Selection/SelectionPopupController.swift) 引入可注入的 `topWindowNumberProvider`（默认 `NSWindow.windowNumber(at: $0, belowWindowWithWindowNumber: 0)`）与 `isPointerOverOwnVisibleTopmostWindow(at:)`，除已激活的胶囊与项目弹层外仅在自身普通窗口确实处于指针处最顶层时才抑制探测；[SelectionPopupTests.swift](Tests/CodingRewindAppTests/SelectionPopupTests.swift) 增加遮挡放行与顶层抑制双分支回归，并在 `Coding Rewind 资料库` 置于 `ChatGPT.app` 背后时用 `cua-driver` 实机验证三段拖选弹窗、项目切换弹层与 Memos 零闪屏落库。
 - 正确做法 `Done right`：在 macOS 上 `NSWindow.isVisible` 为真不等于窗口未被前台应用遮挡；任何基于全局指针坐标的自身窗口命中判定（如划词抑制、穿透放行）必须叠加 WindowServer 顶层窗口号核验。
 - 验证点：运行 `swift test --filter SelectionPopupTests` 通过 `selectionPopupDoesNotSuppressWhenOwnWindowIsOccludedBehindFrontmostHost`；保持 `Coding Rewind 资料库` 或 `设置` 在前台宿主背后打开，实机拖选确认胶囊正常弹出。
 - 复发记录：`Seen 1x (2026-12-23)`，用户授权后直接切回本地 `ChatGPT.app` 划词无弹窗后经 `cua-driver` 实机复现定位。

@@ -33,7 +33,7 @@ struct LibraryContext {
     }
 
     func check(_ item: LibraryClipItem, _ id: String) -> RewindButton {
-        let checked = coordinator.checkedCardIDs.contains(item.id)
+        let checked = coordinator.selection(for: item.id).checked
         let view = button("", id, .toggleChecked(item.id), symbol: checked ? "checkmark.square.fill" : "square")
         view.imagePosition = .imageOnly
         view.setAccessibilitySelected(checked)
@@ -82,7 +82,7 @@ final class LibrarySplitRootView: NSView {
         resign = onResignTextInput
         super.init(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         identified(ID.root, role: .group)
-        search.change = { coordinator.librarySearchText = $0 }
+        search.change = { coordinator.applyFilter(.searchLibrary($0)) }
         search.submit = onResignTextInput
         split.isVertical = true
         split.dividerStyle = .thin
@@ -135,7 +135,7 @@ final class LibrarySplitRootView: NSView {
             rows.append(NSStackView.row([
                 RewindUI.symbol(c.isErrorBanner ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"),
                 RewindUI.label(message, lines: 2), NSView.spring(),
-                RewindUI.icon("xmark", AppStrings.dismissBannerLabel(in: lang), ID.bannerDismiss) { c.bannerMessage = nil }
+                RewindUI.icon("xmark", AppStrings.dismissBannerLabel(in: lang), ID.bannerDismiss) { c.dismissBanner() }
             ]).surface(c.isErrorBanner ? .systemOrange : .systemGreen, opacity: 0.12))
         }
         if p.compareBench.isActive {
@@ -170,8 +170,7 @@ final class LibrarySplitRootView: NSView {
             view.update(coordinator: c, draft: model, language: lang, onCommand: command)
             if draft == nil {
                 draft = view
-                let overlay = ClipSurface()
-                overlay.clicked = { [resign] in
+                let overlay = ClipSurface { [resign] in
                     if !c.isLaunchingConversation { resign(); c.dismissConversationDraft() }
                 }
                 overlay.install(view.surface(.windowBackgroundColor, opacity: 1, inset: 14), inset: 22)
@@ -199,7 +198,7 @@ final class LibrarySplitRootView: NSView {
                                RewindUI.caption(String(context.projection.visibleItems.count)), search]
         if !c.librarySearchText.isEmpty {
             tools.append(RewindUI.icon("xmark.circle.fill", AppStrings.libraryClearSearchLabel(in: lang),
-                                       ID.searchClear) { c.librarySearchText = "" })
+                                       ID.searchClear) { c.applyFilter(.searchLibrary("")) })
         }
         for mode in LibraryLayoutMode.allCases {
             let icon: String = switch mode {

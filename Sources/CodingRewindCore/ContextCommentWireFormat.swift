@@ -337,7 +337,7 @@ extension MemosWireFormat {
                 collectedNotes.append(parsedNote)
             }
         }
-        let sortedNotes = LocalNotesStore.sortAndDeduplicate(collectedNotes)
+        let sortedNotes = SnippetNote.merged(collectedNotes)
         return (includeContext ? conversationContext : nil, sortedNotes)
     }
 

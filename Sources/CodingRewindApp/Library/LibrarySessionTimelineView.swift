@@ -32,9 +32,8 @@ final class LibrarySessionTimelineView: RewindView {
             let row = NSStackView.column([button, context.source(bundle.source, bundle.sourcePlatform),
                 RewindUI.caption(AppStrings.librarySessionClipsBadge(bundle.clips.count, in: lang)),
                 RewindUI.caption(bundle.latestClipAt.formatted(format))], spacing: 3)
-            let surface = ClipSurface()
+            let surface = ClipSurface(onPress: button.invoke)
             surface.install(row.surface(selected ? .controlAccentColor : .labelColor, opacity: selected ? 0.12 : 0.04))
-            surface.clicked = button.invoke
             sessions.appendRow(surface)
         }
         if active != current.key.rawValue {

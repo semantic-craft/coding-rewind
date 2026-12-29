@@ -150,7 +150,7 @@ final class LibraryInspectorColumnView: RewindView {
                 context.button(AppStrings.libraryMergeStartChatButton(in: lang), ID.mergeStartChat,
                                .stageAndOpenHandoff(clipIDs: [id] + related.map(\.id)), role: .secondary)]))
             for peer in related {
-                let symbol = c.checkedCardIDs.contains(peer.id) ? "checkmark.circle.fill" : "doc.text"
+                let symbol = c.selection(for: peer.id).checked ? "checkmark.circle.fill" : "doc.text"
                 sections.append(NSStackView.row([context.button(peer.title, ID.related(peer.id), .focusClip(peer.id), symbol: symbol),
                     NSView.spring(), RewindUI.caption(peer.createdAt.formatted(.dateTime.month().day().locale(lang.locale)))]))
             }

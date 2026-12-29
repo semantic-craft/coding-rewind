@@ -52,19 +52,7 @@ final class HUDSectionBar: RewindView {
     }
 
     private func choose(_ section: HUDSection) {
-        guard let coordinator else { return }
-        if case .place(let ref) = section {
-            if coordinator.hudSection == section {
-                coordinator.hudSection = .allHistory
-            } else {
-                Task { await coordinator.showPlace(ref) }
-            }
-        } else {
-            coordinator.hudSection = section
-            if section == .allHistory || section == .unplaced {
-                coordinator.hydrateLibraryCacheIfNeeded()
-            }
-        }
+        coordinator?.chooseHUDSection(section)
     }
 }
 

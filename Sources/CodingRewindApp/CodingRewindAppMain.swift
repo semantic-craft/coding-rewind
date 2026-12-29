@@ -201,56 +201,53 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 },
                 capturePreferences: { appearance.captureDefaults }
             )
-            coord.onOpenURL = { url in
-                SystemURLOpener.open(url)
-            }
-            coord.onExportOriginal = { original in
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = original.filename
-                guard await panel.begin() == .OK, let url = panel.url else { return }
-                try AtomicFile.writeData(original.data, to: url)
-            }
-            coord.onCopyText = { text in
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-            coord.onWakeHost = { host in
-                switch host {
-                case .antigravity:
-                    if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppBundleID.antigravity) {
-                        NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+            coord.connectDesktop(
+                openURL: { SystemURLOpener.open($0) },
+                exportOriginal: { original in
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = original.filename
+                    guard await panel.begin() == .OK, let url = panel.url else { return }
+                    try AtomicFile.writeData(original.data, to: url)
+                },
+                copyText: { text in
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                },
+                wakeHost: { host in
+                    switch host {
+                    case .antigravity:
+                        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppBundleID.antigravity) {
+                            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+                        }
+                    case .dsh:
+                        if !DSHAppIntegration.wakeDSH() {
+                            NSSound.beep()
+                        }
                     }
-                case .dsh:
-                    if !DSHAppIntegration.wakeDSH() {
-                        NSSound.beep()
-                    }
-                }
-            }
-            coord.onActivateHostApp = { [weak self] host in
-                switch host {
-                case .antigravity:
-                    guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppBundleID.antigravity) else {
-                        return false
-                    }
-                    self?.hudPanel?.orderOut(nil)
-                    if let running = NSRunningApplication.runningApplications(withBundleIdentifier: AppBundleID.antigravity)
-                        .first(where: { !$0.isTerminated }) {
-                        NSApplication.shared.yieldActivation(to: running)
-                        _ = running.activate()
-                    }
-                    let config = NSWorkspace.OpenConfiguration()
-                    config.activates = true
-                    NSWorkspace.shared.openApplication(at: appURL, configuration: config)
-                    return true
-                case .dsh:
-                    return DSHAppIntegration.activateDSH { [weak self] in
+                },
+                activateHost: { [weak self] host in
+                    switch host {
+                    case .antigravity:
+                        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppBundleID.antigravity) else {
+                            return false
+                        }
                         self?.hudPanel?.orderOut(nil)
+                        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: AppBundleID.antigravity)
+                            .first(where: { !$0.isTerminated }) {
+                            NSApplication.shared.yieldActivation(to: running)
+                            _ = running.activate()
+                        }
+                        let config = NSWorkspace.OpenConfiguration()
+                        config.activates = true
+                        NSWorkspace.shared.openApplication(at: appURL, configuration: config)
+                        return true
+                    case .dsh:
+                        return DSHAppIntegration.activateDSH { [weak self] in
+                            self?.hudPanel?.orderOut(nil)
+                        }
                     }
                 }
-            }
-            coord.onOpenConversation = { [weak self] reference in
-                self?.coordinator?.onActivateHostApp?(reference.host) ?? false
-            }
+            )
             self.coordinator = coord
             if let startupWarning {
                 coord.recordStartupWarning(startupWarning)
@@ -392,22 +389,18 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 self.dshCaptureWatcher = watcher
             }
 
-            appearance.onEffectiveLanguageChange = { [weak self] lang in
+            appearance.bindLanguage(to: [loginItem, updater, shortcuts, selectionPopup]) { [weak self] lang in
                 KeyboardShortcuts.localizationLanguageCode = lang.rawValue
                 guard let self else { return }
                 try? self.antigravityInstaller?.refreshLocalizedMetadataIfInstalled(language: lang)
                 self.coordinator?.setLanguage(lang)
-                self.loginItemController?.language = lang
-                self.updater?.language = lang
                 if let shortcuts = self.shortcuts {
-                    shortcuts.language = lang
                     NSApplication.shared.mainMenu = MainMenuBuilder.buildMainMenu(
                         shortcuts: shortcuts,
                         language: lang,
                         onCommand: dispatchCommand
                     )
                 }
-                self.selectionPopupController?.language = lang
                 self.quickCapturePanel?.updateLanguage(lang)
                 self.settingsWindowController?.updateLanguage(lang)
                 self.libraryWindowController?.updateLanguage(lang)
@@ -523,17 +516,15 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                     if !self.isLibraryWindowVisible {
                         self.presentHUDNonActivating()
                     }
-                } else if case .succeeded(let reference) = outcome, reference.host == .dsh {
-                    _ = coord.onActivateHostApp?(.dsh)
+                } else if case .succeeded(let reference) = outcome {
+                    coord.activateDeliveredConversation(reference)
                 }
             }
         case .refreshHotStream:
             refreshHotStreamInBackground()
         case .openMemosWeb:
             guard let coord = coordinator else { return }
-            if let baseURL = coord.paths.resolveMemosBaseURL(environment: coord.environment) {
-                coord.openURL(baseURL)
-            } else {
+            coord.openConfiguredMemos {
                 perform(.openSettingsPage(.connection))
             }
         case .installOrRepairPlugin:
@@ -858,3 +849,8 @@ public enum CodingRewindAppMain {
         app.run()
     }
 }
+
+extension LoginItemController: LanguageConsumer {}
+extension AppUpdater: LanguageConsumer {}
+extension AppShortcuts: LanguageConsumer {}
+extension SelectionPopupController: LanguageConsumer {}

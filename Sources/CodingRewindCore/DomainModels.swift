@@ -73,6 +73,20 @@ public struct SnippetNote: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.content = content
         self.createdAt = createdAt
     }
+
+    /// Later entries replace earlier ones with the same ID, including their original text.
+    static func merged(_ notes: [SnippetNote]) -> [SnippetNote] {
+        var byID: [String: SnippetNote] = [:]
+        for note in notes {
+            byID[note.id] = note
+        }
+        return byID.values.sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            return lhs.id < rhs.id
+        }
+    }
 }
 
 public enum RewindError: Error, LocalizedError, Equatable, Sendable {
