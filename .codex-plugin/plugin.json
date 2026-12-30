@@ -1,6 +1,6 @@
 {
   "name": "coding-rewind",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Self-host Coding Rewind (private Memos + AI enricher), wire macOS CodingRewind.app and coding-rewind mcp, and recall saved clips across sessions.",
   "author": {
     "name": "semantic-craft"

@@ -132,8 +132,8 @@ public final class AppUpdater {
         defaults: UserDefaults,
         language: AppLanguage = .zhHans
     ) -> AppUpdater {
-        let rawVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.13.0"
-        let version = SemanticVersion(parsing: rawVersion) ?? SemanticVersion(major: 0, minor: 13, patch: 0)
+        let rawVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.14.0"
+        let version = SemanticVersion(parsing: rawVersion) ?? SemanticVersion(major: 0, minor: 14, patch: 0)
         return AppUpdater(
             paths: paths,
             environment: environment,
