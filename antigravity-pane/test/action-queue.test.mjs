@@ -294,6 +294,242 @@ test('actionQueue enforces <= 256 KiB cap, validates schema, and skips symlinks 
   }
 });
 
+const rollbackKey = 'CODING_REWIND_NO_ACTION_QUEUE_EVENT_DRIVE';
+
+function startEventQueue(t, options) {
+  const dataDir = makeTempDir();
+  const previous = process.env[rollbackKey];
+  delete process.env[rollbackKey];
+  const queue = startActionQueue({ dataDir, ...options });
+  t.after(async () => {
+    if (previous === undefined) delete process.env[rollbackKey];
+    else process.env[rollbackKey] = previous;
+    await queue.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  return queue;
+}
+
+test('idle passes reuse the request listing and throttle cleanup until the next minute', async (t) => {
+  let time = 0;
+  const reads = t.mock.method(fs, 'readdirSync').mock;
+  const queue = startEventQueue(t, { watch: false, pollIntervalMs: 0, now: () => time });
+  const mkdir = t.mock.method(fs, 'mkdirSync').mock;
+  const listings = () => reads.calls.map(({ arguments: [dir] }) => dir);
+  assert.deepEqual(listings(), [queue.requestsDir, queue.receiptsDir]);
+  reads.resetCalls();
+  await queue.processOnce();
+  time = 59_999;
+  await queue.processOnce();
+  assert.deepEqual(listings(), [queue.requestsDir, queue.requestsDir]);
+  reads.resetCalls();
+  time++;
+  await queue.processOnce();
+  assert.deepEqual(listings(), [queue.requestsDir, queue.receiptsDir]);
+  assert.equal(mkdir.callCount(), 0);
+
+  fs.rmdirSync(queue.requestsDir);
+  await queue.processOnce();
+  assert.equal(fs.statSync(queue.requestsDir).mode & 0o777, 0o700);
+  fs.rmdirSync(queue.requestsDir);
+  fs.symlinkSync(queue.receiptsDir, queue.requestsDir);
+  await assert.rejects(queue.processOnce(), /Expected private directory/);
+});
+
+test('fs.watch dispatches an atomic request in under 100 ms with polling disabled', { timeout: 2000 }, async (t) => {
+  const watch = t.mock.method(fs, 'watch').mock;
+  const dispatched = Promise.withResolvers();
+  const insertQuote = t.mock.fn(() => {
+    dispatched.resolve(performance.now());
+    return { ok: true };
+  });
+  const queue = startEventQueue(t, { pollIntervalMs: 0, cdpHost: { insertQuote } });
+  watch.calls[0].result.once('error', dispatched.reject);
+  const start = performance.now();
+  writeQuote(queue.requestsDir, 'watched');
+  const elapsed = (await dispatched.promise) - start;
+  await queue.stop();
+  assert.ok(elapsed < 100, `Dispatch took ${elapsed} ms`);
+  assert.deepEqual(insertQuote.mock.calls.map((call) => call.arguments), [['watched']]);
+  assert.equal(privateFs.readPrivateJsonFile(join(queue.receiptsDir, 'watched.json')).value.state, 'succeeded');
+});
+
+function writeQuote(dir, requestId) {
+  return writeRequest(dir, {
+    version: 1, requestId, action: 'insertQuote', text: requestId,
+    createdAtMs: Date.now(), expiresAtMs: Date.now() + 2500,
+  });
+}
+
+function watchedQueue(t, backlog = true, dispatch) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  let notify;
+  t.mock.method(fs, 'watch', (dir, callback) => {
+    notify = callback;
+    if (backlog) writeQuote(dir, 'first');
+    return { on() {}, close() {} };
+  });
+  const calls = [];
+  const queue = startEventQueue(t, {
+    fallbackDispatcher({ requestId }) {
+      calls.push(requestId);
+      return dispatch?.(requestId) ?? { ok: true, strategy: 'paste' };
+    },
+  });
+  const receipt = (id) => privateFs.readPrivateJsonFile(join(queue.receiptsDir, `${id}.json`)).value;
+  return { queue, calls, receipt, notify };
+}
+
+function failIO() {
+  throw Object.assign(new Error('I/O failed'), { code: 'EIO' });
+}
+
+for (const failStartup of [false, true]) {
+  test(`startup backlog gets a fast poll after ${failStartup ? 'a failed' : 'a successful'} scan`, async (t) => {
+    if (failStartup) t.mock.method(fs, 'readdirSync', failIO, { times: 1 });
+    const { queue, calls, receipt } = watchedQueue(t);
+    t.mock.timers.tick(200);
+    await queue.stop();
+    assert.deepEqual(calls, ['first']);
+    assert.equal(receipt('first').updatedAtMs, 200);
+    assert.equal(receipt('first').state, 'succeeded');
+  });
+}
+
+async function advance(t, ms) {
+  t.mock.timers.tick(ms);
+  await new Promise(setImmediate);
+}
+
+for (const method of ['readdirSync', 'openSync', 'renameSync']) {
+  test(`one notification recovers from 500 ms of ${method} EIO and resumes the 10 s poll`, async (t) => {
+    const { queue, calls, receipt, notify } = watchedQueue(t, false);
+    writeQuote(queue.requestsDir, 'first');
+    const fault = t.mock.method(fs, method, failIO).mock;
+    notify();
+    await new Promise(setImmediate);
+    await advance(t, 200);
+    await advance(t, 200);
+    await advance(t, 100);
+    fault.restore();
+    assert.equal(receipt('first'), undefined);
+    await advance(t, 100);
+    assert.deepEqual(calls, ['first']);
+    assert.equal(receipt('first').state, 'succeeded');
+    assert.equal(receipt('first').updatedAtMs, method === 'renameSync' ? 0 : 600);
+    const reads = t.mock.method(fs, 'readdirSync').mock;
+    await advance(t, 9999);
+    assert.equal(reads.callCount(), 0);
+    await advance(t, 1);
+    assert.equal(reads.callCount(), 1);
+  });
+}
+
+test('one unlink EIO leaves both actions receipted in the same pass and retries only cleanup', async (t) => {
+  const { queue, calls, receipt, notify } = watchedQueue(t, false);
+  writeQuote(queue.requestsDir, 'first');
+  writeQuote(queue.requestsDir, 'second');
+  t.mock.method(fs, 'unlinkSync', failIO, { times: 1 });
+  notify();
+  await new Promise(setImmediate);
+  assert.equal(receipt('first').state, 'succeeded');
+  assert.equal(receipt('second').state, 'succeeded');
+  assert.deepEqual(fs.readdirSync(queue.requestsDir), ['first.json']);
+  await advance(t, 200);
+  assert.deepEqual(fs.readdirSync(queue.requestsDir), []);
+  assert.deepEqual(calls, ['first', 'second']);
+});
+
+test('concurrent wake retries both failed receipts without repeating either action', async (t) => {
+  const { queue, calls, receipt, notify } = watchedQueue(t);
+  notify();
+  writeQuote(queue.requestsDir, 'second');
+  t.mock.method(fs, 'renameSync', failIO, { times: 2 });
+  notify();
+  await new Promise(setImmediate);
+  await advance(t, 200);
+  assert.deepEqual(calls, ['first', 'second']);
+  assert.equal(receipt('first').strategy, 'paste');
+  assert.equal(receipt('second').state, 'succeeded');
+  assert.deepEqual(fs.readdirSync(queue.requestsDir), []);
+});
+
+test('persistent receipt EIO stops fast retries after the client wait without redispatch', async (t) => {
+  const { calls, notify } = watchedQueue(t);
+  const writes = t.mock.method(fs, 'renameSync', failIO).mock;
+  notify();
+  await new Promise(setImmediate);
+  for (let i = 0; i < 13; i++) await advance(t, 200);
+  assert.equal(writes.callCount(), 14);
+  await advance(t, 1000);
+  assert.equal(writes.callCount(), 14);
+  assert.deepEqual(calls, ['first']);
+});
+
+test('valid receipt fields round-trip intact with rollback enabled', async (t) => {
+  const field = 'x'.repeat(4097);
+  const { queue, receipt } = watchedQueue(t, true, (id) =>
+    id === 'first' ? { error: field } : { ok: true, strategy: field });
+  process.env[rollbackKey] = '1';
+  writeQuote(queue.requestsDir, 'second');
+  await queue.processOnce();
+  assert.equal(receipt('first').error, field);
+  assert.equal(receipt('second').strategy, field);
+});
+
+test('rollback ignores request listing errors but rejects unsafe directories', async (t) => {
+  const queue = startEventQueue(t, { watch: false, pollIntervalMs: 0 });
+  process.env[rollbackKey] = '1';
+  t.mock.method(fs, 'readdirSync', failIO);
+  assert.deepEqual(await queue.processOnce(), []);
+  fs.chmodSync(queue.requestsDir, 0o755);
+  await assert.rejects(queue.processOnce(), /Directory permissions too open/);
+});
+
+test('watch uses a 10 s safety poll, live rollback restores 200 ms full passes and close falls back', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const watch = t.mock.method(fs, 'watch').mock;
+  const queue = startEventQueue(t);
+  const mkdir = t.mock.method(fs, 'mkdirSync').mock;
+  const reads = t.mock.method(fs, 'readdirSync').mock;
+  t.mock.timers.tick(9999);
+  assert.equal(reads.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(reads.callCount(), 1);
+  process.env[rollbackKey] = '1';
+  await queue.processOnce();
+  mkdir.resetCalls();
+  reads.resetCalls();
+  t.mock.timers.tick(199);
+  assert.equal(reads.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(mkdir.callCount(), 3);
+  assert.deepEqual(reads.calls.map((call) => call.arguments[0]),
+    [queue.requestsDir, queue.receiptsDir, queue.requestsDir]);
+  delete process.env[rollbackKey];
+  await queue.processOnce();
+  reads.resetCalls();
+  t.mock.timers.tick(200);
+  assert.equal(reads.callCount(), 0);
+  const watcher = watch.calls[0].result;
+  await new Promise((resolve) => { watcher.once('close', resolve); watcher.close(); });
+  t.mock.timers.tick(200);
+  assert.equal(reads.callCount(), 1);
+});
+
+test('watch errors immediately restore the fast fallback without restoring mkdir', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const watch = t.mock.method(fs, 'watch').mock;
+  const queue = startEventQueue(t);
+  await queue.processOnce();
+  const reads = t.mock.method(fs, 'readdirSync').mock;
+  const mkdir = t.mock.method(fs, 'mkdirSync').mock;
+  watch.calls[0].result.emit('error', new Error('watch lost'));
+  t.mock.timers.tick(200);
+  assert.equal(reads.callCount(), 1);
+  assert.equal(mkdir.callCount(), 0);
+});
+
 test('actionQueue serializes concurrent watch/processOnce triggers without duplicate execution', async () => {
   const dataDir = makeTempDir();
   const currentNow = 1_700_000_000_000;

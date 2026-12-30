@@ -166,42 +166,65 @@ export function startActionQueue({
 
   const ensureQueueDirs = () => {
     ensurePrivateDir(actionsDir);
-    ensurePrivateDir(requestsDir);
+    const requests = ensurePrivateDir(requestsDir);
     ensurePrivateDir(receiptsDir);
+    return requests;
   };
-  ensureQueueDirs();
+  const initialRequests = ensureQueueDirs();
 
   let stopped = false;
   let processing = false;
   let rerunRequested = false;
   let watcher = null;
   let timer = null;
+  let intervalMs = 0;
+  let lastCleanup = -Infinity;
+  let retryUntil;
+  const pendingReceipts = new Map();
   let activePass = null;
+  const legacyPolling = () => process.env.CODING_REWIND_NO_ACTION_QUEUE_EVENT_DRIVE === '1';
 
-  const writeReceipt = (requestId, { state, strategy, error, updatedAtMs }) => {
-    validatePrivateDir(receiptsDir);
-    const receipt = {
-      requestId,
-      state,
-      ...(strategy ? { strategy } : {}),
-      ...(error ? { error } : {}),
-      updatedAtMs: Math.round(updatedAtMs),
-    };
-    writePrivateJsonAtomic(path.join(receiptsDir, `${requestId}.json`), receipt);
-    return receipt;
+  const trigger = () => {
+    // Background passes must tolerate an unsafe directory until it is repaired.
+    void processOnce().catch(() => {});
+  };
+  const updatePolling = (fast = legacyPolling()) => {
+    if (stopped || pollIntervalMs <= 0) return;
+    const delay = watcher && !fast && pollIntervalMs === 200 ? 10_000 : pollIntervalMs;
+    if (intervalMs === delay) return;
+    intervalMs = delay;
+    clearInterval(timer);
+    timer = setInterval(trigger, delay);
+    timer.unref?.();
+  };
+  const retrySoon = () => {
+    // Cover AntigravityActionClient.defaultTimeout without polling indefinitely.
+    const time = now();
+    retryUntil ??= time + 2500;
+    if (time < retryUntil) updatePolling(true);
+  };
+  const dropWatcher = () => {
+    const old = watcher;
+    watcher = null;
+    old?.close();
+    updatePolling();
   };
 
-  const cleanupStaleFiles = (nowMs) => {
+  const cleanupStaleFiles = (nowMs, requestEntries) => {
+    lastCleanup = nowMs;
     const uid = getCurrentUid();
+    let needsFastPoll = false;
     for (const dir of [requestsDir, receiptsDir]) {
       let entries = [];
       try {
         validatePrivateDir(dir);
-        entries = fs.readdirSync(dir);
+        entries = dir === requestsDir && requestEntries ? requestEntries : fs.readdirSync(dir);
       } catch {
+        if (dir === requestsDir) needsFastPoll = true;
         continue;
       }
       for (const entry of entries) {
+        if (dir === requestsDir && entry.endsWith('.json')) needsFastPoll = true;
         const full = path.join(dir, entry);
         try {
           const st = fs.lstatSync(full);
@@ -215,6 +238,7 @@ export function startActionQueue({
         }
       }
     }
+    return needsFastPoll;
   };
 
   const runFallback = async (req, primaryError) => {
@@ -269,21 +293,79 @@ export function startActionQueue({
     }
   };
 
-  const runPass = async () => {
-    if (stopped) return [];
-    ensureQueueDirs();
-    cleanupStaleFiles(now());
-
-    let entries = [];
-    try {
-      entries = fs.readdirSync(requestsDir);
-    } catch {
-      return [];
+  const runPass = async (results) => {
+    if (stopped) return;
+    const legacy = legacyPolling();
+    updatePolling(legacy);
+    let entries;
+    if (legacy) {
+      ensureQueueDirs();
+      cleanupStaleFiles(now());
+      try {
+        entries = fs.readdirSync(requestsDir);
+      } catch {
+        return;
+      }
+    } else {
+      try {
+        validatePrivateDir(actionsDir);
+        const current = validatePrivateDir(requestsDir);
+        validatePrivateDir(receiptsDir);
+        // A watch may remain attached to the old inode after a directory swap.
+        if (watcher && (current.dev !== initialRequests.dev || current.ino !== initialRequests.ino)) {
+          dropWatcher();
+        }
+        entries = fs.readdirSync(requestsDir);
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          if (error.code) retrySoon();
+          throw error;
+        }
+        if (error.path !== receiptsDir) dropWatcher();
+        ensureQueueDirs();
+        entries = fs.readdirSync(requestsDir);
+      }
+      const time = now();
+      if (time - lastCleanup >= 60_000) cleanupStaleFiles(time, entries);
     }
 
-    const candidates = [];
-    const results = [];
+    if (pendingReceipts.size) {
+      const present = new Set(entries);
+      for (const id of pendingReceipts.keys()) {
+        if (!present.has(`${id}.json`)) pendingReceipts.delete(id);
+      }
+    }
 
+    let needsRetry = false;
+    let writeError;
+    const removeRequest = (requestId) => {
+      pendingReceipts.delete(requestId);
+      try {
+        removePrivateFile(path.join(requestsDir, `${requestId}.json`));
+      } catch {
+        needsRetry = true;
+      }
+    };
+    const finishReceipt = (requestId, { state, strategy, error, updatedAtMs }) => {
+      const receipt = {
+        requestId, state,
+        ...(strategy ? { strategy } : {}),
+        ...(error ? { error } : {}),
+        updatedAtMs: Math.round(updatedAtMs),
+      };
+      try {
+        validatePrivateDir(receiptsDir);
+        writePrivateJsonAtomic(path.join(receiptsDir, `${requestId}.json`), receipt);
+      } catch (err) {
+        pendingReceipts.set(requestId, receipt);
+        writeError ??= err;
+        return;
+      }
+      results.push(receipt);
+      removeRequest(requestId);
+    };
+
+    const candidates = [];
     for (const entry of entries) {
       if (stopped) break;
       if (!entry.endsWith('.json') || entry.startsWith('.write-')) continue;
@@ -293,79 +375,50 @@ export function startActionQueue({
       const reqPath = path.join(requestsDir, entry);
       const existingReceipt = readPrivateActionFile(path.join(receiptsDir, `${stem}.json`));
       if (existingReceipt.status === 'ok') {
-        try {
-          removePrivateFile(reqPath);
-        } catch {
-        }
+        removeRequest(stem);
         continue;
       }
       if (existingReceipt.status === 'unsafe') {
+        needsRetry = true;
         continue;
       }
 
-      const readRes = readPrivateActionFile(reqPath, { maxBytes: MAX_ACTION_FILE_BYTES });
-      if (readRes.status === 'missing' || readRes.status === 'unsafe') {
+      const readRes = readPrivateActionFile(reqPath);
+      if (readRes.status === 'missing') {
+        pendingReceipts.delete(stem);
         continue;
       }
-      if (readRes.status === 'oversize' || readRes.status === 'malformed') {
-        const receipt = writeReceipt(stem, {
-          state: 'failed',
-          error: readRes.error,
-          updatedAtMs: now(),
-        });
-        removePrivateFile(reqPath);
-        results.push(receipt);
+      if (readRes.status === 'unsafe') {
+        needsRetry = true;
         continue;
       }
-
-      const validated = validateAntigravityActionRequest(readRes.value, stem);
-      if (!validated.valid) {
-        const receipt = writeReceipt(stem, {
-          state: 'failed',
-          error: validated.error,
-          updatedAtMs: now(),
-        });
-        removePrivateFile(reqPath);
-        results.push(receipt);
+      const pending = pendingReceipts.get(stem);
+      if (pending) {
+        finishReceipt(stem, pending);
         continue;
       }
 
-      candidates.push({ reqPath, request: validated.request });
+      const validated = readRes.status === 'ok'
+        ? validateAntigravityActionRequest(readRes.value, stem)
+        : readRes;
+      if (validated.valid) candidates.push(validated.request);
+      else finishReceipt(stem, { state: 'failed', error: validated.error, updatedAtMs: now() });
     }
 
-    candidates.sort((a, b) => {
-      if (a.request.createdAtMs !== b.request.createdAtMs) {
-        return a.request.createdAtMs - b.request.createdAtMs;
-      }
-      return a.request.requestId.localeCompare(b.request.requestId);
-    });
+    candidates.sort((a, b) => a.createdAtMs - b.createdAtMs || a.requestId.localeCompare(b.requestId));
 
-    for (const item of candidates) {
+    for (const request of candidates) {
       if (stopped) break;
+      const { requestId } = request;
       const nowMs = now();
-      if (item.request.expiresAtMs < nowMs) {
-        const receipt = writeReceipt(item.request.requestId, {
-          state: 'expired',
-          error: 'Action request expired',
-          updatedAtMs: nowMs,
-        });
-        removePrivateFile(item.reqPath);
-        results.push(receipt);
-        continue;
-      }
-
-      const outcome = await dispatchRequest(item.request);
-      const receipt = writeReceipt(item.request.requestId, {
-        state: outcome.state,
-        strategy: outcome.strategy,
-        error: outcome.error,
-        updatedAtMs: now(),
-      });
-      removePrivateFile(item.reqPath);
-      results.push(receipt);
+      finishReceipt(requestId, request.expiresAtMs < nowMs
+        ? { state: 'expired', error: 'Action request expired', updatedAtMs: nowMs }
+        : { ...await dispatchRequest(request), updatedAtMs: now() });
     }
 
-    return results;
+    if (needsRetry || writeError) retrySoon();
+    else retryUntil = undefined;
+    if (writeError) throw writeError;
   };
 
   const processOnce = async () => {
@@ -375,18 +428,18 @@ export function startActionQueue({
       return activePass;
     }
     processing = true;
-    const allResults = [];
+    const results = [];
     activePass = (async () => {
       try {
         do {
           rerunRequested = false;
-          const batch = await runPass();
-          allResults.push(...batch);
+          await runPass(results);
         } while (rerunRequested && !stopped);
-        return allResults;
+        return results;
       } finally {
         processing = false;
         activePass = null;
+        if (rerunRequested && !stopped) trigger();
       }
     })();
     return activePass;
@@ -395,22 +448,17 @@ export function startActionQueue({
   if (watch) {
     try {
       watcher = fs.watch(requestsDir, () => {
-        if (!stopped) void processOnce();
+        retryUntil = undefined;
+        trigger();
       });
-      watcher.on('error', () => {});
+      watcher.on('error', dropWatcher);
+      watcher.on('close', dropWatcher);
     } catch {
       watcher = null;
     }
   }
 
-  if (pollIntervalMs > 0) {
-    timer = setInterval(() => {
-      if (!stopped) void processOnce();
-    }, pollIntervalMs);
-    if (typeof timer.unref === 'function') {
-      timer.unref();
-    }
-  }
+  updatePolling(legacyPolling() || cleanupStaleFiles(now()));
 
   const stop = async () => {
     stopped = true;
