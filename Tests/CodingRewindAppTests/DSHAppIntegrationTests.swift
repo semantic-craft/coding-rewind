@@ -149,6 +149,12 @@ struct DSHAppIntegrationTests {
         watcher.handleApplicationLaunch(bundleIdentifier: "com.apple.Safari")
         #expect(!watcher.isFallbackPollingActive)
 
+        // Keep the old requests vnode alive. The parent rename must bind the new queue without a poll.
+        try FileManager.default.moveItem(at: store.directory, to: root.appendingPathComponent("old"))
+        _ = try DSHCaptureBridgeStore(dataDirectoryURL: paths.dataDirectoryURL)
+        try #require(try await waitForState(timeout: 1) { watcher.drainPassCount > countAfterStartup })
+        #expect(watcher.isDirectoryWatcherActive)
+
         // Even with DSH not running and zero polling, DispatchSource immediately drains a newly written request.
         let captureID = UUID().uuidString
         let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
@@ -185,6 +191,70 @@ struct DSHAppIntegrationTests {
         try await flushAppKitUpdates()
         #expect(poll.intervals.count == 2)
         #expect(watcher.drainPassCount == countAfterTerminate)
+    }
+
+    @Test func sidecarConsumesRequestsAfterHandoffReplacement() async throws {
+        let root = try makeTestDir("sidecar-sweep")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let candidates = Bundle.allBundles.map {
+            $0.bundleURL.deletingLastPathComponent().appendingPathComponent("coding-rewind-sidecar")
+        } + [URL(fileURLWithPath: ".build/debug/coding-rewind-sidecar")]
+        let executable = try #require(candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) })
+        let store = try ConversationHandoffStore(dataDirectoryURL: root)
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--data-dir", root.path]
+        // No agentapi on PATH. A rejected receipt proves the worker dispatched before expiry.
+        process.environment = ["CODING_REWIND_QA": "1", "PATH": ""]
+        try process.run()
+        defer {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+        }
+        for pass in 0...1 {
+            if pass == 1 {
+                try FileManager.default.moveItem(at: store.directory, to: root.appendingPathComponent("old"))
+                _ = try ConversationHandoffStore(dataDirectoryURL: root)
+            }
+            let request = try store.submit(prompt: "test", cardIDs: [], markSynthesized: false)
+            let receipts = store.directory.appendingPathComponent("receipts")
+            try #require(try await waitForFiles(in: [receipts], timeout: 8, process: process) {
+                (try? store.receipt(for: request.requestId))?.state == .rejected
+            })
+            #expect(try ConversationSidecarWorker.acquireIfUnlocked(store: store) == nil)
+        }
+    }
+
+    @Test func defaultPollingTracksDirectoryWatcherAndLiveRollback() async throws {
+        let root = try makeTestDir("dsh-idle-interval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try DSHCaptureBridgeStore(dataDirectoryURL: root)
+        for enabled in [true, false] {
+            let poll = ManualPoll()
+            var rollback = false
+            let watcher = DSHCaptureBridgeWatcher(
+                store: store, handler: { request in
+                    Issue.record("Unexpected request in an empty bridge")
+                    return DSHCaptureBridgeReceipt(captureId: request.captureId, state: .saved,
+                                                   clipId: "unused", updatedAtMs: request.createdAtMs)
+                },
+                isDSHRunningProvider: { _ in true }, workspaceNotificationCenter: NotificationCenter(),
+                installDirectoryWatcherEnabled: enabled, usesLegacyWatchers: { rollback }, waitForPoll: poll.wait
+            )
+            watcher.start()
+            defer { watcher.stop(); poll.advance() }
+            #expect(watcher.isDirectoryWatcherActive == enabled)
+            try #require(try await waitForState(timeout: 1) { poll.intervals.count == 1 })
+            let expected = Duration.seconds(enabled ? 30 : 2)
+            #expect(poll.intervals == [expected])
+            rollback = true
+            poll.advance()
+            try #require(try await waitForState(timeout: 1) { poll.intervals.count == 2 })
+            rollback = false
+            poll.advance()
+            try #require(try await waitForState(timeout: 1) { poll.intervals.count == 3 })
+            #expect(poll.intervals == [expected, .seconds(2), expected])
+        }
     }
 
     @Test("DSHCaptureBridgeWatcher fallback sweep drains requests while DSH is running even without directory watcher")

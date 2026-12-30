@@ -1044,6 +1044,88 @@ extension AppShortcutsTests {
         }
     }
 
+    @Test func idleSelectionPopupTests() async throws {
+        var rollback = false
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+        let monitor = RecordingSelectionEventMonitor()
+        let probed = TestSignal()
+        var orderOuts = 0
+        let controller = SelectionPopupController(
+            appearance: appearance, shortcuts: shortcuts,
+            onTriggerCapture: { .ignoredBusy }, onPresentErrorHUD: {},
+            eventMonitor: monitor, usesLegacyWatchers: { rollback },
+            orderOutPanel: { panel in
+                orderOuts += 1
+                panel.orderOut(nil)
+            },
+            frontmostApplicationProvider: { (707, "com.openai.codex") },
+            mouseLocationProvider: { .zero }, topWindowNumberProvider: { _ in 0 },
+            quickProbeRunner: { _, _, _, _ in
+                probed.signal()
+                return AXQuickSelectionProbe.Result(selectionRect: nil)
+            }
+        )
+        controller.start()
+        defer { controller.stop() }
+
+        let hidden: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyUp]
+        let full = hidden.union([.scrollWheel, .keyDown, .rightMouseDown, .otherMouseDown])
+        let scroll = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                         wheel1: -10, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 1,
+                                            windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func arrow(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 1,
+                                          windowNumber: 0, context: nil, characters: "\u{F702}",
+                                          charactersIgnoringModifiers: "\u{F702}", isARepeat: false, keyCode: 123))
+        }
+        let dismissals = try [scroll, arrow(.keyDown), mouse(.leftMouseDown), mouse(.rightMouseDown), mouse(.otherMouseDown)]
+        #expect(monitor.activeGlobalMonitors.map(\.mask) == [hidden])
+        for event in dismissals { monitor.dispatchGlobal(event) }
+        monitor.dispatchGlobal(try mouse(.leftMouseUp))
+        monitor.dispatchGlobal(try arrow(.keyUp))
+        #expect(controller.probeTask == nil)
+        controller.hideImmediately()
+        monitor.lastInput.removeAll()
+        monitor.dispatchGlobal(try arrow(.keyUp, .shift))
+        let probe = try #require(controller.probeTask)
+        await probe.value
+        #expect(await probed.wait(timeout: 1))
+        #expect(controller.probeTask == nil)
+        #expect(monitor.activeGlobalMonitors.map(\.mask) == [hidden])
+        #expect(controller.loadedPanel == nil)
+        #expect(orderOuts == 0)
+
+        for (index, event) in dismissals.enumerated() {
+            controller.showForTesting(anchorPID: 707)
+            #expect(controller.isVisible)
+            #expect(monitor.activeGlobalMonitors.contains { $0.mask == full })
+            monitor.dispatchGlobal(event)
+            #expect(controller.phase == .hidden)
+            #expect(controller.loadedPanel?.isVisible == false)
+            #expect(monitor.activeGlobalMonitors.map(\.mask) == [hidden])
+            monitor.dispatchGlobal(event)
+            controller.hideImmediately()
+            #expect(orderOuts == index + 1)
+        }
+
+        rollback = true
+        controller.handleApplicationActivation(activatedPID: 707, bundleIdentifier: "com.openai.codex")
+        #expect(monitor.activeGlobalMonitors.map(\.mask) == [full])
+        let before = orderOuts
+        monitor.dispatchGlobal(try arrow(.keyDown))
+        monitor.dispatchGlobal(try mouse(.leftMouseDown))
+        #expect(orderOuts == before + 2)
+        rollback = false
+        controller.handleApplicationActivation(activatedPID: 707, bundleIdentifier: "com.openai.codex")
+        #expect(monitor.activeGlobalMonitors.map(\.mask) == [hidden])
+    }
+
     @Test func selectionPopupMonitorsStayUninstalledWhileIdleAndScopeMouseMovedToInteractivePanelLifecycle() async throws {
         let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
         appearance.setShowsSelectionPopup(true)
@@ -1443,7 +1525,41 @@ extension AppShortcutsTests {
         #expect(!controller.hasHostGestureMonitor)
     }
 
-    @Test func selectionPopupGenerationCancellationDropsStaleBackgroundProbeResult() async throws {
+    @Test(arguments: [CGEventType.rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown])
+    func delayedSelectionPopupTests(input: CGEventType) async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+        let monitor = RecordingSelectionEventMonitor()
+        var point = CGPoint(x: 100, y: 100)
+        let controller = SelectionPopupController(
+            appearance: appearance, shortcuts: shortcuts, onTriggerCapture: { .ignoredBusy }, onPresentErrorHUD: {},
+            eventMonitor: monitor, usesLegacyWatchers: { false },
+            frontmostApplicationProvider: { (707, "com.openai.codex") },
+            mouseLocationProvider: { point }, topWindowNumberProvider: { _ in 0 },
+            quickProbeRunner: { _, _, _, _ in Issue.record("Stale drag reached AX"); return nil }
+        )
+        controller.start()
+        defer { controller.stop() }
+        func send(_ type: NSEvent.EventType, at time: TimeInterval) throws {
+            monitor.dispatchGlobal(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: time, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        try send(.leftMouseDown, at: 10)
+        point.x += 20
+        try send(.leftMouseDragged, at: 11)
+        let interrupted = input == .rightMouseDown || input == .otherMouseDown
+        monitor.lastInput[input] = interrupted ? 12 : 14
+        try send(.leftMouseUp, at: 13)
+        if interrupted { #expect(controller.probeTask == nil) }
+        await controller.probeTask?.value
+        #expect(controller.loadedPanel == nil)
+        #expect(!monitor.hasActiveMonitor(kind: .global, matching: .keyDown))
+    }
+
+    @Test(arguments: [NSEvent.EventType.scrollWheel, .keyDown, .rightMouseDown, .otherMouseDown, .leftMouseDown, nil])
+    func selectionPopupGenerationCancellationDropsStaleBackgroundProbeResult(input: NSEvent.EventType?) async throws {
         let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
         appearance.setShowsSelectionPopup(true)
         appearance.setSelectionPopupScope(.recommendedApps)
@@ -1465,6 +1581,7 @@ extension AppShortcutsTests {
             mouseLocationProvider: { state.mouseLocation },
             pressedMouseButtonsProvider: { state.pressedButtons },
             modifierFlagsProvider: { [] },
+            topWindowNumberProvider: { _ in 0 },
             quickProbeRunner: { _, _, _, _ in
                 started.signal()
                 #expect(release.wait(timeout: .now() + .seconds(2)) == .success)
@@ -1474,44 +1591,48 @@ extension AppShortcutsTests {
         defer { controller.stop() }
 
         controller.start()
+        let initialPanel = controller.loadedPanel
+        #expect((initialPanel != nil) == idleWatcherOptimizationDisabled())
+        func mouse(_ type: NSEvent.EventType, at timestamp: TimeInterval) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: state.mouseLocation, modifierFlags: [],
+                                            timestamp: timestamp, windowNumber: 0, context: nil, eventNumber: 20,
+                                            clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
         state.mouseLocation = CGPoint(x: 300, y: 400)
-        let down = try #require(NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: state.mouseLocation,
-            modifierFlags: [],
-            timestamp: 20,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 20,
-            clickCount: 1,
-            pressure: 1
-        ))
-        spyMonitor.dispatchGlobal(down)
-
+        spyMonitor.dispatchGlobal(try mouse(.leftMouseDown, at: 20))
         state.mouseLocation = CGPoint(x: 410, y: 400)
-        let up = try #require(NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: state.mouseLocation,
-            modifierFlags: [],
-            timestamp: 21,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 21,
-            clickCount: 1,
-            pressure: 0
-        ))
-        spyMonitor.dispatchGlobal(up)
+        spyMonitor.dispatchGlobal(try mouse(.leftMouseUp, at: 21))
 
         // Wait until the background probe has started running on the serial AX queue
         try #require(await started.wait(timeout: 0.6))
         let probe = try #require(controller.probeTask)
 
-        // User starts a new click/scroll -> hides & bumps generation BEFORE the in-flight probe returns
-        controller.hideImmediately()
+        if let input {
+            let event: NSEvent
+            switch input {
+            case .scrollWheel:
+                let scroll = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                                  wheel1: -10, wheel2: 0, wheel3: 0))
+                scroll.timestamp = 22_000_000_000
+                event = try #require(NSEvent(cgEvent: scroll))
+            case .keyDown:
+                event = try #require(NSEvent.keyEvent(with: input, location: .zero, modifierFlags: [], timestamp: 23,
+                                                      windowNumber: 0, context: nil, characters: "a",
+                                                      charactersIgnoringModifiers: "a", isARepeat: true, keyCode: 0))
+            default:
+                event = try mouse(input, at: 22)
+            }
+            spyMonitor.dispatchGlobal(event)
+        }
         release.signal()
         await probe.value
-        #expect(!controller.isVisible)
-        #expect(controller.phase == .hidden)
+        if input == nil {
+            #expect(controller.isVisible)
+        } else {
+            #expect(controller.phase == .hidden)
+            #expect(!controller.isVisible)
+            #expect(controller.loadedPanel === initialPanel)
+        }
     }
 
     @Test func settingsCapturePageExposesScopePickerAndChatGPTBacklinkToggle() async throws {
@@ -1707,6 +1828,9 @@ private final class RecordingSelectionEventMonitor: SelectionEventMonitoring {
     }
 
     private(set) var activeTokens: [Token] = []
+    var lastInput: [CGEventType: TimeInterval] = [:]
+
+    func lastEventTime(_ type: CGEventType) -> TimeInterval { lastInput[type, default: 0] }
 
     var activeGlobalMonitors: [Token] { activeTokens.filter { $0.kind == .global } }
     var activeLocalMonitors: [Token] { activeTokens.filter { $0.kind == .local } }
@@ -1739,6 +1863,9 @@ private final class RecordingSelectionEventMonitor: SelectionEventMonitoring {
     }
 
     func dispatchGlobal(_ event: NSEvent) {
+        if let type = CGEventType(rawValue: UInt32(event.type.rawValue)), type != .keyDown || !event.isARepeat {
+            lastInput[type] = event.timestamp
+        }
         let eventMask = NSEvent.EventTypeMask(type: event.type)
         for token in activeGlobalMonitors where !token.mask.intersection(eventMask).isEmpty {
             token.handler(event)

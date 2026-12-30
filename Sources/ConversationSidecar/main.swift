@@ -13,7 +13,13 @@ private func executableIdentity(at url: URL) -> String? {
 
 private final class SidecarRunner: @unchecked Sendable {
     private let store: ConversationHandoffStore
-    private let worker: ConversationSidecarWorker
+    private var worker: (directory: ino_t, instance: ConversationSidecarWorker)?
+    private var handoffInode: ino_t? {
+        var info = stat()
+        return lstat(store.directory.path, &info) == 0 ? info.st_ino : nil
+    }
+    private var requestsDirectory: URL { store.directory.appendingPathComponent("requests", isDirectory: true) }
+    private var handoffWatcher: DispatchSourceFileSystemObject?
     private let environment: [String: String]
     private let executable: URL
     private let initialIdentity: String
@@ -24,13 +30,11 @@ private final class SidecarRunner: @unchecked Sendable {
 
     init(
         store: ConversationHandoffStore,
-        worker: ConversationSidecarWorker,
         environment: [String: String],
         executable: URL,
         initialIdentity: String
     ) {
         self.store = store
-        self.worker = worker
         self.environment = environment
         self.executable = executable
         self.initialIdentity = initialIdentity
@@ -44,28 +48,47 @@ private final class SidecarRunner: @unchecked Sendable {
             self.installUpgradeWatcher(on: queue)
 
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .milliseconds(500))
+            self.sweepTimer = timer
+            self.scheduleSweep()
             timer.setEventHandler { [weak self] in
-                self?.runCycle()
+                guard let self else { return }
+                if self.handoffWatcher == nil || self.requestWatcher == nil {
+                    self.installRequestWatcher(on: queue)
+                }
+                if self.upgradeWatcher == nil {
+                    self.installUpgradeWatcher(on: queue)
+                }
+                self.scheduleSweep()
+                self.runCycle()
             }
             timer.resume()
-            self.sweepTimer = timer
 
             self.runCycle()
         }
     }
 
+    private func scheduleSweep() {
+        let legacy = ProcessInfo.processInfo.environment["CODING_REWIND_NO_IDLE_WATCHER_OPT"] == "1"
+        let slow = handoffWatcher != nil && requestWatcher != nil && upgradeWatcher != nil && !legacy
+        let interval = DispatchTimeInterval.seconds(slow ? 60 : 5)
+        let leeway: DispatchTimeInterval = slow ? .seconds(5) : .milliseconds(500)
+        sweepTimer?.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+    }
+
     private func installRequestWatcher(on queue: DispatchQueue) {
+        handoffWatcher?.cancel()
         requestWatcher?.cancel()
-        requestWatcher = nil
-        let requestsDir = store.directory.appendingPathComponent("requests", isDirectory: true)
-        requestWatcher = makeDirectoryWatcher(at: requestsDir, on: queue) { [weak self] flags in
+        let invalidation: DispatchSource.FileSystemEvent = [.delete, .revoke, .rename]
+        let onEvent: (DispatchSource.FileSystemEvent) -> Void = { [weak self] flags in
             guard let self else { return }
-            if flags.contains(.delete) || flags.contains(.revoke) {
+            if !flags.isDisjoint(with: invalidation) {
                 self.installRequestWatcher(on: queue)
+                self.scheduleSweep()
             }
             self.runCycle()
         }
+        handoffWatcher = makeDirectoryWatcher(at: store.directory, on: queue, events: invalidation, onEvent: onEvent)
+        requestWatcher = makeDirectoryWatcher(at: requestsDirectory, on: queue, onEvent: onEvent)
     }
 
     private func installUpgradeWatcher(on queue: DispatchQueue) {
@@ -74,8 +97,9 @@ private final class SidecarRunner: @unchecked Sendable {
         let executableDir = executable.deletingLastPathComponent()
         upgradeWatcher = makeDirectoryWatcher(at: executableDir, on: queue) { [weak self] flags in
             guard let self else { return }
-            if flags.contains(.delete) || flags.contains(.revoke) {
+            if !flags.isDisjoint(with: [.delete, .revoke, .rename]) {
                 self.installUpgradeWatcher(on: queue)
+                self.scheduleSweep()
             }
             self.runCycle()
         }
@@ -84,17 +108,19 @@ private final class SidecarRunner: @unchecked Sendable {
     private func makeDirectoryWatcher(
         at url: URL,
         on queue: DispatchQueue,
+        events: DispatchSource.FileSystemEvent = [.write, .rename, .delete, .extend, .attrib, .revoke],
         onEvent: @escaping (DispatchSource.FileSystemEvent) -> Void
     ) -> DispatchSourceFileSystemObject? {
         let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
-            eventMask: [.write, .rename, .delete, .extend, .attrib, .revoke],
+            eventMask: events,
             queue: queue
         )
         source.setEventHandler { [weak source] in
-            onEvent(source?.data ?? [])
+            guard let source, !source.isCancelled else { return }
+            onEvent(source.data)
         }
         source.setCancelHandler {
             close(fd)
@@ -107,14 +133,26 @@ private final class SidecarRunner: @unchecked Sendable {
         guard executableIdentity(at: executable) == initialIdentity else {
             exit(0)
         }
+        // A queued request event can run before the parent rename notification.
+        guard let directory = handoffInode else {
+            worker = nil
+            return
+        }
         do {
-            try worker.processPending { SidecarAgentAPI.invoke(prompt: $0.prompt, environment: environment) }
+            if worker?.directory != directory {
+                worker = nil
+                let current = try ConversationHandoffStore(dataDirectoryURL: store.directory.deletingLastPathComponent())
+                worker = (directory, try ConversationSidecarWorker(store: current))
+            }
+            try worker?.instance.processPending { SidecarAgentAPI.invoke(prompt: $0.prompt, environment: environment) }
             let now = Date()
             if now >= nextRecovery {
                 try store.recover(now: now)
                 nextRecovery = now.addingTimeInterval(3600)
             }
         } catch {
+            // The queue may have moved between writing a receipt and removing its request.
+            guard handoffInode == directory, FileManager.default.fileExists(atPath: requestsDirectory.path) else { return }
             FileHandle.standardError.write(Data("Coding Rewind sidecar could not access its private queue.\n".utf8))
             exit(1)
         }
@@ -130,7 +168,6 @@ guard arguments.count == 3, arguments[1] == "--data-dir", arguments[2].hasPrefix
 }
 do {
     let store = try ConversationHandoffStore(dataDirectoryURL: URL(fileURLWithPath: arguments[2], isDirectory: true))
-    let worker = try ConversationSidecarWorker(store: store)
     let environment = ProcessInfo.processInfo.environment
     let executable = URL(fileURLWithPath: arguments[0]).resolvingSymlinksInPath()
     guard let identity = executableIdentity(at: executable) else { exit(1) }
@@ -138,7 +175,6 @@ do {
     let queue = DispatchQueue(label: "dev.codingrewind.sidecar.loop")
     let runner = SidecarRunner(
         store: store,
-        worker: worker,
         environment: environment,
         executable: executable,
         initialIdentity: identity
