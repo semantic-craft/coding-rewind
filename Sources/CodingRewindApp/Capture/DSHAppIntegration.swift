@@ -95,8 +95,9 @@ public final class DSHCaptureBridgeWatcher {
     private let isDSHRunningProvider: @MainActor (_ excludingPID: pid_t?) -> Bool
     private let workspaceNotificationCenter: NotificationCenter
     private let installDirectoryWatcherEnabled: Bool
+    private let usesLegacyWatchers: () -> Bool
 
-    private var directorySource: DispatchSourceFileSystemObject?
+    private var directorySources: [DispatchSourceFileSystemObject] = []
     private var drainTask: Task<Void, Never>?
     private var drainTaskGeneration: UInt64 = 0
     private var fallbackPollTask: Task<Void, Never>?
@@ -108,7 +109,7 @@ public final class DSHCaptureBridgeWatcher {
     private var needsAnotherPass = false
 
     package private(set) var drainPassCount = 0
-    package var isDirectoryWatcherActive: Bool { directorySource != nil }
+    package var isDirectoryWatcherActive: Bool { directorySources.count == 2 }
     package var isFallbackPollingActive: Bool { fallbackPollTask != nil }
 
     public convenience init(
@@ -139,11 +140,13 @@ public final class DSHCaptureBridgeWatcher {
         isDSHRunningProvider: @escaping @MainActor (_ excludingPID: pid_t?) -> Bool,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         installDirectoryWatcherEnabled: Bool = true,
+        usesLegacyWatchers: @escaping () -> Bool = idleWatcherOptimizationDisabled,
         waitForPoll: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.store = store
         self.pollInterval = pollInterval
         self.waitForPoll = waitForPoll
+        self.usesLegacyWatchers = usesLegacyWatchers
         self.handler = handler
         self.onProcessed = onProcessed
         self.isDSHRunningProvider = isDSHRunningProvider
@@ -155,7 +158,7 @@ public final class DSHCaptureBridgeWatcher {
         isRunning = false
         drainTask?.cancel()
         fallbackPollTask?.cancel()
-        directorySource?.cancel()
+        directorySources.forEach { $0.cancel() }
         if let launchObserver {
             workspaceNotificationCenter.removeObserver(launchObserver)
         }
@@ -208,8 +211,8 @@ public final class DSHCaptureBridgeWatcher {
         fallbackPollGeneration &+= 1
         fallbackPollTask?.cancel()
         fallbackPollTask = nil
-        directorySource?.cancel()
-        directorySource = nil
+        directorySources.forEach { $0.cancel() }
+        directorySources.removeAll()
         if let launchObserver {
             workspaceNotificationCenter.removeObserver(launchObserver)
             self.launchObserver = nil
@@ -222,7 +225,7 @@ public final class DSHCaptureBridgeWatcher {
 
     package func handleApplicationLaunch(bundleIdentifier: String?) {
         guard isRunning, bundleIdentifier == AppBundleID.dsh else { return }
-        if directorySource == nil {
+        if !isDirectoryWatcherActive {
             installDirectoryWatcher()
         }
         reconcileFallbackPolling(excludingPID: nil)
@@ -236,23 +239,35 @@ public final class DSHCaptureBridgeWatcher {
     }
 
     private func installDirectoryWatcher() {
-        directorySource?.cancel()
-        directorySource = nil
+        directorySources.forEach { $0.cancel() }
+        directorySources.removeAll()
         guard installDirectoryWatcherEnabled, isRunning else { return }
 
-        let fd = open(store.requestsDirectory.path, O_EVTONLY)
+        // A rename of dsh-captures leaves its requests vnode alive at the old path.
+        watchDirectory(store.directory, events: [.rename, .delete, .revoke])
+        watchDirectory(store.requestsDirectory, events: [.write, .extend, .rename, .delete, .revoke])
+    }
+
+    private func watchDirectory(_ url: URL, events: DispatchSource.FileSystemEvent) {
+        let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
-            eventMask: [.write, .extend, .rename, .delete, .revoke],
+            eventMask: events,
             queue: DispatchQueue.main
         )
         source.setEventHandler { [weak self, weak source] in
-            let flags = source?.data ?? []
+            guard let source, !source.isCancelled else { return }
+            let flags = source.data
             MainActor.assumeIsolated {
                 guard let self, self.isRunning else { return }
-                if flags.contains(.delete) || flags.contains(.revoke) {
+                if !flags.isDisjoint(with: [.delete, .revoke, .rename]) {
                     self.installDirectoryWatcher()
+                    if !self.isDirectoryWatcherActive {
+                        self.fallbackPollTask?.cancel()
+                        self.fallbackPollTask = nil
+                        self.reconcileFallbackPolling(excludingPID: nil)
+                    }
                 }
                 self.scheduleDrain()
             }
@@ -261,7 +276,7 @@ public final class DSHCaptureBridgeWatcher {
             close(fd)
         }
         source.resume()
-        directorySource = source
+        directorySources.append(source)
     }
 
     private func reconcileFallbackPolling(excludingPID: pid_t?) {
@@ -279,11 +294,15 @@ public final class DSHCaptureBridgeWatcher {
                 while !Task.isCancelled {
                     guard let self, self.isRunning, self.isDSHRunningProvider(nil) else { break }
                     do {
-                        try await self.waitForPoll(self.pollInterval)
+                        // Preserve explicit polling intervals supplied by callers.
+                        let slow = self.pollInterval == .seconds(2) && self.isDirectoryWatcherActive
+                            && !self.usesLegacyWatchers()
+                        try await self.waitForPoll(slow ? .seconds(30) : self.pollInterval)
                     } catch {
                         break
                     }
                     guard !Task.isCancelled, self.isRunning, self.isDSHRunningProvider(nil) else { break }
+                    if !self.isDirectoryWatcherActive { self.installDirectoryWatcher() }
                     await self.drainOnce()
                 }
             }
