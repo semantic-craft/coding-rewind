@@ -460,7 +460,7 @@ public final class QuickPeekHUDRootView: NSView {
         column.edgeInsets = .init(top: 10, left: 0, bottom: 0, right: 0)
         pin(column, inset: 12)
         search.change = { coordinator.applyFilter(.searchHUD($0)) }
-        observation.refresh()
+        observation.start()
     }
 
     private var lang: AppLanguage {

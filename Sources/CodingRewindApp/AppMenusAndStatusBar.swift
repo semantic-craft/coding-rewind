@@ -645,8 +645,18 @@ public final class StatusItemController: NSObject, NSMenuDelegate {
     }
 }
 
+private final class SettingsWindow: NSWindow {
+    override func order(_ place: OrderingMode, relativeTo otherWin: Int) {
+        if let root = contentView as? SettingsRootView {
+            if place == .out { root.stopObserving() } else { root.resumeObserving() }
+        }
+        super.order(place, relativeTo: otherWin)
+    }
+}
+
 @MainActor
 public final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private let makeRoot: () -> SettingsRootView
     private let coordinator: AppCoordinator
     private let loginItemController: LoginItemController?
     private let permissionState: AccessibilityPermissionState
@@ -679,7 +689,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         self.permissionPollInterval = permissionPollInterval
         self.waitForPoll = waitForPoll
 
-        let window = NSWindow(
+        let window = SettingsWindow(
             contentRect: NSRect(origin: .zero, size: SettingsLayout.contentSize),
             styleMask: [.titled, .closable],
             backing: .buffered,
@@ -687,24 +697,24 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         )
         window.title = AppStrings.settingsWindowTitle(in: appearance.effectiveLanguage)
         window.isReleasedWhenClosed = false
-        let rootView = SettingsRootView(
-            coordinator: coordinator,
-            appearance: appearance,
-            shortcuts: shortcuts,
-            loginItemController: loginItemController,
-            updater: updater,
-            permissionState: permissionState,
-            connectionDraft: draft,
-            navigationModel: navigationModel,
-            onCommand: onCommand,
-            onClose: { [weak window] in
-                window?.close()
-            }
-        )
-        window.contentView = rootView
+        makeRoot = { [weak window] in
+            SettingsRootView(
+                coordinator: coordinator,
+                appearance: appearance,
+                shortcuts: shortcuts,
+                loginItemController: loginItemController,
+                updater: updater,
+                permissionState: permissionState,
+                connectionDraft: draft,
+                navigationModel: navigationModel,
+                onCommand: onCommand,
+                onClose: { [weak window] in window?.close() }
+            )
+        }
         window.setContentSize(SettingsLayout.contentSize)
         super.init(window: window)
         window.delegate = self
+        if ViewObservation.keepObservingOffscreen { window.contentView = makeRoot() }
     }
 
     @available(*, unavailable)
@@ -727,6 +737,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         permissionState.refresh()
         if wasClosed {
             connectionDraft.reset(memosURL: coordinator.connectionSettings.memosURL)
+        }
+        if let window, !(window.contentView is SettingsRootView) {
+            window.contentView = makeRoot()
         }
         if !hasCenteredOnce {
             window?.center()
@@ -753,6 +766,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     public func windowWillClose(_ notification: Notification) {
         permissionPollTask?.cancel()
         permissionPollTask = nil
+        guard !ViewObservation.keepObservingOffscreen, let window else { return }
+        (window.contentView as? SettingsRootView)?.stopObserving()
+        window.makeFirstResponder(nil)
+        window.contentView = NSView()
     }
 
     public func refreshPermissions() {

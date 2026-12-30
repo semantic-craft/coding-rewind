@@ -240,8 +240,11 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         sidebar.sized(width: SettingsLayout.sidebarWidth)
         let detail = NSStackView.column([titleLabel.padded(16), scroll], spacing: 0)
         pin(NSStackView.panes([sidebar, detail], spacing: 0))
-        observation.refresh()
+        observation.start()
     }
+
+    func stopObserving() { observation.stop() }
+    func resumeObserving() { observation.start() }
 
     private var lang: AppLanguage {
         preferences.effectiveLanguage

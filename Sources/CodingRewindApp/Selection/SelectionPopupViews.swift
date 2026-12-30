@@ -75,13 +75,14 @@ final class SelectionPlacePopoverView: PopupSurface {
     required init?(coder: NSCoder) { fatalError() }
 
     func endPresentation() {
+        observation.stop()
         sizeDidChange = nil
     }
 
     func beginPresentation(onResize: @escaping () -> Void) {
         sizeDidChange = onResize
         items = []
-        observation.refresh()
+        observation.start(refreshIfActive: true)
     }
 
     private func update() {

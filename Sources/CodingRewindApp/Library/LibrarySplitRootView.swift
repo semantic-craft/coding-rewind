@@ -93,8 +93,10 @@ final class LibrarySplitRootView: NSView {
         setWidth(sidebar, 200, 220, 260)
         workspace.install(center, inset: 12)
         pin(split)
-        observation.refresh()
+        observation.start()
     }
+
+    func stopObserving() { observation.stop() }
 
     required init?(coder: NSCoder) { fatalError() }
 

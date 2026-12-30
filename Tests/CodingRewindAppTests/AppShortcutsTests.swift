@@ -830,3 +830,103 @@ private actor BlockingAppSelectionCapturer: SelectionCapturing {
 private struct UnusedSelectionCapturer: SelectionCapturing {
     func captureFrontmostSelection() async throws -> CapturedSelection { throw RewindError.ioError("Capture is not used by menu launch") }
 }
+
+extension AppShortcutsTests {
+    @Test func offscreenObservationParity() throws {
+        let flag = "CODING_REWIND_NO_OFFSCREEN_OBSERVATION_STOP"
+        let prior = ProcessInfo.processInfo.environment[flag]
+        defer { if let prior { setenv(flag, prior, 1) } else { unsetenv(flag) } }
+        unsetenv(flag)
+
+        let dir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".test-data/observation-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir.appendingPathComponent("Data"),
+                                     antigravityConfigDirectoryURL: dir.appendingPathComponent("Config"))
+        let coordinator = try AppCoordinator(
+            paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1",
+                                        KeychainTokenStore.disableKeychainFallbackEnvironmentKey: "1"],
+            capturer: UnusedSelectionCapturer(), dshReadinessCheck: { false }
+        )
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+        let settings = SettingsWindowController(coordinator: coordinator, appearance: appearance,
+                                                shortcuts: shortcuts, permissionState: .init(checkTrusted: { false }),
+                                                onCommand: { _ in })
+        let window = try #require(settings.window)
+        let mountedAtLaunch = window.contentView is SettingsRootView
+        #expect(!mountedAtLaunch)
+        let tray = StatusTextTray(coordinator: coordinator, appearance: appearance,
+                                  onCommand: { _ in }, onMore: {}, onSaved: {})
+        let anchor = StatusTrayAnchorContext(
+            anchorRect: NSRect(x: 500, y: 870, width: 24, height: 30),
+            display: StatusTrayDisplayGeometry(frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                                               visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 870),
+                                               fallbackMenuBarHeight: 30)
+        )
+        let snapshot = coordinator.menuStatusSnapshot(isHUDVisible: false, isAccessibilityTrusted: true)
+        let model = SelectionPlacePopoverModel()
+        let popover = SelectionPlacePopoverView(model: model)
+        let library = LibraryWindowController(coordinator: coordinator, language: .en, onCommand: { _ in })
+        defer { window.close(); tray.close(); popover.endPresentation(); library.close() }
+
+        for expected in [100, 0] {
+            if expected == 100 { setenv(flag, "1", 1) } else { unsetenv(flag) }
+            settings.show(page: .connection)
+            tray.captureState = .idle
+            tray.show(anchorContext: anchor, snapshot: snapshot)
+            model.query = ""
+            popover.beginPresentation {}
+            coordinator.librarySearchText = ""
+            library.mountContentIfNeeded()
+            _ = CFRunLoopRunInMode(.defaultMode, 0, true)
+            // Hold detached roots deliberately so deallocation cannot mask a live observer.
+            let root = try #require(window.contentView as? SettingsRootView)
+            let libraryRoot = try #require(library.window?.contentView as? LibrarySplitRootView)
+            let search = try #require(libraryRoot.editableField(AXID.Library.searchField))
+            let surface = try #require(tray.panelWindow.contentView)
+            window.close()
+            tray.close()
+            popover.endPresentation()
+            library.unmountContentIfNeeded()
+            #expect((window.contentView === root) == (expected == 100))
+
+            var settingsRenders = 0, trayRenders = 0, popoverRenders = 0, libraryRenders = 0
+            for index in 1...100 {
+                autoreleasepool {
+                    let button = root.control(NSButton.self, identifiedBy: AXID.Settings.navigation(.general))
+                    let capture = surface.control(NSButton.self, identifiedBy: AXID.StatusTray.captureSelection)
+                    let previousQuery = popover.search.stringValue
+                    let previousSearch = search.stringValue
+                    settings.navigationModel.selectedPage = index.isMultiple(of: 2) ? .menuBar : .general
+                    tray.captureState = .retry("text", message: "retry \(index)")
+                    model.query = "query \(index)"
+                    coordinator.librarySearchText = "search \(index)"
+                    // Deliver each coalesced write in a separate turn, without sleeping.
+                    _ = CFRunLoopRunInMode(.defaultMode, 0, true)
+                    if root.control(NSButton.self, identifiedBy: AXID.Settings.navigation(.general)) !== button { settingsRenders += 1 }
+                    if surface.control(NSButton.self, identifiedBy: AXID.StatusTray.captureSelection) !== capture { trayRenders += 1 }
+                    if popover.search.stringValue != previousQuery { popoverRenders += 1 }
+                    if search.stringValue != previousSearch { libraryRenders += 1 }
+                }
+            }
+            #expect(settingsRenders == expected)
+            #expect(trayRenders == expected)
+            #expect(popoverRenders == expected)
+            #expect(libraryRenders == expected)
+            withExtendedLifetime(libraryRoot) {}
+
+            settings.show()
+            tray.show(anchorContext: anchor, snapshot: snapshot)
+            popover.beginPresentation {}
+            library.mountContentIfNeeded()
+            #expect((window.contentView === root) == (expected == 100))
+            #expect(window.contentView?.control(NSButton.self, identifiedBy: AXID.Settings.openMenuBarSettings) != nil)
+            #expect(surface.control(NSButton.self, identifiedBy: AXID.StatusTray.retrySave) != nil)
+            #expect(popover.search.stringValue == "query 100")
+            #expect(library.window?.contentView?.editableField(AXID.Library.searchField)?.stringValue == "search 100")
+        }
+    }
+}

@@ -38,7 +38,12 @@ extension AppCoordinator {
         await refresh(includeLibrary: false)
     }
 
-    public func refresh(includeLibrary: Bool) async {
+    public func refresh(includeLibrary: Bool, forceRefresh: Bool = true) async {
+        // A warm summon must not supersede an in-flight explicit refresh.
+        if includeLibrary, !forceRefresh,
+           ProcessInfo.processInfo.environment["CODING_REWIND_NO_HUD_CACHE_REUSE"] != "1",
+           reuseFreshHUDLibrary() { return }
+
         let ticket = beginRefresh()
         var hotCacheBaseline = hotCache.loadSnapshot()
         guard let baseURL = paths.resolveMemosBaseURL(environment: environment),
@@ -106,6 +111,53 @@ extension AppCoordinator {
             pruneRemovedCardDetails()
             setBanner(.syncFailedShowingLocal, isError: true)
         }
+    }
+
+    private func reuseFreshHUDLibrary() -> Bool {
+        // Leave all queued writes and deletes to the usual flush/drain path.
+        guard !hudCacheNeedsRemoteRefresh,
+              outbox.loadEntries().isEmpty, (try? pendingRemoteDeletes.load().isEmpty) == true,
+              let baseURL = paths.resolveMemosBaseURL(environment: environment),
+              let token = KeychainTokenStore.resolveToken(environment: environment),
+              let entry = LibraryCache(fileURL: paths.libraryCacheFileURL).loadFresh(baseURL: baseURL, token: token)
+        else { return false }
+        guard canPublishLocalCards(matchingRevision: localCardsRevision) else { return true }
+
+        let records = entry.snippets.filter { !deletedClipIDs.contains($0.id) }
+        let cutoff = Date().addingTimeInterval(-RewindCard.hotWindowSeconds)
+        let hot = records.filter {
+            $0.createdAt >= cutoff && $0.status != .synthesized && !archivedClipIDs.contains($0.id)
+        }
+        // Keep the original wire text and the existing projection on repeated opens.
+        if places != entry.places { places = entry.places }
+        let cardsMatchHot = cards.count == hot.count && zip(cards, hot).allSatisfy { card, record in
+            card.id == record.id
+                && card.verbatimText.utf8.elementsEqual(record.verbatimText.utf8)
+                && !card.isOfflinePending
+                && card == RewindCard(
+                    from: record, rawContent: card.rawContent,
+                    status: record.status == .pending ? .pending : .ready, isOfflinePending: false
+                )
+        }
+        if libraryRecords == records, cardsMatchHot { return true }
+        let existing = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        libraryRecords = records
+        cards = hot.map { record in
+            if let card = existing[record.id],
+               card.verbatimText.utf8.elementsEqual(record.verbatimText.utf8),
+               !card.isOfflinePending,
+               card == RewindCard(from: record, rawContent: card.rawContent,
+                                  status: record.status == .pending ? .pending : .ready, isOfflinePending: false) {
+                return card
+            }
+            return LibraryProjector.synthesizeRewindCard(from: record)
+        }
+        if focusedCardID == nil { focusedCardID = cards.first?.id }
+        reconcilePendingDeleteConfirmation()
+        reconcileConversationDraftState()
+        reconcileInspectedCardVisibility()
+        pruneRemovedCardDetails()
+        return true
     }
 
     @discardableResult

@@ -233,6 +233,7 @@ final class StatusTextTray {
 
     func close() {
         let wasVisible = panel.isVisible
+        body?.stopObserving()
         panel.orderOut(nil)
         outsidePointerTracker.reset()
         highlighted = false
@@ -675,8 +676,10 @@ private final class StatusTextTrayBody: RewindView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func stopObserving() { observation.stop() }
+
     func measure() -> CGFloat {
-        observation.refresh()
+        observation.start(refreshIfActive: true)
         return ceil(column.fittingSize.height) + Metrics.verticalPadding * 2
     }
 

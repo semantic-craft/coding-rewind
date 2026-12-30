@@ -299,7 +299,17 @@ extension AppCoordinator {
             updateHotCache: false,
             allowCachedSnapshot: false
         )
-        guard !Task.isCancelled, revision == libraryRevision else { return nil }
+        guard !Task.isCancelled, revision == libraryRevision else {
+            if revision != libraryRevision {
+                // Keep offline disk cache intact, but require a fresh remote fetch
+                // before reusing warm HUD cache so a stale GET never reverts edits.
+                hudCacheNeedsRemoteRefresh = true
+            }
+            return nil
+        }
+        if snapshot.resolution == .online {
+            hudCacheNeedsRemoteRefresh = false
+        }
         places = snapshot.places
         syncPendingRemoteDeletesFromDisk()
         let records = snapshot.snippets.filter { !deletedClipIDs.contains($0.id) }

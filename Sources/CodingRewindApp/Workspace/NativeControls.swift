@@ -7,12 +7,31 @@ import Observation
 /// values on the next main-loop turn. The model never owns the window.
 @MainActor
 final class ViewObservation {
+    static var keepObservingOffscreen: Bool {
+        ProcessInfo.processInfo.environment["CODING_REWIND_NO_OFFSCREEN_OBSERVATION_STOP"] == "1"
+    }
+
+    private var isActive = false
     private var generation = 0
     private let render: () -> Void
 
     init(_ render: @escaping () -> Void) { self.render = render }
 
+    func start(refreshIfActive: Bool = false) {
+        guard !isActive || refreshIfActive else { return }
+        isActive = true
+        refresh()
+    }
+
+    func stop() {
+        guard isActive, !Self.keepObservingOffscreen else { return }
+        isActive = false
+        // Invalidate both pending deliveries and one-shot observers still awaiting a write.
+        generation += 1
+    }
+
     func refresh() {
+        guard isActive else { return }
         generation += 1
         withObservationTracking(render) { [weak self, generation] in
             RunLoop.main.perform(inModes: [.common]) { [weak self] in

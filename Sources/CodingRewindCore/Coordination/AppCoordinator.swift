@@ -133,6 +133,7 @@ public final class AppCoordinator {
     public internal(set) var placePicker: PlacePickerState?
     public var focusedRecordID: String?
     @ObservationIgnored var libraryRevision = 0
+    @ObservationIgnored var hudCacheNeedsRemoteRefresh = false
     @ObservationIgnored var pendingPlacePatchTasks: [String: Task<PlacePatchOutcome, Never>] = [:]
     @ObservationIgnored var remappedSnippetIDs: [String: String] = [:]
     public var libraryScope: LibraryScope = .all {

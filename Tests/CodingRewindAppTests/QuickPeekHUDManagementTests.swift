@@ -1082,3 +1082,94 @@ extension AppShortcutsTests {
         #expect(harness.coordinator.cards.first { $0.id == "rw-pal-1" }?.places.contains { $0.slug.rawValue == "lun-wen-ce-shi" } == true)
     }
 }
+
+extension AppShortcutsTests {
+    @Test func hudCacheHydrationReconcilesOlderHotCard() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+        try await harness.seedMemos([("rw-cache", "Older hot card")])
+        let coordinator = harness.coordinator
+        let environment = coordinator.environment
+        let record = try #require(MemosWireFormat.parseSnippetRecord(
+            id: "rw-cache", rawContent: "#rewind/ready #source/macos\n\nUpdated on disk",
+            createdAt: Date(), dataOrigin: .remote
+        ))
+        try LibraryCache(fileURL: harness.paths.libraryCacheFileURL).save(
+            snippets: [record], places: [],
+            baseURL: try #require(harness.paths.resolveMemosBaseURL(environment: environment)),
+            token: try #require(environment[StoragePaths.memosTokenEnvironmentKey])
+        )
+        coordinator.hydrateLibraryCacheIfNeeded()
+        await harness.delegate.runUnifiedRefresh(coordinator)
+        #expect(coordinator.cards.first?.verbatimText == "Updated on disk")
+        #expect(HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).isEmpty)
+    }
+
+    @Test func hudCacheReuseParity() async throws {
+        let flag = "CODING_REWIND_NO_HUD_CACHE_REUSE"
+        let previous = ProcessInfo.processInfo.environment[flag]
+        defer { if let previous { setenv(flag, previous, 1) } else { unsetenv(flag) } }
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+        let coordinator = harness.coordinator
+        let cache = LibraryCache(fileURL: harness.paths.libraryCacheFileURL)
+        let clip = MemoWireDTO(name: "memos/rw-cache", content: "#rewind/ready #source/macos\n\nOriginal",
+                               createTime: MemosWireFormat.formatISO8601UTC(Date()))
+        HUDManagementMockURLProtocol.setMemos([clip], for: harness.suiteID)
+        func listCount() -> Int {
+            HUDManagementMockURLProtocol.recordedRequests(for: harness.suiteID).filter {
+                $0.method == "GET" && $0.path == "/api/memos"
+            }.count
+        }
+        func summon() async {
+            harness.panel.presentNonActivating()
+            await harness.delegate.runUnifiedRefresh(coordinator)
+            harness.panel.orderOut(nil)
+        }
+
+        for expected in [10, 1] {
+            if expected == 10 { setenv(flag, "1", 1) } else { unsetenv(flag) }
+            try cache.clear()
+            HUDManagementMockURLProtocol.clearRecordedRequests(for: harness.suiteID)
+            for _ in 0..<10 { await summon() }
+            #expect(listCount() == expected)
+            #expect(coordinator.cards.first?.rawContent == clip.content)
+            #expect(coordinator.libraryRecords?.map(\.id) == ["rw-cache"])
+        }
+
+        let updated = MemoWireDTO(name: clip.name, content: "#rewind/ready #source/macos\n\nRefreshed",
+                                  createTime: clip.createTime)
+        HUDManagementMockURLProtocol.setMemos([updated], for: harness.suiteID)
+        harness.delegate.perform(.refreshHotStream)
+        try #require(try await waitForState { coordinator.cards.first?.rawContent == updated.content })
+        #expect(listCount() == 2)
+
+        _ = try await coordinator.createPlace(title: "Cache test", customSlug: "cache-test")
+        #expect(cache.load()?.isStale == true)
+        await summon()
+        #expect(listCount() == 3)
+        #expect(coordinator.places.map(\.ref.tag) == ["project/cache-test"])
+
+        let entry = try #require(cache.load())
+        let token = try #require(coordinator.environment[StoragePaths.memosTokenEnvironmentKey])
+        let url = try #require(URL(string: entry.memosBaseURL))
+        try cache.save(snippets: entry.snippets, places: entry.places, baseURL: url, token: token,
+                       syncedAt: Date().addingTimeInterval(-301))
+        await summon()
+        #expect(listCount() == 4)
+        #expect(await coordinator.updateSnippetMetadata(id: "rw-cache", patch: .init(addTags: ["edited"])))
+        #expect(cache.load()?.isStale == true)
+        await summon()
+        #expect(listCount() == 5)
+        #expect(coordinator.cards.first?.verbatimText == "Refreshed")
+        await coordinator.requestDeleteCards(ids: ["rw-cache"], bypassConfirmation: true)
+        #expect(cache.load()?.isStale == true)
+        await summon()
+        #expect(listCount() == 6)
+        #expect(coordinator.cards.isEmpty)
+        #expect(coordinator.libraryRecords?.isEmpty == true)
+        setenv(flag, "1", 1)
+        await summon()
+        #expect(listCount() == 7)
+    }
+}

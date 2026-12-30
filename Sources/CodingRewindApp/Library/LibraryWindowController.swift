@@ -170,6 +170,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
 
     public func unmountContentIfNeeded() {
         guard isContentMounted || rootView != nil else { return }
+        rootView?.stopObserving()
         resignContentFirstResponderIfNeeded()
         rootView = nil
         window?.contentView = NSView()

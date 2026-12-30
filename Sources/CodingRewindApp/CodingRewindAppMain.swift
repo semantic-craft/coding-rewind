@@ -414,7 +414,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 hudPanel?.presentAndFocus(anchorFrame: statusItemController?.anchorFrame)
             }
 
-            refreshHotStreamInBackground()
+            refreshHotStreamInBackground(forceRefresh: !launchContext.shouldPresentHUDOnInitialLaunch)
         } catch {
             NSLog("CodingRewind startup failed: \(error.localizedDescription)")
         }
@@ -521,7 +521,7 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         case .refreshHotStream:
-            refreshHotStreamInBackground()
+            refreshHotStreamInBackground(forceRefresh: true)
         case .openMemosWeb:
             guard let coord = coordinator else { return }
             coord.openConfiguredMemos {
@@ -676,15 +676,15 @@ public final class CodingRewindAppDelegate: NSObject, NSApplicationDelegate {
         hudPanel?.presentNonActivating(anchorFrame: statusItemController?.anchorFrame)
     }
 
-    private func refreshHotStreamInBackground() {
+    private func refreshHotStreamInBackground(forceRefresh: Bool = false) {
         guard let coord = coordinator else { return }
         Task { @MainActor [weak self] in
-            await self?.runUnifiedRefresh(coord)
+            await self?.runUnifiedRefresh(coord, forceRefresh: forceRefresh)
         }
     }
 
-    package func runUnifiedRefresh(_ coord: AppCoordinator) async {
-        await coord.refresh(includeLibrary: true)
+    package func runUnifiedRefresh(_ coord: AppCoordinator, forceRefresh: Bool = false) async {
+        await coord.refresh(includeLibrary: true, forceRefresh: forceRefresh)
         statusItemController?.refreshIcon()
     }
 
