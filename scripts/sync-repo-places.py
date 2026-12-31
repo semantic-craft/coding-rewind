@@ -26,9 +26,16 @@ CURATED_REPOS: dict[str, dict[str, object]] = {
         "title": "Coding Rewind",
         "aliases": ["gw-rewind", "X 转存"],
     },
-    "coding-rewind-ios": {
-        "title": "Coding Rewind iOS",
-        "aliases": ["Rewind iOS", "iPhone 剪藏", "Share Extension", "X 收集 App"],
+    "coding-rewind-mobile": {
+        "title": "Coding Rewind Mobile",
+        "aliases": [
+            "coding-rewind-ios",
+            "Rewind iOS",
+            "Rewind Android",
+            "iPhone 剪藏",
+            "Share Extension",
+            "X 收集 App",
+        ],
     },
     "stage-browse": {
         "title": "Stage Browse",
@@ -185,8 +192,8 @@ def build_place_specs(repos_markdown: str, *, include_coding_rewind: bool = Fals
         )
 
     # Ensure key repos not yet listed in REPOS.md (like personal-os,
-    # kanade-mobile, coding-rewind-ios) are always available in the place vocabulary.
-    for repo_name in ("personal-os", "kanade-mobile", "coding-rewind-ios"):
+    # kanade-mobile, coding-rewind-mobile) are always available in the place vocabulary.
+    for repo_name in ("personal-os", "kanade-mobile", "coding-rewind-mobile"):
         slug = _normalize_slug(repo_name)
         if slug and slug not in repos:
             places.append(
