@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import type { NormalizedXUrl } from "./types.js";
+import type { NormalizedWebUrl, NormalizedXUrl } from "./types.js";
 
 const X_HOSTNAMES = new Set([
   "x.com",
@@ -18,6 +19,51 @@ const X_HOSTNAMES = new Set([
 ]);
 
 const SHORT_X_HOSTS = new Set(["t.co"]);
+const WECHAT_ARTICLE_HOSTS = new Set(["mp.weixin.qq.com", "mp.weixinbridge.com"]);
+
+const WECHAT_TRACKING_PARAMS = new Set([
+  "chksm",
+  "mpshare",
+  "scene",
+  "srcid",
+  "sharer_shareinfo",
+  "sharer_shareinfo_first",
+  "poc_token",
+  "exportkey",
+  "pass_ticket",
+  "wx_header",
+  "from",
+  "isappinstalled",
+  "subscene",
+  "clicktime",
+  "enterid",
+  "sessionid",
+  "ascene",
+  "fasttmpl_type",
+  "fasttmpl_fullversion",
+  "fasttmpl_flag",
+  "realreporttime",
+  "devicetype",
+  "version",
+  "nettype",
+  "abtest_cookie",
+  "lang",
+  "countrycode",
+  "exportkey_n_stat",
+  "key",
+]);
+
+const GENERIC_TRACKING_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "dclid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "spm",
+  "from",
+  "isappinstalled",
+]);
 
 const STATUS_PATH_RE = /^\/(?:([A-Za-z0-9_]{1,15})|i|i\/web)\/status(?:es)?\/(\d{2,22})(?:\/|$)/i;
 const ARTICLE_PATH_RE = /^\/(?:([A-Za-z0-9_]{1,15})|i)\/article\/(\d{2,22})(?:\/|$)/i;
@@ -216,4 +262,180 @@ export function deriveMemoIdForXPost(normalized: Pick<NormalizedXUrl, "kind" | "
     return `x-art-${normalized.articleId}`;
   }
   throw new XUrlValidationError("Cannot derive deterministic memoId without tweetId or articleId");
+}
+
+export function isWeChatArticleHost(host: string): boolean {
+  return WECHAT_ARTICLE_HOSTS.has(host.trim().toLowerCase());
+}
+
+export function extractFirstPublicUrlFromText(input: string): string | null {
+  const xFirst = extractFirstXUrlFromText(input);
+  if (xFirst) return xFirst;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const matches = trimmed.match(INLINE_URL_RE) ?? [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[),.;:!?]+$/, "");
+    try {
+      assertSafePublicUrl(cleaned);
+      return cleaned;
+    } catch {
+      // ignore malformed or unsafe candidate
+    }
+  }
+  return null;
+}
+
+export function normalizeWebOrWeChatUrl(rawInput: string): NormalizedWebUrl {
+  const candidate = extractFirstPublicUrlFromText(rawInput) ?? rawInput.trim();
+  const parsed = assertSafePublicUrl(candidate);
+  const host = parsed.hostname.toLowerCase();
+  const isWeChat = isWeChatArticleHost(host);
+
+  const normalized = new URL(parsed.toString());
+  normalized.hash = "";
+  if (isWeChat) {
+    normalized.protocol = "https:";
+    // Short WeChat links `/s/<id>` identify the article purely by path segment.
+    if (/^\/s\/[A-Za-z0-9_-]{8,}$/.test(normalized.pathname)) {
+      normalized.search = "";
+    } else if (normalized.pathname === "/s" || normalized.pathname === "/s/") {
+      const keep = ["__biz", "mid", "idx", "sn"];
+      const next = new URLSearchParams();
+      for (const k of keep) {
+        const v = normalized.searchParams.get(k);
+        if (v) next.set(k, v);
+      }
+      if (Array.from(next.keys()).length > 0) {
+        normalized.search = next.toString();
+      } else {
+        for (const key of Array.from(normalized.searchParams.keys())) {
+          if (WECHAT_TRACKING_PARAMS.has(key.toLowerCase())) {
+            normalized.searchParams.delete(key);
+          }
+        }
+      }
+    } else {
+      for (const key of Array.from(normalized.searchParams.keys())) {
+        if (WECHAT_TRACKING_PARAMS.has(key.toLowerCase())) {
+          normalized.searchParams.delete(key);
+        }
+      }
+    }
+  } else {
+    for (const key of Array.from(normalized.searchParams.keys())) {
+      const lower = key.toLowerCase();
+      if (lower.startsWith("utm_") || GENERIC_TRACKING_PARAMS.has(lower)) {
+        normalized.searchParams.delete(key);
+      }
+    }
+  }
+
+  const canonicalUrl = normalized.toString();
+  const digest = createHash("sha256").update(canonicalUrl).digest("hex").slice(0, 16);
+  const sourcePlatform: "wechat" | "web" = isWeChat ? "wechat" : "web";
+  const memoId = isWeChat ? `wx-${digest}` : `web-${digest}`;
+
+  return {
+    originalUrl: candidate,
+    canonicalUrl,
+    sourcePlatform,
+    memoId,
+    host,
+  };
+}
+
+export type ResolvedIngestTarget =
+  | {
+      sourcePlatform: "x";
+      normalized: NormalizedXUrl;
+      canonicalUrl: string;
+      memoId: string;
+    }
+  | {
+      sourcePlatform: "wechat" | "web";
+      normalized: NormalizedWebUrl;
+      canonicalUrl: string;
+      memoId: string;
+    };
+
+export async function resolveIngestTarget(
+  rawInput: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ResolvedIngestTarget> {
+  const trimmed = rawInput.trim();
+  if (/^\d{2,22}$/.test(trimmed)) {
+    const normalized = parseXUrl(trimmed);
+    return {
+      sourcePlatform: "x",
+      normalized,
+      canonicalUrl: normalized.canonicalUrl,
+      memoId: deriveMemoIdForXPost(normalized),
+    };
+  }
+
+  const xCandidate = extractFirstXUrlFromText(trimmed);
+  if (xCandidate) {
+    const parsedXCandidate = assertSafePublicUrl(xCandidate);
+    if (SHORT_X_HOSTS.has(parsedXCandidate.hostname.toLowerCase())) {
+      const resolved = await followRedirectsSafely(parsedXCandidate.toString(), fetchFn, 5);
+      const resolvedUrl = assertSafePublicUrl(resolved);
+      if (X_HOSTNAMES.has(resolvedUrl.hostname.toLowerCase())) {
+        const normalized = parseXUrl(resolved);
+        return {
+          sourcePlatform: "x",
+          normalized,
+          canonicalUrl: normalized.canonicalUrl,
+          memoId: deriveMemoIdForXPost(normalized),
+        };
+      }
+      const webNorm = normalizeWebOrWeChatUrl(resolved);
+      return {
+        sourcePlatform: webNorm.sourcePlatform,
+        normalized: webNorm,
+        canonicalUrl: webNorm.canonicalUrl,
+        memoId: webNorm.memoId,
+      };
+    }
+    const normalized = parseXUrl(xCandidate);
+    return {
+      sourcePlatform: "x",
+      normalized,
+      canonicalUrl: normalized.canonicalUrl,
+      memoId: deriveMemoIdForXPost(normalized),
+    };
+  }
+
+  const webNorm = normalizeWebOrWeChatUrl(trimmed);
+  return {
+    sourcePlatform: webNorm.sourcePlatform,
+    normalized: webNorm,
+    canonicalUrl: webNorm.canonicalUrl,
+    memoId: webNorm.memoId,
+  };
+}
+
+export function validateIngestInputSync(rawInput: string): { ok: true; sourceHint: "x" | "wechat" | "web" } | { ok: false; error: string } {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return { ok: false, error: "url is required." };
+  }
+  if (/^\d{2,22}$/.test(trimmed)) {
+    return { ok: true, sourceHint: "x" };
+  }
+  try {
+    const xCandidate = extractFirstXUrlFromText(trimmed);
+    if (xCandidate) {
+      const parsed = assertSafePublicUrl(xCandidate);
+      if (SHORT_X_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return { ok: true, sourceHint: "x" };
+      }
+      parseXUrl(xCandidate);
+      return { ok: true, sourceHint: "x" };
+    }
+    const webNorm = normalizeWebOrWeChatUrl(trimmed);
+    return { ok: true, sourceHint: webNorm.sourcePlatform };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }

@@ -1,5 +1,6 @@
-export type ExtractorBackend = "fxtwitter" | "firecrawl" | "x_api_v2" | "local_cli";
+export type ExtractorBackend = "fxtwitter" | "firecrawl" | "x_api_v2" | "local_cli" | "defuddle" | "jina";
 export type PreferredBackend = "auto" | ExtractorBackend;
+export type IngestSourcePlatform = "x" | "wechat" | "web";
 
 export interface XRewindConfig {
   enabled: boolean;
@@ -30,6 +31,31 @@ export interface NormalizedXUrl {
   tweetId?: string;
   articleId?: string;
   screenName?: string;
+}
+
+export interface NormalizedWebUrl {
+  originalUrl: string;
+  canonicalUrl: string;
+  sourcePlatform: "wechat" | "web";
+  memoId: string;
+  host: string;
+}
+
+export interface ExtractedWebArticle {
+  sourcePlatform: "wechat" | "web";
+  url: string;
+  title: string;
+  authorName?: string;
+  accountName?: string;
+  siteName?: string;
+  publishedAt?: string;
+  markdown: string;
+  coverImageUrl?: string;
+  media: XMediaItem[];
+  externalUrls: string[];
+  backendUsed: "defuddle" | "firecrawl" | "jina";
+  completeness: "full" | "partial";
+  warnings: string[];
 }
 
 export interface XMediaItem {
@@ -194,6 +220,7 @@ export interface XRewindHealthStatus {
     xApiV2: { available: boolean; bin: string };
     twitterCli: { available: boolean; bin: string };
     opencli: { available: boolean; bin: string };
+    webDefuddle?: { available: boolean };
   };
   aiAnalyzer: { configured: boolean; model: string };
   bookmarkSync: {

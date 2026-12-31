@@ -1,5 +1,5 @@
 import { execFile as nodeExecFile } from "node:child_process";
-import { isKillSwitchActive } from "../flags.js";
+import { isGwWebIngestEnabled, isKillSwitchActive } from "../flags.js";
 import { promisify } from "node:util";
 import type { Mark, RearviewLedger, RearviewTrace } from "../rearview/index.js";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./media-fetcher.js";
 import {
   formatExtractedPostAsVerbatimMarkdown,
+  formatExtractedWebArticleAsVerbatimMarkdown,
   MemosBridge,
   TemporaryMemosReadError,
   normalizePlaceRef,
@@ -36,7 +37,8 @@ import type {
   XRewindConfig,
   XRewindHealthStatus,
 } from "./types.js";
-import { deriveMemoIdForXPost, resolveXUrl } from "./url-normalizer.js";
+import { deriveMemoIdForXPost, resolveIngestTarget, resolveXUrl } from "./url-normalizer.js";
+import { extractWebArticle } from "./web-extractor.js";
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -287,64 +289,148 @@ export class XRewindService {
       trace?.step("sqlite", "✓");
 
       phase = "x_fetch";
-      const post = await this.extractPost(req.url, {
-        includeThread: req.includeThread ?? true,
-        includeReplies: req.includeReplies ?? false,
-        expandLinks: req.expandLinks ?? true,
-        preferBackend: req.preferBackend ?? "auto",
-      });
-      const normalized = await resolveXUrl(post.url, this.fetchFn);
-      trace?.step("x_fetch", post.completeness === "partial" || post.warnings.length > 0 ? "?" : "✓");
-      const memoId = deriveMemoIdForXPost(normalized);
-      const verbatimBody = formatExtractedPostAsVerbatimMarkdown(post);
+      const target = await resolveIngestTarget(req.url, this.fetchFn);
       const catalog = await this.listProjects().catch(() => []);
 
-      phase = "analyze";
-      let analyzeDegraded = false;
-      const analysis = await this.analyzer.analyze(post, catalog, req.userNote).catch((err) => {
-        analyzeDegraded = true;
-        return {
-          title: post.article?.title || `X @${post.authorHandle}: ${post.text.slice(0, 48)}`,
-          sessionTopic: `X · @${post.authorHandle}`,
-          contextSummary: post.text.slice(0, 160),
-          keywords: ["x", post.authorHandle],
-          places: [],
-          relevanceNote: `### 自动分析降级\n\n分析器暂时不可用（${err instanceof Error ? err.message : String(err)}），已 100% 保存提取原文。`,
-          suggestedColor: "amber" as const,
-          modelUsed: "error-fallback",
+      let saveInput: SaveXClipInput;
+      let canonicalUrl: string;
+      let backendUsed: string;
+
+      if (target.sourcePlatform === "x") {
+        const post = await this.extractPost(target.canonicalUrl, {
+          includeThread: req.includeThread ?? true,
+          includeReplies: req.includeReplies ?? false,
+          expandLinks: req.expandLinks ?? true,
+          preferBackend: req.preferBackend ?? "auto",
+        });
+        const normalized = await resolveXUrl(post.url, this.fetchFn);
+        trace?.step("x_fetch", post.completeness === "partial" || post.warnings.length > 0 ? "?" : "✓");
+        const memoId = deriveMemoIdForXPost(normalized);
+        const verbatimBody = formatExtractedPostAsVerbatimMarkdown(post);
+
+        phase = "analyze";
+        let analyzeDegraded = false;
+        const analysis = await this.analyzer.analyze(post, catalog, req.userNote).catch((err) => {
+          analyzeDegraded = true;
+          return {
+            title: post.article?.title || `X @${post.authorHandle}: ${post.text.slice(0, 48)}`,
+            sessionTopic: `X · @${post.authorHandle}`,
+            contextSummary: post.text.slice(0, 160),
+            keywords: ["x", post.authorHandle],
+            places: [],
+            relevanceNote: `### 自动分析降级\n\n分析器暂时不可用（${err instanceof Error ? err.message : String(err)}），已 100% 保存提取原文。`,
+            suggestedColor: "amber" as const,
+            modelUsed: "error-fallback",
+          };
+        });
+        trace?.step("analyze", analyzeDegraded ? "?" : "✓");
+
+        const mergedPlaces = Array.from(
+          new Set([
+            ...(req.places ?? []).map((p) => normalizePlaceRef(p)).filter((p): p is string => p !== null),
+            ...analysis.places,
+          ]),
+        ).slice(0, 3);
+
+        const noteSections = [
+          req.userNote?.trim() ? `> **收藏备注**：${req.userNote.trim()}\n` : "",
+          analysis.relevanceNote,
+          `\n---\n_提取通道：\`${post.backendUsed}\` · 分析模型：\`${analysis.modelUsed}\`_`,
+        ].filter(Boolean);
+
+        canonicalUrl = post.url;
+        backendUsed = post.backendUsed;
+        saveInput = {
+          memoId,
+          sourcePlatform: "x",
+          verbatimBody,
+          sourceTitle: `@${post.authorHandle} on X`,
+          sourceUrl: post.url,
+          title: analysis.title,
+          sessionTopic: analysis.sessionTopic,
+          contextSummary: analysis.contextSummary,
+          keywords: analysis.keywords,
+          places: mergedPlaces,
+          tags: req.tags,
+          color: req.color ?? analysis.suggestedColor ?? "blue",
+          analysisNote: noteSections.join("\n"),
+          analysisAuthor: `X-Rewind (${analysis.modelUsed})`,
+          ready: true,
         };
-      });
-      trace?.step("analyze", analyzeDegraded ? "?" : "✓");
+      } else {
+        if (!isGwWebIngestEnabled()) {
+          throw new Error("WeChat/web ingest is disabled by CODING_REWIND_NO_GW_WEB_INGEST=1");
+        }
+        const article = await extractWebArticle(
+          target.normalized,
+          { preferBackend: req.preferBackend ?? "auto" },
+          {
+            fetchFn: this.fetchFn,
+            firecrawlBaseUrl: this.config.firecrawlBaseUrl,
+            firecrawlApiKey: this.config.firecrawlApiKey,
+            jinaBaseUrl: this.config.jinaBaseUrl,
+          },
+        );
+        trace?.step("x_fetch", article.completeness === "partial" || article.warnings.length > 0 ? "?" : "✓");
+        const verbatimBody = formatExtractedWebArticleAsVerbatimMarkdown(article);
 
-      const mergedPlaces = Array.from(
-        new Set([
-          ...(req.places ?? []).map((p) => normalizePlaceRef(p)).filter((p): p is string => p !== null),
-          ...analysis.places,
-        ]),
-      ).slice(0, 3);
+        phase = "analyze";
+        let analyzeDegraded = false;
+        const defaultTopic = article.sourcePlatform === "wechat"
+          ? `公众号 · ${article.accountName || article.siteName || "微信"}`
+          : `网页 · ${article.siteName || target.normalized.host}`;
+        const analysis = await this.analyzer.analyzeWebArticle(article, catalog, req.userNote).catch((err) => {
+          analyzeDegraded = true;
+          return {
+            title: article.title,
+            sessionTopic: defaultTopic,
+            contextSummary: article.markdown.replace(/\s+/g, " ").slice(0, 160),
+            keywords: [article.sourcePlatform, article.accountName || article.siteName || target.normalized.host],
+            places: [],
+            relevanceNote: `### 自动分析降级\n\n分析器暂时不可用（${err instanceof Error ? err.message : String(err)}），已 100% 保存提取原文。`,
+            suggestedColor: "amber" as const,
+            modelUsed: "error-fallback",
+          };
+        });
+        trace?.step("analyze", analyzeDegraded ? "?" : "✓");
 
-      const noteSections = [
-        req.userNote?.trim() ? `> **收藏备注**：${req.userNote.trim()}\n` : "",
-        analysis.relevanceNote,
-        `\n---\n_提取通道：\`${post.backendUsed}\` · 分析模型：\`${analysis.modelUsed}\`_`,
-      ].filter(Boolean);
+        const mergedPlaces = Array.from(
+          new Set([
+            ...(req.places ?? []).map((p) => normalizePlaceRef(p)).filter((p): p is string => p !== null),
+            ...analysis.places,
+          ]),
+        ).slice(0, 3);
 
-      const saveInput: SaveXClipInput = {
-        memoId,
-        verbatimBody,
-        sourceTitle: `@${post.authorHandle} on X`,
-        sourceUrl: post.url,
-        title: analysis.title,
-        sessionTopic: analysis.sessionTopic,
-        contextSummary: analysis.contextSummary,
-        keywords: analysis.keywords,
-        places: mergedPlaces,
-        tags: req.tags,
-        color: req.color ?? analysis.suggestedColor ?? "blue",
-        analysisNote: noteSections.join("\n"),
-        analysisAuthor: `X-Rewind (${analysis.modelUsed})`,
-        ready: true,
-      };
+        const noteSections = [
+          req.userNote?.trim() ? `> **收藏备注**：${req.userNote.trim()}\n` : "",
+          analysis.relevanceNote,
+          `\n---\n_提取通道：\`${article.backendUsed}\` · 分析模型：\`${analysis.modelUsed}\`_`,
+        ].filter(Boolean);
+
+        const sourceTitle = article.sourcePlatform === "wechat"
+          ? (article.accountName ? `${article.accountName}（微信公众号）` : article.title)
+          : (article.siteName || target.normalized.host);
+
+        canonicalUrl = article.url;
+        backendUsed = article.backendUsed;
+        saveInput = {
+          memoId: target.memoId,
+          sourcePlatform: article.sourcePlatform,
+          verbatimBody,
+          sourceTitle,
+          sourceUrl: article.url,
+          title: analysis.title,
+          sessionTopic: analysis.sessionTopic,
+          contextSummary: analysis.contextSummary,
+          keywords: analysis.keywords,
+          places: mergedPlaces,
+          tags: req.tags,
+          color: req.color ?? analysis.suggestedColor ?? "amber",
+          analysisNote: noteSections.join("\n"),
+          analysisAuthor: `Rewind (${analysis.modelUsed})`,
+          ready: true,
+        };
+      }
 
       phase = "memos_push";
       if (journalled) {
@@ -364,10 +450,10 @@ export class XRewindService {
 
       phase = "sqlite";
       const completed = this.jobs.updateJob(jobId, {
-        canonicalUrl: post.url,
+        canonicalUrl,
         status: "completed",
         clipId: clip.id,
-        backendUsed: post.backendUsed,
+        backendUsed,
         title: clip.title,
         places: clip.places,
         error: null,
@@ -702,6 +788,7 @@ export class XRewindService {
         xApiV2: { available: xurlOk, bin: this.config.xurlBin },
         twitterCli: { available: twitterCliOk, bin: this.config.twitterCliBin },
         opencli: { available: opencliOk, bin: this.config.opencliBin },
+        webDefuddle: { available: isGwWebIngestEnabled() },
       },
       aiAnalyzer: {
         configured: this.analyzer.isConfigured(),

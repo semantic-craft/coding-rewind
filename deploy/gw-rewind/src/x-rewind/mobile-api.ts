@@ -1,8 +1,10 @@
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
+import { isGwWebIngestEnabled } from "../flags.js";
 import type { RearviewLedger, Waypoint } from "../rearview/index.js";
 import { RequestConflict } from "./job-store.js";
 import type { XRewindService } from "./service.js";
 import type { PreferredBackend } from "./types.js";
+import { validateIngestInputSync } from "./url-normalizer.js";
 
 export const MOBILE_API_PREFIX = "/api/mobile/v1";
 
@@ -163,8 +165,13 @@ export function createMobileApiRouter(
   router.post("/ingest", (req: Request, res: Response) => {
     const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
     const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
-    if (!rawUrl) {
-      res.status(400).json({ ok: false, error: "url is required." });
+    const validation = validateIngestInputSync(rawUrl);
+    if (!validation.ok) {
+      res.status(400).json({ ok: false, error: validation.error });
+      return;
+    }
+    if (validation.sourceHint !== "x" && !isGwWebIngestEnabled()) {
+      res.status(400).json({ ok: false, error: "WeChat/web ingest is disabled on this gateway." });
       return;
     }
     const headerKey = req.header("idempotency-key")?.trim();
@@ -176,7 +183,12 @@ export function createMobileApiRouter(
     const idempotencyKey = headerKey || bodyKey;
     const preferRaw = typeof body.preferBackend === "string" ? body.preferBackend : "auto";
     const preferBackend: PreferredBackend =
-      preferRaw === "fxtwitter" || preferRaw === "firecrawl" || preferRaw === "x_api_v2" || preferRaw === "local_cli"
+      preferRaw === "fxtwitter"
+      || preferRaw === "firecrawl"
+      || preferRaw === "x_api_v2"
+      || preferRaw === "local_cli"
+      || preferRaw === "defuddle"
+      || preferRaw === "jina"
         ? preferRaw
         : "auto";
     const places = Array.isArray(body.places)

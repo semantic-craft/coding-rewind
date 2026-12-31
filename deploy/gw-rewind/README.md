@@ -70,6 +70,7 @@ Evaluated live from `process.env` on every call (no restart required):
 - `CODING_REWIND_NO_GW_INDEXES=1`: Forces SQLite `NOT INDEXED` fallback on `ingest_jobs` and `bookmark_sync_runs` queries.
 - `CODING_REWIND_NO_GW_IMAGES=1`: Disables X post image fetching and MCP `ImageContent` attachment in `x_fetch_post`.
 - `CODING_REWIND_NO_GW_IMAGE_VISION=1`: Disables server-side batched multimodal image transcription (`visualSummary` / `visibleText`) in `x_fetch_post` while preserving raw MCP `ImageContent` attachment.
+- `CODING_REWIND_NO_GW_WEB_INGEST=1`: Disables WeChat Official Account (`mp.weixin.qq.com`) and generic web article ingest on `/api/mobile/v1/ingest`, falling back to X-only ingest.
 
 Inspect active switches anytime with `./bin/gw-rewind rearview stats` or `./bin/gw-rewind doctor`.
 

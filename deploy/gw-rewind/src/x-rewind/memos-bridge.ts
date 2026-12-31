@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type {
+  ExtractedWebArticle,
   ExtractedXPost,
+  IngestSourcePlatform,
   ProjectCatalogEntry,
   RewindClip,
   RewindNote,
@@ -28,6 +30,7 @@ export interface MemosBridgeOptions {
 
 export interface SaveXClipInput {
   memoId: string;
+  sourcePlatform?: IngestSourcePlatform;
   verbatimBody: string;
   sourceTitle: string;
   sourceUrl: string;
@@ -152,6 +155,38 @@ export function formatExtractedPostAsVerbatimMarkdown(post: ExtractedXPost): str
   return sections.join("\n\n").trim();
 }
 
+export function formatExtractedWebArticleAsVerbatimMarkdown(article: ExtractedWebArticle): string {
+  const sections: string[] = [];
+  const heading = `# ${article.title.trim() || article.url}`;
+  const metaParts: string[] = [];
+  if (article.sourcePlatform === "wechat" && article.accountName) {
+    metaParts.push(`公众号：${article.accountName}`);
+  } else if (article.siteName) {
+    metaParts.push(`来源：${article.siteName}`);
+  }
+  if (article.authorName) metaParts.push(`作者：${article.authorName}`);
+  if (article.publishedAt) metaParts.push(`发布时间：${article.publishedAt}`);
+
+  const body = article.markdown.trim();
+  const bodyStartsWithHeading = /^#\s+/.test(body);
+  const metaLine = metaParts.length > 0 ? `> ${metaParts.join(" · ")}` : "";
+  if (bodyStartsWithHeading) {
+    sections.push(metaLine ? `${metaLine}\n\n${body}` : body);
+  } else {
+    sections.push([heading, metaLine, body].filter(Boolean).join("\n\n"));
+  }
+
+  const missingMedia = article.media.filter((m) => !body.includes(m.url));
+  if (missingMedia.length > 0) {
+    const mediaMd = missingMedia
+      .map((m, i) => `- Media ${i + 1} (${m.type}): ${m.url}${m.altText ? ` — ${m.altText}` : ""}`)
+      .join("\n");
+    sections.push(`### Media\n\n${mediaMd}`);
+  }
+
+  return sections.join("\n\n").trim();
+}
+
 export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().toISOString()): string {
   const hasStructuredHeader = Boolean(
     input.ready
@@ -161,7 +196,8 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
     || (input.keywords && input.keywords.length > 0),
   );
 
-  const tagTokens: string[] = [hasStructuredHeader ? "#rewind/ready" : "#rewind/pending", "#source/x"];
+  const sourcePlatform: IngestSourcePlatform = input.sourcePlatform ?? "x";
+  const tagTokens: string[] = [hasStructuredHeader ? "#rewind/ready" : "#rewind/pending", `#source/${sourcePlatform}`];
   const seen = new Set(tagTokens.map((t) => t.toLowerCase()));
 
   const addTag = (raw: string) => {
@@ -180,7 +216,9 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
     tagTokens.push(colorTok);
   }
 
-  addTag("x-inbox");
+  const defaultInboxTag =
+    sourcePlatform === "wechat" ? "wechat-inbox" : sourcePlatform === "web" ? "web-inbox" : "x-inbox";
+  addTag(defaultInboxTag);
   for (const place of input.places ?? []) {
     const normPlace = normalizePlaceRef(place);
     if (normPlace) addTag(normPlace);
@@ -189,7 +227,22 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
     addTag(tag);
   }
 
-  const safeTitle = sanitizeHeaderLine(input.sourceTitle, "X Post", 120);
+  const fallbackSourceTitle =
+    sourcePlatform === "wechat" ? "微信公众号文章" : sourcePlatform === "web" ? "网页文章" : "X Post";
+  const fallbackContext =
+    sourcePlatform === "wechat"
+      ? "微信公众号文章转存片段。"
+      : sourcePlatform === "web"
+        ? "网页文章转存片段。"
+        : "X 灵感转存片段。";
+  const fallbackKeywords =
+    sourcePlatform === "wechat"
+      ? "wechat, article"
+      : sourcePlatform === "web"
+        ? "web, article"
+        : "x, inspiration";
+
+  const safeTitle = sanitizeHeaderLine(input.sourceTitle, fallbackSourceTitle, 120);
   const safeUrl = input.sourceUrl.trim();
   const sourceLine = `> **Source:** [${safeTitle}](${safeUrl}) · ${nowIso}`;
 
@@ -197,14 +250,14 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
   if (hasStructuredHeader) {
     headerLines.push(`> **Title:** ${sanitizeHeaderLine(input.title ?? "", safeTitle, 120)}`);
     headerLines.push(`> **Session:** ${sanitizeHeaderLine(input.sessionTopic ?? "", safeTitle, 160)}`);
-    headerLines.push(`> **Context:** ${sanitizeHeaderLine(input.contextSummary ?? "", "X 灵感转存片段。", 400)}`);
+    headerLines.push(`> **Context:** ${sanitizeHeaderLine(input.contextSummary ?? "", fallbackContext, 400)}`);
     const kw = (input.keywords ?? [])
       .map((k) => sanitizeHeaderLine(k, "", 40))
       .filter(Boolean)
       .join(", ")
       .slice(0, 120)
       .replace(/,\s*$/, "");
-    headerLines.push(`> **Keywords:** ${kw || "x, inspiration"}`);
+    headerLines.push(`> **Keywords:** ${kw || fallbackKeywords}`);
   }
   headerLines.push(sourceLine);
 

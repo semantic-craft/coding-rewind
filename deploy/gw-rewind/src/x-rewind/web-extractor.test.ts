@@ -1,0 +1,448 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { defaultGwRewindConfig } from "../config-schema.js";
+import type { ServerConfig } from "../config.js";
+import { createServer } from "../server.js";
+import { buildClipMemoContent, formatExtractedWebArticleAsVerbatimMarkdown, parseClipMemoContent } from "./memos-bridge.js";
+import {
+  normalizeWebOrWeChatUrl,
+  resolveIngestTarget,
+  validateIngestInputSync,
+} from "./url-normalizer.js";
+import {
+  detectWeChatUnavailableReason,
+  extractWebArticle,
+} from "./web-extractor.js";
+
+const SAMPLE_WECHAT_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta property="og:title" content="深入拆解 Agent 记忆架构" />
+  <meta property="og:image" content="http://mmbiz.qpic.cn/mmbiz_jpg/cover123/640?wx_fmt=jpeg" />
+  <meta name="author" content="编辑部" />
+  <script>
+    var msg_title = '深入拆解 Agent 记忆架构';
+    var nickname = htmlDecode("工程前线");
+    var ct = "1798714521";
+  </script>
+</head>
+<body>
+  <h1 id="activity-name">深入拆解 Agent 记忆架构</h1>
+  <a id="js_name">工程前线</a>
+  <div id="js_content" style="visibility: hidden; opacity: 0;">
+    <p>第一段讨论了长程上下文压缩与 Memos 单一事实源的设计取舍，避免多端状态分裂。</p>
+    <p><img data-src="http://mmbiz.qpic.cn/mmbiz_png/diagram456/640?wx_fmt=png" alt="架构图" /></p>
+    <section class="code-snippet__fix">
+      <ul class="code-snippet__line-index"><li>1</li><li>2</li></ul>
+      <pre data-lang="typescript"><code>const a = 1;</code><code>const b = a + 2;</code></pre>
+    </section>
+    <p>参考项目 <a href="https://github.com/kepano/defuddle">kepano/defuddle</a> 进行无损正文提取。</p>
+    <div id="js_pc_qr_code">扫码关注公众号</div>
+  </div>
+</body>
+</html>`;
+
+const SAMPLE_WECHAT_CAPTCHA_HTML = `<!doctype html>
+<html><head><title>验证</title></head>
+<body><div class="weui-msg">环境异常，当前环境异常，完成验证后即可继续访问 wappoc_appmsgcaptcha</div></body>
+</html>`;
+
+const SAMPLE_WEB_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <title>Clean Web Extraction</title>
+  <meta name="author" content="Jane Doe" />
+  <meta property="og:site_name" content="Systems Blog" />
+</head>
+<body>
+  <nav>Home | About | Login</nav>
+  <article>
+    <h1>Clean Web Extraction</h1>
+    <p>Modern reading pipelines extract article prose without navigation chrome, preserving semantic headings and inline links.</p>
+    <p>When server-side HTML fails due to anti-bot gates, cascading cleanly to Firecrawl or Jina prevents silent data loss.</p>
+  </article>
+  <footer>Copyright 2026</footer>
+</body>
+</html>`;
+
+describe("WeChat & generic web URL normalization", () => {
+  it("strips WeChat tracking parameters and derives deterministic wx- memo IDs", () => {
+    const a = normalizeWebOrWeChatUrl(
+      "文章标题 https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w?chksm=abc&mpshare=1&scene=1#rd",
+    );
+    const b = normalizeWebOrWeChatUrl("http://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w");
+    assert.equal(a.sourcePlatform, "wechat");
+    assert.equal(a.canonicalUrl, "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w");
+    assert.equal(a.canonicalUrl, b.canonicalUrl);
+    assert.equal(a.memoId, b.memoId);
+    assert.match(a.memoId, /^wx-[0-9a-f]{16}$/);
+
+    const longUrl = normalizeWebOrWeChatUrl(
+      "https://mp.weixin.qq.com/s?__biz=MzA1&mid=2650&idx=1&sn=abcd&chksm=999&scene=21#wechat_redirect",
+    );
+    assert.equal(longUrl.sourcePlatform, "wechat");
+    assert.equal(longUrl.canonicalUrl, "https://mp.weixin.qq.com/s?__biz=MzA1&mid=2650&idx=1&sn=abcd");
+  });
+
+  it("strips utm tracking parameters on generic web URLs and validates synchronously", () => {
+    const web = normalizeWebOrWeChatUrl("https://example.com/posts/ios?utm_source=x&utm_medium=social&id=42#top");
+    assert.equal(web.sourcePlatform, "web");
+    assert.equal(web.canonicalUrl, "https://example.com/posts/ios?id=42");
+    assert.match(web.memoId, /^web-[0-9a-f]{16}$/);
+
+    assert.deepEqual(validateIngestInputSync("https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w"), {
+      ok: true,
+      sourceHint: "wechat",
+    });
+    assert.deepEqual(validateIngestInputSync("https://x.com/jack/status/20"), {
+      ok: true,
+      sourceHint: "x",
+    });
+    assert.equal(validateIngestInputSync("http://127.0.0.1:5230/api/memos").ok, false);
+    assert.equal(validateIngestInputSync("just plain text without a url").ok, false);
+  });
+
+  it("routes t.co links pointing to WeChat articles to wechat sourcePlatform", async () => {
+    const target = await resolveIngestTarget("https://t.co/wxshort", async (input) => {
+      if (String(input) === "https://t.co/wxshort") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w?scene=1" },
+        });
+      }
+      return new Response(null, { status: 200 });
+    });
+    assert.equal(target.sourcePlatform, "wechat");
+    assert.equal(target.canonicalUrl, "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w");
+  });
+});
+
+describe("WeChat & web extractor cascade", () => {
+  it("extracts WeChat #js_content metadata, lazy data-src images, and code blocks via defuddle", async () => {
+    const target = normalizeWebOrWeChatUrl("https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w");
+    const article = await extractWebArticle(
+      target,
+      {},
+      {
+        fetchFn: async () => new Response(SAMPLE_WECHAT_HTML, {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      },
+    );
+
+    assert.equal(article.sourcePlatform, "wechat");
+    assert.equal(article.backendUsed, "defuddle");
+    assert.equal(article.title, "深入拆解 Agent 记忆架构");
+    assert.equal(article.accountName, "工程前线");
+    assert.equal(article.authorName, "编辑部");
+    assert.ok(article.publishedAt?.startsWith("2026-12-31T"));
+    assert.equal(article.coverImageUrl, "https://mmbiz.qpic.cn/mmbiz_jpg/cover123/640?wx_fmt=jpeg");
+    assert.match(article.markdown, /Memos 单一事实源/);
+    assert.match(article.markdown, /https:\/\/mmbiz\.qpic\.cn\/mmbiz_png\/diagram456\/640\?wx_fmt=png/);
+    assert.match(article.markdown, /const a = 1;\nconst b = a \+ 2;/);
+    assert.doesNotMatch(article.markdown, /扫码关注公众号/);
+
+    const formatted = formatExtractedWebArticleAsVerbatimMarkdown(article);
+    assert.ok(formatted.startsWith("# 深入拆解 Agent 记忆架构"));
+    assert.match(formatted, /公众号：工程前线/);
+  });
+
+  it("detects WeChat captcha/deleted pages, cascades to Firecrawl, and refuses to store captcha garbage", async () => {
+    assert.ok(detectWeChatUnavailableReason(SAMPLE_WECHAT_CAPTCHA_HTML));
+    assert.ok(detectWeChatUnavailableReason("<div>该内容已被发布者删除</div>"));
+
+    const target = normalizeWebOrWeChatUrl("https://mp.weixin.qq.com/s/captchaCase123");
+    let firecrawlCalled = false;
+    const recovered = await extractWebArticle(
+      target,
+      {},
+      {
+        firecrawlBaseUrl: "https://api.firecrawl.dev",
+        firecrawlApiKey: "fc-test-token",
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url.startsWith("https://mp.weixin.qq.com/")) {
+            return new Response(SAMPLE_WECHAT_CAPTCHA_HTML, {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          }
+          if (url === "https://api.firecrawl.dev/v2/scrape") {
+            firecrawlCalled = true;
+            return Response.json({
+              success: true,
+              data: {
+                markdown: "这是通过 Firecrawl 云端兜底抓取到的完整公众号文章正文内容，足够长且无验证码提示。",
+                metadata: { title: "云端兜底标题", ogSiteName: "技术周刊" },
+              },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    );
+    assert.equal(firecrawlCalled, true);
+    assert.equal(recovered.backendUsed, "firecrawl");
+    assert.equal(recovered.title, "云端兜底标题");
+
+    await assert.rejects(
+      () => extractWebArticle(
+        target,
+        {},
+        {
+          fetchFn: async () => new Response(SAMPLE_WECHAT_CAPTCHA_HTML, {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          }),
+        },
+      ),
+      /verification/i,
+    );
+  });
+
+  it("extracts generic web articles via defuddle and blocks redirects to private hosts", async () => {
+    const target = normalizeWebOrWeChatUrl("https://blog.example.com/clean-web");
+    const article = await extractWebArticle(
+      target,
+      {},
+      {
+        fetchFn: async () => new Response(SAMPLE_WEB_HTML, {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      },
+    );
+    assert.equal(article.sourcePlatform, "web");
+    assert.equal(article.backendUsed, "defuddle");
+    assert.equal(article.title, "Clean Web Extraction");
+    assert.match(article.markdown, /Modern reading pipelines/);
+
+    const ssrfTarget = normalizeWebOrWeChatUrl("https://redirect.example.com/evil");
+    await assert.rejects(
+      () => extractWebArticle(
+        ssrfTarget,
+        {},
+        {
+          fetchFn: async () => new Response(null, {
+            status: 302,
+            headers: { location: "http://127.0.0.1:5230/api/memos" },
+          }),
+        },
+      ),
+      /Blocked private or internal host/,
+    );
+  });
+});
+
+describe("Memos & Mobile API end-to-end WeChat ingest", () => {
+  it("tags WeChat clips with #source/wechat and #wechat-inbox while preserving verbatim body", () => {
+    const content = buildClipMemoContent({
+      memoId: "wx-0123456789abcdef",
+      sourcePlatform: "wechat",
+      verbatimBody: "# 深入拆解\n\n原文第一段。",
+      sourceTitle: "工程前线（微信公众号）",
+      sourceUrl: "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w",
+      title: "深入拆解 Agent 记忆架构",
+      sessionTopic: "公众号 · 工程前线",
+      contextSummary: "长程上下文与 Memos 设计",
+      keywords: ["wechat", "agent"],
+      ready: true,
+    });
+    const parsed = parseClipMemoContent(content);
+    assert.ok(parsed);
+    assert.equal(parsed.sourcePlatform, "wechat");
+    assert.ok(parsed.customTags.includes("wechat-inbox"));
+    assert.equal(parsed.verbatimBody, "# 深入拆解\n\n原文第一段。");
+  });
+
+  it("ingests a WeChat article via /api/mobile/v1/ingest, rejects invalid URLs synchronously, and honors kill switch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-wechat-e2e-"));
+    const memos = new Map<string, { name: string; content: string; createTime: string; updateTime: string }>();
+    const comments = new Map<string, Array<{ name: string; content: string; createTime: string }>>();
+
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.startsWith("https://mp.weixin.qq.com/")) {
+        return new Response(SAMPLE_WECHAT_HTML, {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("https://memos.invalid/api/memos")) {
+        const u = new URL(url);
+        const commentMatch = u.pathname.match(/^\/api\/memos\/([^/]+)\/comments$/);
+        if (commentMatch) {
+          const parentId = commentMatch[1]!;
+          if (method === "GET") {
+            return Response.json({ memos: comments.get(parentId) ?? [] });
+          }
+          const body = JSON.parse(String(init?.body ?? "{}")) as { content: string };
+          const cid = u.searchParams.get("commentId") ?? `c-${Date.now()}`;
+          const row = { name: `memos/${cid}`, content: body.content, createTime: new Date().toISOString() };
+          comments.set(parentId, [...(comments.get(parentId) ?? []), row]);
+          return Response.json(row);
+        }
+        if (u.pathname === "/api/memos") {
+          if (method === "GET") {
+            return Response.json({ memos: Array.from(memos.values()) });
+          }
+          const memoId = u.searchParams.get("memoId")!;
+          const body = JSON.parse(String(init?.body ?? "{}")) as { content: string };
+          const now = new Date().toISOString();
+          const row = { name: `memos/${memoId}`, content: body.content, createTime: now, updateTime: now };
+          memos.set(memoId, row);
+          return Response.json(row);
+        }
+        const singleMatch = u.pathname.match(/^\/api\/memos\/([^/]+)$/);
+        if (singleMatch) {
+          const id = singleMatch[1]!;
+          const row = memos.get(id);
+          if (!row) return new Response("not found", { status: 404 });
+          return Response.json(row);
+        }
+      }
+      return new Response("unexpected url: " + url, { status: 404 });
+    };
+
+    const defaults = defaultGwRewindConfig();
+    const serverCfg: ServerConfig = {
+      configDir: dir,
+      stateDir: dir,
+      host: "127.0.0.1",
+      port: 0,
+      listenPort: 0,
+      bindTailscale: false,
+      alsoBindLoopback: true,
+      bindRetrySeconds: 0,
+      allowWildcardBind: false,
+      allowedPeerIps: [],
+      oauth: {
+        ownerToken: "0123456789abcdef0123456789abcdef",
+        accessTokenTtlSeconds: 3600,
+        refreshTokenTtlSeconds: 86400,
+        rotateRefreshTokens: false,
+        refreshTokenGraceSeconds: 300,
+        scopes: ["coding-rewind"],
+        allowedResourceUrls: [],
+        allowedRedirectHosts: ["gemini.google.com"],
+      },
+      allowedHosts: ["*"],
+      publicBaseUrl: "http://127.0.0.1:0",
+      logging: { ...defaults.logging, level: "silent", trustProxy: false },
+      xRewind: {
+        enabled: true,
+        memosBaseUrl: "https://memos.invalid",
+        memosToken: "fixture-token",
+        xurlBin: "/nonexistent/xurl",
+        twitterCliBin: "/nonexistent/twitter",
+        opencliBin: "/nonexistent/opencli",
+        fxtwitterBaseUrl: "https://api.fxtwitter.com",
+        firecrawlBaseUrl: "https://api.firecrawl.dev",
+        firecrawlApiKey: "",
+        jinaBaseUrl: "",
+        githubToken: "",
+        aiBaseUrl: "",
+        aiApiKey: "",
+        aiModel: "qwen3.8-flash",
+        reposCatalogPath: "",
+        nowCatalogPath: "",
+        bookmarkAutoSyncDefault: false,
+        bookmarkSyncIntervalMinutes: 30,
+        bookmarkMaxPerRun: 50,
+      },
+    };
+
+    const running = await createServer(serverCfg, {
+      xRewindDeps: {
+        fetchFn,
+        execFileFn: async () => { throw new Error("no cli"); },
+      },
+    });
+    const httpServer = createHttpServer(running.app);
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const savedSwitch = process.env.CODING_REWIND_NO_GW_WEB_INGEST;
+
+    try {
+      const pairing = running.xRewind.jobs.createPairingCode("iPhone QA", 300);
+      const pairRes = await fetch(`${base}/api/mobile/v1/pair/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pairing.code, deviceName: "iPhone QA" }),
+      });
+      assert.equal(pairRes.status, 200);
+      const { token } = (await pairRes.json()) as { token: string };
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+      // 1. Invalid & SSRF URLs are rejected synchronously with HTTP 400 (no false-success 202).
+      const badRes = await fetch(`${base}/api/mobile/v1/ingest`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ url: "http://127.0.0.1:5230/api/memos" }),
+      });
+      assert.equal(badRes.status, 400);
+
+      // 2. Kill switch rejects non-X URLs synchronously without restarting the server.
+      process.env.CODING_REWIND_NO_GW_WEB_INGEST = "1";
+      const disabledRes = await fetch(`${base}/api/mobile/v1/ingest`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ url: "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w" }),
+      });
+      assert.equal(disabledRes.status, 400);
+      delete process.env.CODING_REWIND_NO_GW_WEB_INGEST;
+
+      // 3. Normal WeChat article ingest succeeds and stores #source/wechat clip.
+      const okRes = await fetch(`${base}/api/mobile/v1/ingest`, {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "wx-idem-1" },
+        body: JSON.stringify({
+          url: "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w?scene=1&chksm=xyz",
+          userNote: "很好的架构拆解",
+        }),
+      });
+      assert.equal(okRes.status, 202);
+      const { job } = (await okRes.json()) as { job: { id: string } };
+
+      let finalJob: { status: string; clipId: string | null; backendUsed: string | null; error: string | null } = {
+        status: "queued",
+        clipId: null,
+        backendUsed: null,
+        error: null,
+      };
+      for (let i = 0; i < 40; i++) {
+        const jr = await fetch(`${base}/api/mobile/v1/jobs/${job.id}`, { headers });
+        const payload = (await jr.json()) as { job: typeof finalJob };
+        finalJob = payload.job;
+        if (finalJob.status === "completed" || finalJob.status === "failed") break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(finalJob.status, "completed", `Job failed: ${finalJob.error}`);
+      assert.equal(finalJob.backendUsed, "defuddle");
+      assert.match(finalJob.clipId ?? "", /^wx-[0-9a-f]{16}$/);
+
+      // 4. Filter /api/mobile/v1/clips?source=wechat returns the saved article.
+      const listRes = await fetch(`${base}/api/mobile/v1/clips?source=wechat`, { headers });
+      assert.equal(listRes.status, 200);
+      const { clips } = (await listRes.json()) as { clips: Array<{ id: string; sourcePlatform: string; title: string }> };
+      assert.equal(clips.length, 1);
+      assert.equal(clips[0]?.sourcePlatform, "wechat");
+      assert.equal(clips[0]?.title, "深入拆解 Agent 记忆架构");
+    } finally {
+      if (savedSwitch === undefined) delete process.env.CODING_REWIND_NO_GW_WEB_INGEST;
+      else process.env.CODING_REWIND_NO_GW_WEB_INGEST = savedSwitch;
+      httpServer.close();
+      await running.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
