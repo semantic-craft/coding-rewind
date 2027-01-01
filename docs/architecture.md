@@ -1,6 +1,6 @@
 # 统一架构与线级数据契约
 
-本项目采用单一开源事实源加极薄边缘感官架构，以自托管原版 `usememos/memos` 承接全部持久化存储与 Webhook 事件，客户端只保留毫秒级无感选区采集、近 72 小时毛玻璃热流速览、面向 **Google Antigravity App 2.x 与 DSH（DeepSeek Harness）** 接聊的极薄界面，以及供各 Coding Agent 跨宿主共用的单二进制 `coding-rewind`（8 个 CLI 子命令 + 受只读/读写权限门控的内嵌 7 工具 `stdio` MCP）。
+本项目采用单一开源事实源加极薄边缘感官架构，以自托管原版 `usememos/memos` 承接全部持久化存储与 Webhook 事件，客户端只保留毫秒级无感选区采集、近 72 小时毛玻璃热流速览、面向 **Google Antigravity App 2.x 与 DSH（DeepSeek Harness）** 接聊的极薄界面，以及供各 Coding Agent 跨宿主共用的单二进制 `coding-rewind`（14 个 CLI 子命令，内嵌的 `stdio` MCP 服务提供 12 个领域工具，受只读/读写权限门控）。
 
 需求依据见 [requirements.md](requirements.md)，开源底座与许可核查见 [sources.md](sources.md)，凭据与数据保护规则见 [privacy.md](privacy.md)。
 
@@ -12,7 +12,7 @@
 - **采集零打断**，在当前主线编码或阅读进行中一键暂存选中文本，不弹出协议确认窗，不抢夺原应用输入焦点，不向当前会话插入保存指令，也不强迫填写标题或标签。
 - **双端统一汇聚**，同时覆盖 Antigravity、DSH、ChatGPT、Gemini 桌面应用与浏览器中的任意 `http(s)` 网页及 ChatGPT、Claude、Gemini，采集结果进入同一个 `Memos` 实例。
 - **原文锁死与脉络定锚**，用户选中的原文必须逐字完整保留，不得被摘要替代；前序提问与周围对话轮次作为上下文交由后台增强器提炼结构化抬头，AI 补充信息与原文严格分区展示。
-- **回归主力宿主成文与闭环回流**，长对话追问与对照写稿直接交给用户日常使用的 Antigravity App 2.x、DSH 等主力宿主完成，通过 `agentapi new-conversation`、零依赖 DSH Desktop 插件（`dsh-handoff/`）以及单二进制 `coding-rewind`（CLI 与 `coding-rewind mcp` 七个领域工具）贯通；宿主 AI 在读写权限下可将结论笔记挂回原卡片或暂存新提纲回流浮窗，不在菜单栏工具内重复维护富文本编辑器或本地双数据库同步逻辑。
+- **回归主力宿主成文与闭环回流**，长对话追问与对照写稿直接交给用户日常使用的 Antigravity App 2.x、DSH 等主力宿主完成，通过 `agentapi new-conversation`、零依赖 DSH Desktop 插件（`dsh-handoff/`）以及单二进制 `coding-rewind`（14 个 CLI 子命令，`coding-rewind mcp` 提供 12 个领域工具）贯通；宿主 AI 在读写权限下可将结论笔记挂回原卡片或暂存新提纲回流浮窗，不在菜单栏工具内重复维护富文本编辑器或本地双数据库同步逻辑。
 
 ## 端到端拓扑
 
@@ -37,8 +37,9 @@
                   ▼                                                  ▼
 [出口 1  CodingRewindApp 毛玻璃速览浮窗]           [出口与回写通道 2  单二进制 coding-rewind (CLI + MCP)]
  • ⌃⌥R 非激活 NSPanel 速览 72 小时热流卡片          • ~/Library/Application Support/CodingRewind/bin/coding-rewind
- • hot_cache / outbox / local_notes 保障离线可用    • list / search / get / create / update / note / archive / delete
- • 勾选卡片可归档、删除或带卡片 ID 按 ⌘Return 接聊  • MCP 暴露 7 个领域工具（绝无 delete），受 ai_access_mode 只读/读写门控
+ • hot_cache / outbox / local_notes 保障离线可用    • 14 个 CLI 子命令，含 list / search / get / create / update / note / archive
+ • 勾选卡片可归档、删除或带卡片 ID 按 ⌘Return 接聊    以及 delete / place / link / tensions / sleep / install-path / mcp
+                                                    • MCP 提供 12 个领域工具（不含 delete），受 ai_access_mode 只读/读写门控
 ```
 
 ## 四大组成部分职责

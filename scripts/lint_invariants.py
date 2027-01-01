@@ -41,11 +41,12 @@ DOM_COLLECTION_ARRAY_METHOD_RE = re.compile(
     r"(?:\.childNodes|\.children|\bgetClientRects\s*\(\s*\))\s*\??\.\s*(?:some|map|filter|forEach|reduce|find)\s*\("
 )
 AX_IDENTIFIER_CALL_RE = re.compile(
-    r'(?P<assignment>\.\s*accessibilityIdentifier\s*=\s*")'
+    r"(?P<assignment>\baccessibilityIdentifier\s*=(?!=)\s*)"
     r"|\b(?:setAccessibilityIdentifier|identified)\s*\("
-    r"|\b(?P<helper>RewindButton|RewindField|configureAction|RewindUI\s*\.\s*disclosure)\s*\("
+    r"|\bRewindUI\s*\.\s*(?P<ui>icon|deleteBar|disclosure)\s*\("
+    r"|(?P<helper>\.\s*configure|\b(?:configureAction|PopupButton|Rewind(?:Button|Field|Picker|Toggle)))\s*\("
 )
-AX_ARGUMENT_TOKEN_RE = re.compile(r'[\[\](){},"]')
+AX_ARGUMENT_TOKEN_RE = re.compile(r'\b\w+\(|[\[\](){},";\n]')
 AXID_STATIC_LITERAL_DEF_RE = re.compile(
     r'\b(?:static\s+let|case)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*String)?\s*=\s*"([^"\\\n]*)"'
 )
@@ -358,7 +359,7 @@ def check_antigravity_pane_boundaries(root: Path) -> list[str]:
                             rel_posix,
                             lineno,
                             f"forbidden credential/keychain access token '{token}' in {component}",
-                            "route all Memos reads and writes through the coding-rewind CLI without touching credentials or Keychain",
+                            f"remove direct access to Memos credentials and Keychain from {component}",
                         )
                     )
 
@@ -1116,26 +1117,43 @@ def check_wire_contract_parity(root: Path) -> list[str]:
 
 
 def _has_raw_ax_id(source: str, call: re.Match[str]) -> bool:
-    """Check a literal assignment, first positional argument, or helper's own id: argument."""
-    if call["assignment"]:
-        return True
+    """Inspect only the identifier arguments or the assigned expression."""
+    label_pattern = None
+    if call["helper"] or call["ui"] == "disclosure":
+        label_pattern = r"\s*id\s*:"
+    elif call["ui"] == "deleteBar":
+        label_pattern = r"\s*(?:bar|cancel|confirm)\s*:"
 
     start = call.end()
-    depth = 0
+    id_position = 2 if call["ui"] == "icon" else 0
+    position = 0
+    stack = []
     for token in AX_ARGUMENT_TOKEN_RE.finditer(source, start):
-        char = token.group()
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            if not depth:
+        part = token.group()
+        if part.endswith(("(", "[", "{")):
+            stack.append(part)
+        elif part in ")]}":
+            if not stack:
                 break
-            depth -= 1
-        elif not depth and char == ",":
-            if not call["helper"]:
+            stack.pop()
+        elif not stack and call["assignment"] and part in ";\n":
+            if part == "\n" and (
+                source[start:token.start()].rstrip().endswith(("?", ":"))
+                or source[token.end():].lstrip().startswith(("?", ":"))
+            ):
+                continue
+            break
+        elif not stack and part == ",":
+            if not label_pattern and position == id_position:
                 break
+            position += 1
             start = token.end()
-        elif not depth and char == '"':
-            if not call["helper"] or re.match(r"\s*id\s*:", source[start:token.start()]):
+        elif part == '"' and all(opener == "(" for opener in stack):
+            # Allow grouping parentheses but ignore arguments inside calls such as AXID.HUD.card("key").
+            if label_pattern:
+                if re.match(label_pattern, source[start:token.start()]):
+                    return True
+            elif position == id_position:
                 return True
     return False
 
