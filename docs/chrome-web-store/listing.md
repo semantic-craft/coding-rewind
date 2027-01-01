@@ -1,6 +1,6 @@
 # Chrome Web Store Submission Kit
 
-Use this document when filling out the Chrome Web Store Developer Dashboard for **Coding Rewind Web Clipper** (`CodingRewind-WebClipper-v0.13.0.zip`).
+Use this document when filling out the Chrome Web Store Developer Dashboard for **Coding Rewind Web Clipper** (`CodingRewind-WebClipper-v<version>.zip`).
 
 - **Upload package**: Run `./scripts/package-release.sh --skip-notarize` (or download from GitHub Releases) and upload `.build/release-artifacts/CodingRewind-WebClipper-v<version>.zip`.
 - **Privacy Policy URL**: `https://github.com/semantic-craft/coding-rewind/blob/main/docs/chrome-web-store-privacy.md`

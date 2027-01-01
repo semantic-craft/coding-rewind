@@ -10,11 +10,11 @@ Use this skill when the user asks to recall prior notes, quotes, AI conversation
 ## Preferred Access Order
 
 1. **Prefer MCP tools** (`coding-rewind` stdio MCP server) when registered in the current agent:
-   - `list_snippets`, `search_snippets`, `get_snippet`, `list_places`, `list_tensions` (read tools)
-   - `create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `archive_snippet`, `add_place`, `add_link`, `remove_link` (write tools — blocked automatically if user enables `read_only` mode)
+   - Read tools include `list_snippets`, `search_snippets`, `get_snippet`, `list_places`, `list_knowledge_tensions`, and `triage_duplicates`.
+   - Write tools include `create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `archive_snippet`, `upsert_place`, and `apply_knowledge_graph`. The server blocks all six in `read_only` mode.
 2. **Fallback to fixed CLI** (`~/Library/Application Support/CodingRewind/bin/coding-rewind` with `--json`) when MCP is not attached:
-   - `coding-rewind list --limit 20 --json` (72h hot stream when unfiltered; defaults to full history `all` whenever `--place`, `--query`, or `--conversation-id` is passed)
-   - `coding-rewind search "<query>" --json`
+   - `coding-rewind list --limit 20 --json` shows the last 72 hours by default. Add `--place <kind>/<slug>` or `--conversation-id <id>` to list matches across the full history.
+   - `coding-rewind search <query> --json` searches the full history by default. Quote multiword queries.
    - `coding-rewind get <clip-id> --json`
    - `coding-rewind place list --json`
 
