@@ -2,13 +2,13 @@
 
 本仓库是 **Coding-Rewind** 的产品规范与统一全栈实现，采用 [Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](LICENSE)。
 
-当前发布版本为 `v0.14.0`。macOS 客户端已全面迁移至 AppKit，按 `⌘K` 打开回溯面板时会复用已有的资料库缓存，窗口隐藏后暂停不必要的界面更新。新增的重复片段整理功能支持通过 `coding-rewind sleep` 或 MCP 工具 `triage_duplicates` 预览相似片段。确认后可用 CLI 按批次归档，也可按批次撤销。
+当前发布版本为 `v0.14.1`。macOS 客户端已全面迁移至 AppKit，按 `⌘K` 打开回溯面板时会复用已有的资料库缓存，窗口隐藏后暂停不必要的界面更新。新增的重复片段整理功能支持通过 `coding-rewind sleep` 或 MCP 工具 `triage_duplicates` 预览相似片段。确认后可用 CLI 按批次归档，也可按批次撤销。
 
 下载入口为 [GitHub Releases](https://github.com/semantic-craft/coding-rewind/releases)。macOS 包面向 Apple Silicon，最低 macOS 14。公开包不包含个人 Memos 地址、令牌或 1Password 配置。桌面端无须配置即可在本机暂存片段并开始对话，首次桌面捕获需授予辅助功能权限；如需跨设备同步、网页剪藏持久化与自动 AI 摘要，可在“云端同步”按需配置自托管 Memos 服务。
 
 当前版本仍有 Antigravity 会话归属、Chrome 扩展生命周期、多卡接聊和引用成文的实机覆盖待完成，见 [issue #14](https://github.com/semantic-craft/coding-rewind/issues/14)。当前状态见 [开发进度](progress/index.html)。修复和后续验收遵循 [代码质量标准](docs/code-quality.md)。
 
-桌面应用版本为 0.14.0，build 18。Chrome 扩展显示版本为 0.14.0，内部版本为 0.14.0.0。扩展采用按需单域名权限（`optional_host_permissions`），不含任何私人服务器地址或凭据，既支持 Chrome Web Store 上架打包（打包产物与填报物料见 [docs/chrome-web-store/listing.md](docs/chrome-web-store/listing.md)，隐私政策见 [docs/chrome-web-store-privacy.md](docs/chrome-web-store-privacy.md)），也支持本地解压加载；手动升级时解压新版扩展包覆盖原目录并在 `chrome://extensions/` 点击“重新加载”即可保留配置。
+桌面应用版本为 0.14.1，build 18。Chrome 扩展显示版本为 0.14.1，内部版本为 0.14.1.0。扩展采用按需单域名权限（`optional_host_permissions`），不含任何私人服务器地址或凭据，既支持 Chrome Web Store 上架打包（打包产物与填报物料见 [docs/chrome-web-store/listing.md](docs/chrome-web-store/listing.md)，隐私政策见 [docs/chrome-web-store-privacy.md](docs/chrome-web-store-privacy.md)），也支持本地解压加载；手动升级时解压新版扩展包覆盖原目录并在 `chrome://extensions/` 点击“重新加载”即可保留配置。
 
 ## 用自己的 AI Agent 3 分钟自部署
 

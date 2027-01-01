@@ -452,7 +452,7 @@ function createHarness({
         this._active = false;
       }
     },
-    __CODING_REWIND_BOOTSTRAP__: { version: '0.14.0' },
+    __CODING_REWIND_BOOTSTRAP__: { version: '0.14.1' },
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;

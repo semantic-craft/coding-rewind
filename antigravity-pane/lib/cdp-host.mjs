@@ -184,7 +184,7 @@ function closeClientSafely(client) {
 }
 
 export function startCdpHost({
-  version = '0.14.0',
+  version = '0.14.1',
   portFile,
   injectScriptPath,
   onStatus = () => {},
