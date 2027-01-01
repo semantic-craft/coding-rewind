@@ -48,7 +48,6 @@ const xRewindConfigSchema = z.object({
   aiBaseUrl: z.string().trim().default("https://dashscope.aliyuncs.com/compatible-mode/v1"),
   aiModel: z.string().trim().default("qwen3.8-flash"),
   reposCatalogPath: z.string().trim().default(""),
-  nowCatalogPath: z.string().trim().default(""),
   bookmarkAutoSyncDefault: z.boolean().default(false),
   bookmarkSyncIntervalMinutes: z.number().int().min(10).max(240).default(30),
   bookmarkMaxPerRun: z.number().int().min(1).max(50).default(50),

@@ -1187,7 +1187,7 @@ export async function extractXPost(
 
   const hasFirecrawl = Boolean(deps.firecrawlApiKey?.trim());
   const order: ExtractorBackend[] =
-    prefer !== "auto"
+    prefer === "fxtwitter" || prefer === "firecrawl" || prefer === "x_api_v2" || prefer === "local_cli"
       ? [prefer]
       : normalized.kind === "article"
         ? (hasFirecrawl ? ["firecrawl", "local_cli"] : ["local_cli"])

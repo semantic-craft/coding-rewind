@@ -95,7 +95,6 @@ function makeServerConfig(
       aiApiKey: overrides.aiApiKey ?? "DUMMY_AI_KEY_NEVER_LEAK_888",
       aiModel: "test-model",
       reposCatalogPath: path.join(dir, "REPOS.md"),
-      nowCatalogPath: "",
       bookmarkAutoSyncDefault: false,
       bookmarkSyncIntervalMinutes: 30,
       bookmarkMaxPerRun: 50,

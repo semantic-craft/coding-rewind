@@ -60,7 +60,6 @@
     "aiBaseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "aiModel": "qwen3.8-flash",
     "reposCatalogPath": "~/.config/coding-rewind-gateway/REPOS.md",
-    "nowCatalogPath": "~/.config/coding-rewind-gateway/NOW.md",
     "bookmarkAutoSyncDefault": false,
     "bookmarkSyncIntervalMinutes": 30,
     "bookmarkMaxPerRun": 50

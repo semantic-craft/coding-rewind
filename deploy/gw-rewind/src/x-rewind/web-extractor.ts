@@ -1,8 +1,16 @@
 import { Defuddle } from "defuddle/node";
 import { parseHTML } from "linkedom";
 import { extractExternalUrlsFromText } from "./extractors.js";
+import { readResponseTextWithCap } from "./response-body.js";
 import type { ExtractedWebArticle, NormalizedWebUrl, PreferredBackend, XMediaItem } from "./types.js";
-import { assertSafePublicUrl, isWeChatArticleHost } from "./url-normalizer.js";
+import {
+  assertSafePublicHostIps,
+  assertSafePublicUrl,
+  isWeChatArticleHost,
+  normalizeWebOrWeChatUrl,
+  type ResolveHostIps,
+  XUrlValidationError,
+} from "./url-normalizer.js";
 
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
@@ -31,6 +39,7 @@ const JS_CHALLENGE_PATTERNS: RegExp[] = [
 
 export interface WebExtractorDeps {
   fetchFn?: typeof fetch;
+  resolveHostIps?: ResolveHostIps;
   firecrawlBaseUrl?: string;
   firecrawlApiKey?: string;
   jinaBaseUrl?: string;
@@ -97,51 +106,22 @@ function safeHttpsUrl(raw: string | null | undefined, baseUrl: string): string |
   }
 }
 
-async function readResponseTextWithCap(res: Response, maxBytes: number): Promise<string> {
-  const contentLength = Number(res.headers.get("content-length") ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await res.body?.cancel().catch(() => {});
-    throw new Error(`Response body exceeds limit (${contentLength} > ${maxBytes} bytes)`);
-  }
-  if (!res.body) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      throw new Error(`Response body exceeds limit (${maxBytes} bytes)`);
-    }
-    return text;
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        throw new Error(`Response body exceeds limit (${maxBytes} bytes)`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
-}
-
 async function fetchHtmlSafely(
   startUrl: string,
   fetchFn: typeof fetch,
-  headers: Record<string, string>,
+  resolveHostIps?: ResolveHostIps,
 ): Promise<{ finalUrl: string; html: string; contentType: string }> {
-  let current = assertSafePublicUrl(startUrl).toString();
+  let current = assertSafePublicUrl(startUrl);
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    const res = await fetchFn(current, {
+    await assertSafePublicHostIps(current, fetchFn, resolveHostIps);
+    const res = await fetchFn(current.href, {
       method: "GET",
       redirect: "manual",
-      headers,
+      headers: {
+        "User-Agent": isWeChatArticleHost(current.hostname) ? WECHAT_MOBILE_UA : GENERIC_WEB_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+      },
       signal: AbortSignal.timeout(15_000),
     });
 
@@ -154,7 +134,7 @@ async function fetchHtmlSafely(
       if (hop === MAX_REDIRECT_HOPS) {
         throw new Error(`Too many redirects fetching ${startUrl}`);
       }
-      current = assertSafePublicUrl(new URL(loc, current).toString()).toString();
+      current = assertSafePublicUrl(new URL(loc, current).href);
       continue;
     }
 
@@ -174,7 +154,7 @@ async function fetchHtmlSafely(
     }
 
     const html = await readResponseTextWithCap(res, MAX_HTML_BYTES);
-    return { finalUrl: current, html, contentType };
+    return { finalUrl: current.href, html, contentType };
   }
   throw new Error(`Failed to fetch ${startUrl}`);
 }
@@ -339,16 +319,11 @@ function cleanExtractedMarkdown(raw: string): string {
 export async function extractWebViaDefuddle(
   target: NormalizedWebUrl,
   fetchFn: typeof fetch = fetch,
+  resolveHostIps?: ResolveHostIps,
 ): Promise<ExtractedWebArticle> {
-  const isWeChat = target.sourcePlatform === "wechat";
-  const { finalUrl, html } = await fetchHtmlSafely(target.canonicalUrl, fetchFn, {
-    "User-Agent": isWeChat ? WECHAT_MOBILE_UA : GENERIC_WEB_UA,
-    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-  });
-
-  const finalHost = new URL(finalUrl).hostname.toLowerCase();
-  const effectiveWeChat = isWeChat || isWeChatArticleHost(finalHost);
+  const { finalUrl, html } = await fetchHtmlSafely(target.canonicalUrl, fetchFn, resolveHostIps);
+  const finalTarget = finalUrl === target.canonicalUrl ? target : normalizeWebOrWeChatUrl(finalUrl);
+  const effectiveWeChat = finalTarget.sourcePlatform === "wechat";
 
   if (effectiveWeChat) {
     const unavailable = detectWeChatUnavailableReason(html);
@@ -356,7 +331,7 @@ export async function extractWebViaDefuddle(
       throw new Error(unavailable);
     }
   } else if (looksLikeJsChallenge(html)) {
-    throw new Error(`Target page presented a JavaScript/bot challenge (${finalHost})`);
+    throw new Error(`Target page presented a JavaScript/bot challenge (${finalTarget.host})`);
   }
 
   const { document } = parseHTML(html);
@@ -405,13 +380,13 @@ export async function extractWebViaDefuddle(
 
   const title = (effectiveWeChat ? wxMeta.title : undefined)
     || defuddled.title?.trim()
-    || target.host;
+    || finalTarget.host;
   const accountName = effectiveWeChat ? wxMeta.accountName : undefined;
   const authorName = (effectiveWeChat ? wxMeta.authorName : undefined)
     || (!effectiveWeChat ? defuddled.author?.trim() || undefined : undefined);
   const siteName = effectiveWeChat
     ? (accountName || "微信公众号")
-    : (defuddled.site?.trim() || target.host);
+    : (defuddled.site?.trim() || finalTarget.host);
   const publishedAt = (effectiveWeChat ? wxMeta.publishedAt : undefined)
     || defuddled.published?.trim()
     || undefined;
@@ -423,15 +398,15 @@ export async function extractWebViaDefuddle(
   const externalUrls = extractExternalUrlsFromText(markdown).filter((u) => {
     try {
       const h = new URL(u).hostname.toLowerCase();
-      return !h.endsWith(".qpic.cn") && h !== target.host;
+      return !h.endsWith(".qpic.cn") && h !== finalTarget.host;
     } catch {
       return false;
     }
   });
 
   return {
-    sourcePlatform: effectiveWeChat ? "wechat" : "web",
-    url: target.canonicalUrl,
+    sourcePlatform: finalTarget.sourcePlatform,
+    url: finalTarget.canonicalUrl,
     title,
     ...(authorName ? { authorName } : {}),
     ...(accountName ? { accountName } : {}),
@@ -472,11 +447,9 @@ export async function extractWebViaFirecrawl(
     }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Firecrawl HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  const parsed = await res.json();
+  const text = await readResponseTextWithCap(res, MAX_HTML_BYTES);
+  if (!res.ok) throw new Error(`Firecrawl HTTP ${res.status}: ${text.slice(0, 200)}`);
+  const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed) || parsed.success !== true || !isRecord(parsed.data)) {
     throw new Error("Firecrawl returned unsuccessful scrape payload");
   }
@@ -586,13 +559,14 @@ export async function extractWebArticle(
   for (const backend of order) {
     try {
       if (backend === "defuddle") {
-        return await extractWebViaDefuddle(target, deps.fetchFn ?? fetch);
+        return await extractWebViaDefuddle(target, deps.fetchFn ?? fetch, deps.resolveHostIps);
       }
       if (backend === "firecrawl") {
         return await extractWebViaFirecrawl(target, deps);
       }
       return await extractWebViaJina(target, deps);
     } catch (err) {
+      if (err instanceof XUrlValidationError) throw err;
       errors.push(`${backend}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

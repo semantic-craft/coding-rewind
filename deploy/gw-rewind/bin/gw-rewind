@@ -24,10 +24,6 @@ gateway_config_dir() {
   printf '%s' "${CODING_REWIND_GATEWAY_CONFIG_DIR:-$DEFAULT_CONFIG_DIR}"
 }
 
-gateway_state_dir() {
-  printf '%s' "${CODING_REWIND_GATEWAY_STATE_DIR:-$DEFAULT_STATE_DIR}"
-}
-
 read_config_field() {
   local field="$1"
   local cfg_path
@@ -196,7 +192,6 @@ render_config_template() {
     }
     cfg.storage.stateDir = stateDir;
     cfg.xRewind.reposCatalogPath = configDir + "/REPOS.md";
-    cfg.xRewind.nowCatalogPath = configDir + "/NOW.md";
     fs.writeFileSync(outPath, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
   ' "$template" "$out_path" "$domain" "$tailscale_ip" "$trusted_proxies" "$port" "$state_dir" "$config_dir"
 }
@@ -289,7 +284,7 @@ cmd_install() {
   local config_dir state_dir log_dir launch_agents_dir plist_path template_config target_config auth_path port
   config_dir="$(gateway_config_dir)"
   state_dir="$(read_config_field stateDir)"
-  state_dir="${state_dir:-$(gateway_state_dir)}"
+  state_dir="${state_dir:-$DEFAULT_STATE_DIR}"
   log_dir="$state_dir/logs"
   launch_agents_dir="$HOME/Library/LaunchAgents"
   plist_path="$launch_agents_dir/${LAUNCHD_LABEL}.plist"

@@ -1,6 +1,6 @@
 # Coding Rewind Gateway (`gw-rewind`)
 
-Standalone, least-privilege OAuth 2.1 MCP and Mobile REST gateway for Coding Rewind's X (Twitter) extraction, project relevance analysis, and iOS companion workflows.
+Standalone, least-privilege OAuth 2.1 MCP and Mobile REST gateway for Coding Rewind's X (Twitter), WeChat, and web article extraction, project relevance analysis, and iOS companion workflows.
 
 ## Architecture & Security Boundaries
 
@@ -26,6 +26,14 @@ Secrets are never committed or stored in `config.jsonc`. Resolution order:
 1. **Environment variables**: `CODING_REWIND_GW_OWNER_TOKEN`, `CODING_REWIND_MEMOS_URL`, `CODING_REWIND_MEMOS_TOKEN`, `X_REWIND_*`, `DASHSCOPE_API_KEY`, `DASHSCOPE_BASE_URL`, `FIRECRAWL_API_KEY`, `GH_TOKEN`.
 2. **Local secret files (`0600`)**: `<configDir>/rewind-secrets.json` (fields: `memosToken`, `aiApiKey`, `githubToken`, `firecrawlApiKey`) and `<configDir>/auth.json` (`ownerToken`).
 3. **Non-secret defaults**: `<configDir>/config.jsonc`.
+
+The gateway also accepts `MEMOS_BASE_URL` and `MEMOS_ACCESS_TOKEN` when `CODING_REWIND_MEMOS_URL` and `CODING_REWIND_MEMOS_TOKEN`, respectively, are unset. Supply tokens through the environment.
+
+## Article ingest
+
+Authenticated mobile clients can post a WeChat Official Account link or a public web URL to `POST /api/mobile/v1/ingest`. The gateway checks the URL and resolved addresses at each hop, then uses Defuddle to extract Markdown locally. For WeChat, it reads the account metadata and restores lazy-loaded images and code blocks. The final canonical URL determines the Memos ID (`wx-*` or `web-*`), so a redirected share and a direct link identify the same article.
+
+Automatic extraction can fall back to configured Firecrawl and Jina Reader services. Set `preferBackend` to `"defuddle"` in the request to use only the local extractor.
 
 ## Quick Start
 
@@ -70,6 +78,7 @@ Evaluated live from `process.env` on every call (no restart required):
 - `CODING_REWIND_NO_GW_INDEXES=1`: Forces SQLite `NOT INDEXED` fallback on `ingest_jobs` and `bookmark_sync_runs` queries.
 - `CODING_REWIND_NO_GW_IMAGES=1`: Disables X post image fetching and MCP `ImageContent` attachment in `x_fetch_post`.
 - `CODING_REWIND_NO_GW_IMAGE_VISION=1`: Disables server-side batched multimodal image transcription (`visualSummary` / `visibleText`) in `x_fetch_post` while preserving raw MCP `ImageContent` attachment.
+- `CODING_REWIND_NO_GW_REPLAY=1` disables startup recovery of pending mobile ingest jobs and delayed Memos receipt checks. New requests still run.
 - `CODING_REWIND_NO_GW_WEB_INGEST=1`: Disables WeChat Official Account (`mp.weixin.qq.com`) and generic web article ingest on `/api/mobile/v1/ingest`, falling back to X-only ingest.
 
 Inspect active switches anytime with `./bin/gw-rewind rearview stats` or `./bin/gw-rewind doctor`.

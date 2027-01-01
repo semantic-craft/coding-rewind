@@ -282,7 +282,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       aiApiKey: (env.X_REWIND_AI_API_KEY ?? env.DASHSCOPE_API_KEY ?? rewindSecrets.aiApiKey ?? "").trim(),
       aiModel: (env.X_REWIND_AI_MODEL ?? storedXRewind.aiModel).trim(),
       reposCatalogPath: resolveCatalogPath(env.X_REWIND_REPOS_CATALOG_PATH ?? storedXRewind.reposCatalogPath),
-      nowCatalogPath: resolveCatalogPath(env.X_REWIND_NOW_CATALOG_PATH ?? storedXRewind.nowCatalogPath),
       bookmarkAutoSyncDefault: storedXRewind.bookmarkAutoSyncDefault,
       bookmarkSyncIntervalMinutes: storedXRewind.bookmarkSyncIntervalMinutes,
       bookmarkMaxPerRun: storedXRewind.bookmarkMaxPerRun,

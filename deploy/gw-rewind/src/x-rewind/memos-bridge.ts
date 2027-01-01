@@ -60,7 +60,6 @@ export interface UpdateClipInput {
   unarchive?: boolean;
   title?: string;
   contextSummary?: string;
-  keywords?: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,9 +80,11 @@ function sanitizeHeaderLine(raw: string, fallback: string, maxLen: number): stri
   return sliced || fallback;
 }
 
-function normalizeTagToken(raw: string): string | null {
+function normalizeWritableTag(raw: string): string | null {
   const cleaned = raw.trim().replace(/^#+/, "").toLowerCase();
   if (!cleaned || /[\s/]$/.test(cleaned) || /[\x00-\x1f\x7f\s]/.test(cleaned)) return null;
+  if (cleaned.startsWith("rewind/") || cleaned.startsWith("source/")
+    || cleaned.startsWith(COLOR_TAG_PREFIX) || cleaned.startsWith(ROLE_TAG_PREFIX)) return null;
   return `#${cleaned}`;
 }
 
@@ -171,7 +172,9 @@ export function formatExtractedWebArticleAsVerbatimMarkdown(article: ExtractedWe
   const bodyStartsWithHeading = /^#\s+/.test(body);
   const metaLine = metaParts.length > 0 ? `> ${metaParts.join(" · ")}` : "";
   if (bodyStartsWithHeading) {
-    sections.push(metaLine ? `${metaLine}\n\n${body}` : body);
+    const first = body.split(/\r?\n/, 1)[0]!;
+    const rest = body.slice(first.length).replace(/^(?:\r?\n)+/, "");
+    sections.push([first, metaLine, rest].filter(Boolean).join("\n\n"));
   } else {
     sections.push([heading, metaLine, body].filter(Boolean).join("\n\n"));
   }
@@ -201,9 +204,8 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
   const seen = new Set(tagTokens.map((t) => t.toLowerCase()));
 
   const addTag = (raw: string) => {
-    const norm = normalizeTagToken(raw);
+    const norm = normalizeWritableTag(raw);
     if (!norm) return;
-    if (norm.startsWith("#rewind/") || norm.startsWith("#source/") || norm.startsWith(`#${COLOR_TAG_PREFIX}`)) return;
     if (!seen.has(norm)) {
       seen.add(norm);
       tagTokens.push(norm);
@@ -242,8 +244,9 @@ export function buildClipMemoContent(input: SaveXClipInput, nowIso = new Date().
         ? "web, article"
         : "x, inspiration";
 
-  const safeTitle = sanitizeHeaderLine(input.sourceTitle, fallbackSourceTitle, 120);
-  const safeUrl = input.sourceUrl.trim();
+  const safeTitle = sanitizeHeaderLine(input.sourceTitle, fallbackSourceTitle, 120)
+    .replaceAll("[", "［").replaceAll("]", "］");
+  const safeUrl = input.sourceUrl.trim().replaceAll("(", "%28").replaceAll(")", "%29");
   const sourceLine = `> **Source:** [${safeTitle}](${safeUrl}) · ${nowIso}`;
 
   const headerLines: string[] = [];
@@ -344,7 +347,7 @@ export function parseClipMemoContent(content: string): ParsedClipStructure | nul
     } else if (lower.startsWith(`#${COLOR_TAG_PREFIX}`)) {
       const c = lower.slice(`#${COLOR_TAG_PREFIX}`.length);
       if (VALID_COLOR_SET.has(c)) color = c;
-    } else if (lower.startsWith("#rewind/")) {
+    } else if (lower.startsWith("#rewind/") || lower.startsWith(`#${ROLE_TAG_PREFIX}`)) {
       continue;
     } else if (tok.startsWith("#")) {
       const place = normalizePlaceRef(tok);
@@ -411,7 +414,7 @@ export function parseClipMemoContent(content: string): ParsedClipStructure | nul
 
   let sourceTitle = "";
   let sourceUrl = "";
-  const srcMatch = sourceLine.match(/^> \*\*Source:\*\*\s*\[([^\]]+)\]\(([^)]+)\)/);
+  const srcMatch = sourceLine.match(/^> \*\*Source:\*\*\s*\[([^\]]+)\]\((.+?)\)(?:\s*·\s*\d{4}-|\s*$)/);
   if (srcMatch) {
     sourceTitle = srcMatch[1]!.trim();
     sourceUrl = srcMatch[2]!.trim();
@@ -470,20 +473,12 @@ export function rewriteClipMetadataPreservingBody(
 
   const tagSet = new Set(parsed.customTags);
   for (const t of patch.removeTags ?? []) {
-    const clean = t.trim().replace(/^#+/, "").toLowerCase();
-    if (clean) tagSet.delete(clean);
+    const norm = normalizeWritableTag(t);
+    if (norm) tagSet.delete(norm.slice(1));
   }
   for (const t of patch.addTags ?? []) {
-    const norm = normalizeTagToken(t);
-    if (
-      norm
-      && !norm.startsWith("#rewind/")
-      && !norm.startsWith("#source/")
-      && !norm.startsWith(`#${COLOR_TAG_PREFIX}`)
-      && !normalizePlaceRef(norm)
-    ) {
-      tagSet.add(norm.slice(1));
-    }
+    const norm = normalizeWritableTag(t);
+    if (norm && !normalizePlaceRef(norm)) tagSet.add(norm.slice(1));
   }
 
   const outTokens: string[] = [`#rewind/${nextStatus}`, `#source/${parsed.sourcePlatform}`];
@@ -501,16 +496,13 @@ export function rewriteClipMetadataPreservingBody(
   const nextContext = patch.contextSummary !== undefined
     ? sanitizeHeaderLine(patch.contextSummary, parsed.contextSummary, 400)
     : parsed.contextSummary;
-  const nextKeywords = patch.keywords !== undefined
-    ? patch.keywords.map((k) => sanitizeHeaderLine(k, "", 40)).filter(Boolean)
-    : parsed.keywords;
 
   const headerLines: string[] = [];
   if (nextStatus !== "pending" || parsed.sessionTopic || parsed.contextSummary || patch.title || patch.contextSummary) {
     headerLines.push(`> **Title:** ${nextTitle}`);
     headerLines.push(`> **Session:** ${parsed.sessionTopic || parsed.sourceTitle || "X"}`);
     headerLines.push(`> **Context:** ${nextContext || "已保留原始片段供后续串联分析。"}`);
-    headerLines.push(`> **Keywords:** ${nextKeywords.join(", ") || "rewind"}`);
+    headerLines.push(`> **Keywords:** ${parsed.keywords.join(", ") || "rewind"}`);
   }
   for (const link of parsed.linkLines) headerLines.push(link);
   if (parsed.sourceLine) headerLines.push(parsed.sourceLine);

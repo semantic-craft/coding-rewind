@@ -18,7 +18,6 @@ export interface XRewindConfig {
   aiApiKey: string;
   aiModel: string;
   reposCatalogPath: string;
-  nowCatalogPath: string;
   bookmarkAutoSyncDefault: boolean;
   bookmarkSyncIntervalMinutes: number;
   bookmarkMaxPerRun: number;

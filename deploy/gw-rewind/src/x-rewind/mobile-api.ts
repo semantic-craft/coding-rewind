@@ -89,7 +89,15 @@ export function createMobileApiRouter(
     const now = Date.now();
     const bucket = pairAttempts.get(ipKey);
     if (!bucket || now >= bucket.resetAt) {
+      // Each window is ten minutes. Reinsert renewed buckets to keep expiry order.
+      if (bucket) pairAttempts.delete(ipKey);
       pairAttempts.set(ipKey, { count: 1, resetAt: now + 10 * 60_000 });
+      if (pairAttempts.size > 1000) {
+        for (const [key, entry] of pairAttempts) {
+          if (entry.resetAt > now) break;
+          pairAttempts.delete(key);
+        }
+      }
       return true;
     }
     if (bucket.count >= 10) return false;

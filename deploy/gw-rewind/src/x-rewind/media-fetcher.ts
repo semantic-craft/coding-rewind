@@ -1,8 +1,16 @@
 /// <reference lib="es2024.string" />
 import { posix } from "node:path";
 import { isGwImagesEnabled, isGwImageVisionEnabled } from "../flags.js";
+import {
+  extractCompletionText,
+  isDashscopeHost,
+  MAX_COMPLETION_BYTES,
+  parseCompletionObject,
+  supportsDisableThinking,
+} from "./llm-utils.js";
+import { readBoundedResponseBody } from "./response-body.js";
 import type { ExtractedXPost } from "./types.js";
-import { assertSafePublicUrl, isPrivateOrReservedIp } from "./url-normalizer.js";
+import { assertSafePublicUrl, XUrlValidationError } from "./url-normalizer.js";
 
 const DEFAULT_MAX_IMAGES = 4;
 const MAX_IMAGES_HARD_CAP = 4;
@@ -14,11 +22,9 @@ const DEFAULT_TOTAL_TIMEOUT_MS = 15_000;
 const MAX_REDIRECT_HOPS = 3;
 
 const DEFAULT_VISION_TIMEOUT_MS = 12_000;
-const MAX_VISION_RESPONSE_BYTES = 512 * 1024;
 const VISION_MAX_TOKENS = 1800;
 const VISION_VISUAL_SUMMARY_MAX_CHARS = 600;
 const VISION_VISIBLE_TEXT_MAX_CHARS = 2500;
-const QWEN_NON_THINKING_PREFIXES = ["qwen3", "qwen-flash", "qwen-plus", "qwen-turbo"];
 const EXPLICIT_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 const IMAGE_VISION_SYSTEM_PROMPT = [
@@ -262,14 +268,12 @@ function validateAllowedXImageUrl(rawUrl: string): { ok: true; url: URL } | { ok
   let parsed: URL;
   try {
     parsed = assertSafePublicUrl(rawUrl);
-  } catch {
-    return { ok: false, reason: "blocked_unsafe_url" };
+  } catch (error) {
+    const credentials = error instanceof XUrlValidationError && error.reason === "credentials";
+    return { ok: false, reason: credentials ? "blocked_url_credentials" : "blocked_unsafe_url" };
   }
   if (parsed.protocol !== "https:") {
     return { ok: false, reason: "blocked_non_https" };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: "blocked_url_credentials" };
   }
   if (parsed.port !== "") {
     return { ok: false, reason: "blocked_non_default_port" };
@@ -328,48 +332,6 @@ function matchesImageMagicBytes(buffer: Buffer, mimeType: string): boolean {
     default:
       return false;
   }
-}
-
-async function readBoundedResponseBody(
-  res: Response,
-  effectiveLimit: number,
-  oversizeReason: (bytes: number) => string,
-  signal: AbortSignal,
-): Promise<{ ok: true; buffer: Buffer } | { ok: false; reason: string }> {
-  if (!res.body) {
-    if (signal.aborted) {
-      return { ok: false, reason: "timeout" };
-    }
-    const raw = await res.arrayBuffer();
-    if (raw.byteLength > effectiveLimit) {
-      return { ok: false, reason: oversizeReason(raw.byteLength) };
-    }
-    return { ok: true, buffer: Buffer.from(raw) };
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  try {
-    while (true) {
-      if (signal.aborted) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, reason: "timeout" };
-      }
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      received += value.byteLength;
-      if (received > effectiveLimit) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, reason: oversizeReason(received) };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return { ok: true, buffer: Buffer.concat(chunks, received) };
 }
 
 function prepareInitialImageUrl(
@@ -456,18 +418,6 @@ async function fetchSingleImage(
     }
 
     const effectiveLimit = Math.min(maxBytesPerImage, remainingTotalBytes);
-    const contentLengthHeader = response.headers.get("content-length");
-    if (contentLengthHeader !== null && contentLengthHeader.trim() !== "") {
-      const declaredBytes = Number(contentLengthHeader.trim());
-      if (Number.isFinite(declaredBytes) && declaredBytes > effectiveLimit) {
-        await response.body?.cancel().catch(() => {});
-        return {
-          ok: false,
-          reason: declaredBytes > maxBytesPerImage ? "image_too_large" : "total_byte_budget_exceeded",
-        };
-      }
-    }
-
     const bodyResult = await readBoundedResponseBody(
       response,
       effectiveLimit,
@@ -631,60 +581,6 @@ export async function fetchPostImages(
   };
 }
 
-function isDashscopeHost(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return host === "aliyuncs.com" || host.endsWith(".aliyuncs.com") || host.includes("dashscope");
-  } catch {
-    return false;
-  }
-}
-
-function supportsDisableThinking(model: string): boolean {
-  const lower = model.trim().toLowerCase();
-  const base = lower.split("/").pop() ?? lower;
-  if (lower.includes("r1") || lower.includes("reasoner") || base.includes("thinking") || base.startsWith("qwq")) {
-    return false;
-  }
-  return QWEN_NON_THINKING_PREFIXES.some((p) => base === p || base.startsWith(`${p}-`) || base.startsWith(`${p}.`));
-}
-
-function extractVisionCompletionText(respJson: unknown): string | null {
-  if (!respJson || typeof respJson !== "object") return null;
-  const choices = (respJson as { choices?: unknown }).choices;
-  if (!Array.isArray(choices) || choices.length === 0) return null;
-  const message = (choices[0] as { message?: unknown } | undefined)?.message;
-  if (!message || typeof message !== "object") return null;
-  const content = (message as { content?: unknown }).content;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    const parts = content
-      .map((part) => {
-        if (typeof part === "string") return part;
-        if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
-          return part.text;
-        }
-        return "";
-      })
-      .filter(Boolean);
-    return parts.length > 0 ? parts.join("\n") : null;
-  }
-  return null;
-}
-
-function isPrivateOrReservedVisionHost(host: string): boolean {
-  if (isPrivateOrReservedIp(host)) return true;
-  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (mappedHex) {
-    const hi = parseInt(mappedHex[1]!, 16);
-    const lo = parseInt(mappedHex[2]!, 16);
-    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    return isPrivateOrReservedIp(ipv4);
-  }
-  if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
-  return false;
-}
-
 export function resolveVisionEndpoint(rawBaseUrl: string): string | null {
   const trimmed = rawBaseUrl.trim();
   if (!trimmed) return null;
@@ -700,65 +596,20 @@ export function resolveVisionEndpoint(rawBaseUrl: string): string | null {
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (!host) return null;
 
-  const isLoopback = EXPLICIT_LOOPBACK_HOSTS.has(host);
-  if (parsed.protocol === "http:") {
-    if (!isLoopback) return null;
-  } else if (parsed.protocol === "https:") {
-    if (!isLoopback) {
-      const hostNoTrailingDot = host.replace(/\.+$/, "");
-      if (
-        !hostNoTrailingDot
-        || hostNoTrailingDot === "localhost"
-        || hostNoTrailingDot.endsWith(".localhost")
-        || hostNoTrailingDot.endsWith(".local")
-        || hostNoTrailingDot.endsWith(".internal")
-        || hostNoTrailingDot.endsWith(".ts.net")
-        || isPrivateOrReservedVisionHost(host)
-      ) {
-        return null;
-      }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (!EXPLICIT_LOOPBACK_HOSTS.has(host)) {
+    if (parsed.protocol !== "https:") return null;
+    try {
+      assertSafePublicUrl(trimmed);
+    } catch {
+      return null;
     }
-  } else {
-    return null;
   }
 
   parsed.hash = "";
   const cleanPath = parsed.pathname.replace(/\/+$/, "");
   parsed.pathname = `${cleanPath}/chat/completions`;
   return parsed.toString();
-}
-
-function tryParseJsonRecord(text: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // ignore invalid JSON
-  }
-  return null;
-}
-
-function parseVisionJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const direct = tryParseJsonRecord(trimmed);
-  if (direct) return direct;
-
-  const fenced = trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i);
-  if (fenced) {
-    const fromFence = tryParseJsonRecord(fenced[1]!);
-    if (fromFence) return fromFence;
-  }
-
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start !== -1 && end > start) {
-    return tryParseJsonRecord(trimmed.slice(start, end + 1));
-  }
-  return null;
 }
 
 function sanitizeVisionString(
@@ -885,23 +736,9 @@ export async function describeFetchedImages(
       };
     }
 
-    const contentLengthHeader = res.headers.get("content-length");
-    if (contentLengthHeader !== null && contentLengthHeader.trim() !== "") {
-      const declaredBytes = Number(contentLengthHeader.trim());
-      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_VISION_RESPONSE_BYTES) {
-        await res.body?.cancel().catch(() => {});
-        return {
-          images: preservedImages,
-          items: enrichedItems,
-          visionStatus: "failed",
-          visionError: "response_too_large",
-        };
-      }
-    }
-
     const bodyResult = await readBoundedResponseBody(
       res,
-      MAX_VISION_RESPONSE_BYTES,
+      MAX_COMPLETION_BYTES,
       () => "response_too_large",
       controller.signal,
     );
@@ -927,7 +764,7 @@ export async function describeFetchedImages(
       };
     }
 
-    const completionText = extractVisionCompletionText(respJson);
+    const completionText = extractCompletionText(respJson);
     if (!completionText) {
       return {
         images: preservedImages,
@@ -937,7 +774,7 @@ export async function describeFetchedImages(
       };
     }
 
-    const parsed = parseVisionJsonObject(completionText);
+    const parsed = parseCompletionObject(completionText);
     if (!parsed || !Array.isArray(parsed.images)) {
       return {
         images: preservedImages,

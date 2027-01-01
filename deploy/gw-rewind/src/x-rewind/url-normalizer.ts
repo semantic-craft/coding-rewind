@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 import type { NormalizedWebUrl, NormalizedXUrl } from "./types.js";
 
 const X_HOSTNAMES = new Set([
@@ -67,42 +68,67 @@ const GENERIC_TRACKING_PARAMS = new Set([
 
 const STATUS_PATH_RE = /^\/(?:([A-Za-z0-9_]{1,15})|i|i\/web)\/status(?:es)?\/(\d{2,22})(?:\/|$)/i;
 const ARTICLE_PATH_RE = /^\/(?:([A-Za-z0-9_]{1,15})|i)\/article\/(\d{2,22})(?:\/|$)/i;
-const INLINE_URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
+const INLINE_URL_RE = /https?:\/\/[^\s<>"'`\]]+/gi;
 
 export class XUrlValidationError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly reason?: "credentials") {
     super(message);
     this.name = "XUrlValidationError";
   }
 }
 
+// BlockList also checks IPv4-mapped IPv6 (both dotted and hex) against IPv4 subnets.
+const blockedIps = new BlockList();
+blockedIps.addSubnet("0.0.0.0", 8);
+blockedIps.addSubnet("10.0.0.0", 8);
+blockedIps.addSubnet("100.64.0.0", 10); // CGNAT / Tailscale
+blockedIps.addSubnet("127.0.0.0", 8);
+blockedIps.addSubnet("169.254.0.0", 16); // Link-local / cloud metadata
+blockedIps.addSubnet("172.16.0.0", 12);
+blockedIps.addSubnet("192.0.0.0", 24);
+blockedIps.addSubnet("192.0.2.0", 24);
+blockedIps.addSubnet("192.168.0.0", 16);
+blockedIps.addSubnet("198.18.0.0", 15);
+blockedIps.addSubnet("198.51.100.0", 24);
+blockedIps.addSubnet("203.0.113.0", 24);
+blockedIps.addSubnet("224.0.0.0", 3); // Multicast / reserved
+blockedIps.addAddress("::", "ipv6");
+blockedIps.addAddress("::1", "ipv6");
+blockedIps.addSubnet("2001:db8::", 32, "ipv6");
+blockedIps.addSubnet("fc00::", 7, "ipv6");
+blockedIps.addSubnet("fe80::", 10, "ipv6");
+blockedIps.addSubnet("ff00::", 8, "ipv6");
+
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  const version = isIP(normalized);
-  if (version === 4) {
-    const parts = normalized.split(".").map((p) => Number(p));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
-    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
-    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 198 && b !== undefined && (b === 18 || b === 19)) return true;
-    if (a !== undefined && a >= 224) return true; // Multicast / reserved
-    return false;
+  const address = ip.trim().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
+  const version = isIP(address);
+  return version !== 0 && blockedIps.check(address, version === 6 ? "ipv6" : "ipv4");
+}
+
+export type ResolveHostIps = (host: string) => Promise<readonly string[]>;
+
+async function lookupHostIps(host: string): Promise<string[]> {
+  return (await lookup(host, { all: true })).map(({ address }) => address);
+}
+
+export async function assertSafePublicHostIps(
+  url: URL,
+  fetchFn: typeof fetch,
+  resolveHostIps?: ResolveHostIps,
+): Promise<void> {
+  // Literal addresses were validated by assertSafePublicUrl. Mock transports stay offline.
+  if (!resolveHostIps && fetchFn !== fetch) return;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) return;
+  let addresses: readonly string[];
+  try {
+    addresses = await (resolveHostIps ?? lookupHostIps)(host);
+  } catch {
+    throw new XUrlValidationError(`Could not resolve host: ${host}`);
   }
-  if (version === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-    if (normalized.startsWith("::ffff:")) {
-      return isPrivateOrReservedIp(normalized.slice("::ffff:".length));
-    }
-    return false;
+  if (!addresses.length || addresses.some(ip => !isIP(ip) || isPrivateOrReservedIp(ip))) {
+    throw new XUrlValidationError(`Blocked private or internal host: ${host}`);
   }
-  return false;
 }
 
 export function assertSafePublicUrl(rawUrl: string): URL {
@@ -115,7 +141,10 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new XUrlValidationError(`Unsupported URL protocol: ${parsed.protocol}`);
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new XUrlValidationError("URL credentials are not allowed", "credentials");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (
     !host
     || host === "localhost"
@@ -130,6 +159,19 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+// Keep parentheses in article paths, stopping at an enclosing Markdown link delimiter.
+function cleanInlineUrl(raw: string): string {
+  let depth = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "(") depth++;
+    if (raw[i] === ")") {
+      if (depth === 0) return raw.slice(0, i);
+      depth--;
+    }
+  }
+  return raw.replace(/[,.;:!?]+$/, "");
+}
+
 export function extractFirstXUrlFromText(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -138,11 +180,12 @@ export function extractFirstXUrlFromText(input: string): string | null {
   }
   const matches = trimmed.match(INLINE_URL_RE) ?? [];
   for (const raw of matches) {
-    const cleaned = raw.replace(/[),.;:!?]+$/, "");
+    const cleaned = cleanInlineUrl(raw);
     try {
       const parsed = new URL(cleaned);
       const host = parsed.hostname.toLowerCase();
-      if (X_HOSTNAMES.has(host) || SHORT_X_HOSTS.has(host)) {
+      if (SHORT_X_HOSTS.has(host)
+        || (X_HOSTNAMES.has(host) && (STATUS_PATH_RE.test(parsed.pathname) || ARTICLE_PATH_RE.test(parsed.pathname)))) {
         return cleaned;
       }
     } catch {
@@ -218,40 +261,28 @@ export async function followRedirectsSafely(
   startUrl: string,
   fetchFn: typeof fetch = fetch,
   maxHops = 5,
+  resolveHostIps?: ResolveHostIps,
 ): Promise<string> {
-  let current = assertSafePublicUrl(startUrl).toString();
-  for (let hop = 0; hop < maxHops; hop++) {
-    const res = await fetchFn(current, {
-      method: "HEAD",
+  let current = assertSafePublicUrl(startUrl);
+  const request = async (method: "HEAD" | "GET") => {
+    await assertSafePublicHostIps(current, fetchFn, resolveHostIps);
+    const res = await fetchFn(current.href, {
+      method,
       redirect: "manual",
       headers: { "User-Agent": "CodingRewindXBridge/1.0" },
       signal: AbortSignal.timeout(8_000),
     });
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      if (!loc) break;
-      const nextUrl = new URL(loc, current).toString();
-      current = assertSafePublicUrl(nextUrl).toString();
-      continue;
-    }
-    if (res.status === 405) {
-      const getRes = await fetchFn(current, {
-        method: "GET",
-        redirect: "manual",
-        headers: { "User-Agent": "CodingRewindXBridge/1.0" },
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (getRes.status >= 300 && getRes.status < 400) {
-        const loc = getRes.headers.get("location");
-        if (loc) {
-          current = assertSafePublicUrl(new URL(loc, current).toString()).toString();
-          continue;
-        }
-      }
-    }
-    break;
+    await res.body?.cancel().catch(() => {});
+    return res;
+  };
+  for (let hop = 0; hop < maxHops; hop++) {
+    let res = await request("HEAD");
+    if (res.status === 405) res = await request("GET");
+    const loc = res.headers.get("location");
+    if (res.status < 300 || res.status >= 400 || !loc) break;
+    current = assertSafePublicUrl(new URL(loc, current).href);
   }
-  return current;
+  return current.href;
 }
 
 export function deriveMemoIdForXPost(normalized: Pick<NormalizedXUrl, "kind" | "tweetId" | "articleId">): string {
@@ -275,10 +306,10 @@ export function extractFirstPublicUrlFromText(input: string): string | null {
   if (!trimmed) return null;
   const matches = trimmed.match(INLINE_URL_RE) ?? [];
   for (const raw of matches) {
-    const cleaned = raw.replace(/[),.;:!?]+$/, "");
+    const cleaned = cleanInlineUrl(raw);
     try {
-      assertSafePublicUrl(cleaned);
-      return cleaned;
+      const parsed = assertSafePublicUrl(cleaned);
+      if (!X_HOSTNAMES.has(parsed.hostname)) return cleaned;
     } catch {
       // ignore malformed or unsafe candidate
     }
@@ -300,6 +331,7 @@ export function normalizeWebOrWeChatUrl(rawInput: string): NormalizedWebUrl {
     if (/^\/s\/[A-Za-z0-9_-]{8,}$/.test(normalized.pathname)) {
       normalized.search = "";
     } else if (normalized.pathname === "/s" || normalized.pathname === "/s/") {
+      normalized.pathname = "/s";
       const keep = ["__biz", "mid", "idx", "sn"];
       const next = new URLSearchParams();
       for (const k of keep) {

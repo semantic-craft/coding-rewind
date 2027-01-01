@@ -14,7 +14,7 @@ const config: XRewindConfig = {
   enabled: true, memosBaseUrl: "https://store.invalid", memosToken: "fixture",
   xurlBin: "", twitterCliBin: "", opencliBin: "", fxtwitterBaseUrl: "https://extract.invalid",
   firecrawlBaseUrl: "", firecrawlApiKey: "", jinaBaseUrl: "", githubToken: "",
-  aiBaseUrl: "", aiApiKey: "", aiModel: "", reposCatalogPath: "", nowCatalogPath: "",
+  aiBaseUrl: "", aiApiKey: "", aiModel: "", reposCatalogPath: "",
   bookmarkAutoSyncDefault: false, bookmarkSyncIntervalMinutes: 30, bookmarkMaxPerRun: 10,
 };
 

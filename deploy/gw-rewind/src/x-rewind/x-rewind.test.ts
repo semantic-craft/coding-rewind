@@ -625,7 +625,6 @@ describe("x-rewind memos wire format & full server integration", () => {
           aiApiKey: "",
           aiModel: "qwen3.8-flash",
           reposCatalogPath: reposPath,
-          nowCatalogPath: "",
           bookmarkAutoSyncDefault: false,
           bookmarkSyncIntervalMinutes: 30,
           bookmarkMaxPerRun: 50,
@@ -885,7 +884,6 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
           aiApiKey: "",
           aiModel: "test",
           reposCatalogPath: join(dir, "REPOS.md"),
-          nowCatalogPath: "",
           bookmarkAutoSyncDefault: false,
           bookmarkSyncIntervalMinutes: 30,
           bookmarkMaxPerRun: 50,
@@ -1050,7 +1048,6 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
           aiApiKey: "",
           aiModel: "test",
           reposCatalogPath: join(dir, "REPOS.md"),
-          nowCatalogPath: "",
           bookmarkAutoSyncDefault: false,
           bookmarkSyncIntervalMinutes: 30,
           bookmarkMaxPerRun: 50,
@@ -1304,7 +1301,6 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
           aiApiKey: "sk-secret-vision",
           aiModel: "qwen3.8-flash",
           reposCatalogPath: join(dir, "REPOS.md"),
-          nowCatalogPath: "",
           bookmarkAutoSyncDefault: false,
           bookmarkSyncIntervalMinutes: 30,
           bookmarkMaxPerRun: 50,
@@ -1556,7 +1552,6 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
           aiApiKey: "sk-configured-vision-key",
           aiModel: "qwen3.8-flash",
           reposCatalogPath: join(dir, "REPOS.md"),
-          nowCatalogPath: "",
           bookmarkAutoSyncDefault: false,
           bookmarkSyncIntervalMinutes: 30,
           bookmarkMaxPerRun: 50,
@@ -1653,4 +1648,17 @@ describe("x-rewind MCP ToolAnnotations & ImageContent blocks", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("uses automatic X extraction when only a web backend was requested", async () => {
+  const url = "https://x.com/jack/status/20";
+  for (const preferBackend of ["defuddle", "jina"] as const) {
+    const post = await extractXPost(url, { preferBackend }, {
+      fetchFn: async () => Response.json({
+        code: 200, tweet: { id: "20", text: "Original", url, author: { screen_name: "jack", name: "Jack" } },
+      }),
+      execFileFn: async () => { throw new Error("unexpected CLI fallback"); },
+    });
+    assert.equal(post.backendUsed, "fxtwitter");
+  }
 });

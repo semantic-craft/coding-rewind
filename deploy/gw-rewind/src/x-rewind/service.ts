@@ -37,7 +37,7 @@ import type {
   XRewindConfig,
   XRewindHealthStatus,
 } from "./types.js";
-import { deriveMemoIdForXPost, resolveIngestTarget, resolveXUrl } from "./url-normalizer.js";
+import { deriveMemoIdForXPost, normalizeWebOrWeChatUrl, resolveIngestTarget, resolveXUrl } from "./url-normalizer.js";
 import { extractWebArticle } from "./web-extractor.js";
 
 const execFileAsync = promisify(nodeExecFile);
@@ -372,20 +372,21 @@ export class XRewindService {
           },
         );
         trace?.step("x_fetch", article.completeness === "partial" || article.warnings.length > 0 ? "?" : "✓");
+        const destination = article.url === target.canonicalUrl ? target.normalized : normalizeWebOrWeChatUrl(article.url);
         const verbatimBody = formatExtractedWebArticleAsVerbatimMarkdown(article);
 
         phase = "analyze";
         let analyzeDegraded = false;
         const defaultTopic = article.sourcePlatform === "wechat"
           ? `公众号 · ${article.accountName || article.siteName || "微信"}`
-          : `网页 · ${article.siteName || target.normalized.host}`;
+          : `网页 · ${article.siteName || destination.host}`;
         const analysis = await this.analyzer.analyzeWebArticle(article, catalog, req.userNote).catch((err) => {
           analyzeDegraded = true;
           return {
             title: article.title,
             sessionTopic: defaultTopic,
             contextSummary: article.markdown.replace(/\s+/g, " ").slice(0, 160),
-            keywords: [article.sourcePlatform, article.accountName || article.siteName || target.normalized.host],
+            keywords: [article.sourcePlatform, article.accountName || article.siteName || destination.host],
             places: [],
             relevanceNote: `### 自动分析降级\n\n分析器暂时不可用（${err instanceof Error ? err.message : String(err)}），已 100% 保存提取原文。`,
             suggestedColor: "amber" as const,
@@ -409,16 +410,16 @@ export class XRewindService {
 
         const sourceTitle = article.sourcePlatform === "wechat"
           ? (article.accountName ? `${article.accountName}（微信公众号）` : article.title)
-          : (article.siteName || target.normalized.host);
+          : (article.siteName || destination.host);
 
-        canonicalUrl = article.url;
+        canonicalUrl = destination.canonicalUrl;
         backendUsed = article.backendUsed;
         saveInput = {
-          memoId: target.memoId,
+          memoId: destination.memoId,
           sourcePlatform: article.sourcePlatform,
           verbatimBody,
           sourceTitle,
-          sourceUrl: article.url,
+          sourceUrl: canonicalUrl,
           title: analysis.title,
           sessionTopic: analysis.sessionTopic,
           contextSummary: analysis.contextSummary,

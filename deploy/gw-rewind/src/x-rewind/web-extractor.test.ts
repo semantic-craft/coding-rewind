@@ -9,7 +9,12 @@ import { defaultGwRewindConfig } from "../config-schema.js";
 import type { ServerConfig } from "../config.js";
 import { createServer } from "../server.js";
 import { buildClipMemoContent, formatExtractedWebArticleAsVerbatimMarkdown, parseClipMemoContent } from "./memos-bridge.js";
+import { RelevanceAnalyzer } from "./relevance-analyzer.js";
 import {
+  assertSafePublicUrl,
+  extractFirstXUrlFromText,
+  followRedirectsSafely,
+  isPrivateOrReservedIp,
   normalizeWebOrWeChatUrl,
   resolveIngestTarget,
   validateIngestInputSync,
@@ -270,6 +275,9 @@ describe("Memos & Mobile API end-to-end WeChat ingest", () => {
     const fetchFn: typeof fetch = async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
+      if (url === "https://short.example/rewind") {
+        return Response.redirect("https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w?scene=1&chksm=xyz");
+      }
       if (url.startsWith("https://mp.weixin.qq.com/")) {
         return new Response(SAMPLE_WECHAT_HTML, {
           status: 200,
@@ -353,7 +361,6 @@ describe("Memos & Mobile API end-to-end WeChat ingest", () => {
         aiApiKey: "",
         aiModel: "qwen3.8-flash",
         reposCatalogPath: "",
-        nowCatalogPath: "",
         bookmarkAutoSyncDefault: false,
         bookmarkSyncIntervalMinutes: 30,
         bookmarkMaxPerRun: 50,
@@ -401,34 +408,40 @@ describe("Memos & Mobile API end-to-end WeChat ingest", () => {
       assert.equal(disabledRes.status, 400);
       delete process.env.CODING_REWIND_NO_GW_WEB_INGEST;
 
-      // 3. Normal WeChat article ingest succeeds and stores #source/wechat clip.
-      const okRes = await fetch(`${base}/api/mobile/v1/ingest`, {
-        method: "POST",
-        headers: { ...headers, "Idempotency-Key": "wx-idem-1" },
-        body: JSON.stringify({
-          url: "https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w?scene=1&chksm=xyz",
-          userNote: "很好的架构拆解",
-        }),
-      });
-      assert.equal(okRes.status, 202);
-      const { job } = (await okRes.json()) as { job: { id: string } };
+      // Direct and redirected shares must land on the same memo.
+      const expected = normalizeWebOrWeChatUrl("https://mp.weixin.qq.com/s/zdEoY7Kdywa80P4A9JsY3w");
+      for (const url of [expected.canonicalUrl + "?scene=1", "https://short.example/rewind"]) {
+        const okRes = await fetch(`${base}/api/mobile/v1/ingest`, {
+          method: "POST",
+          headers: { ...headers, "Idempotency-Key": `wx-idem-${url}` },
+          body: JSON.stringify({
+            url,
+            userNote: "很好的架构拆解",
+          }),
+        });
+        assert.equal(okRes.status, 202);
+        const { job } = (await okRes.json()) as { job: { id: string } };
 
-      let finalJob: { status: string; clipId: string | null; backendUsed: string | null; error: string | null } = {
-        status: "queued",
-        clipId: null,
-        backendUsed: null,
-        error: null,
-      };
-      for (let i = 0; i < 40; i++) {
-        const jr = await fetch(`${base}/api/mobile/v1/jobs/${job.id}`, { headers });
-        const payload = (await jr.json()) as { job: typeof finalJob };
-        finalJob = payload.job;
-        if (finalJob.status === "completed" || finalJob.status === "failed") break;
-        await new Promise((r) => setTimeout(r, 25));
+        let finalJob: { canonicalUrl?: string; status: string; clipId: string | null; backendUsed: string | null; error: string | null } = {
+          status: "queued",
+          clipId: null,
+          backendUsed: null,
+          error: null,
+        };
+        for (let i = 0; i < 40; i++) {
+          const jr = await fetch(`${base}/api/mobile/v1/jobs/${job.id}`, { headers });
+          const payload = (await jr.json()) as { job: typeof finalJob };
+          finalJob = payload.job;
+          if (finalJob.status === "completed" || finalJob.status === "failed") break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        assert.equal(finalJob.status, "completed", `Job failed: ${finalJob.error}`);
+        assert.equal(finalJob.backendUsed, "defuddle");
+        assert.equal(finalJob.clipId, expected.memoId);
+        assert.equal(finalJob.canonicalUrl, expected.canonicalUrl);
       }
-      assert.equal(finalJob.status, "completed", `Job failed: ${finalJob.error}`);
-      assert.equal(finalJob.backendUsed, "defuddle");
-      assert.match(finalJob.clipId ?? "", /^wx-[0-9a-f]{16}$/);
+      assert.equal(memos.size, 1);
+      assert.equal(parseClipMemoContent(memos.get(expected.memoId)!.content)?.sourceUrl, expected.canonicalUrl);
 
       // 4. Filter /api/mobile/v1/clips?source=wechat returns the saved article.
       const listRes = await fetch(`${base}/api/mobile/v1/clips?source=wechat`, { headers });
@@ -445,4 +458,123 @@ describe("Memos & Mobile API end-to-end WeChat ingest", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("rejects private mapped addresses in literal and URL forms and the full IPv6 link-local range", () => {
+  for (const ip of [
+    "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:a00:1", "::ffff:a9fe:a9fe", "::ffff:6440:1",
+    "0:0:0:0:0:ffff:c0a8:1", "::ffff:ac10:1", "::ffff:c612:1", "fe80::1", "fe90::1", "fea0::1", "febf::1",
+  ]) {
+    assert.throws(() => assertSafePublicUrl(`https://[${ip}]/`), /Blocked/, ip);
+    assert.ok(isPrivateOrReservedIp(ip), ip);
+  }
+  assert.doesNotThrow(() => assertSafePublicUrl("https://[::ffff:8.8.8.8]/"));
+});
+
+it("rejects userinfo and private hostnames with trailing dots", () => {
+  for (const host of ["localhost.", "a.localhost..", "a.local.", "a.internal.", "a.ts.net.", "127.0.0.1.",
+    "user@example.com", ":pass@example.com"]) {
+    assert.throws(() => assertSafePublicUrl(`https://${host}/`), host);
+  }
+});
+
+for (const ip of ["127.0.0.1", "100.100.100.200", "169.254.169.254", "::ffff:7f00:1"]) {
+  for (const redirect of [false, true]) {
+    it(`blocks mixed DNS answers containing ${ip} on the ${redirect ? "redirect" : "initial"} hop`, async () => {
+      const target = normalizeWebOrWeChatUrl("https://short.example/link");
+      const resolveHostIps = async (host: string) =>
+        redirect && host === target.host ? ["8.8.8.8"] : ["8.8.8.8", ip];
+      const calls: string[] = [];
+      const fetchFn: typeof fetch = async input => {
+        calls.push(String(input));
+        return redirect && calls.length === 1
+          ? Response.redirect("https://article.example/page")
+          : new Response(SAMPLE_WEB_HTML);
+      };
+      for (const run of [
+        () => extractWebArticle(target, {}, { fetchFn, resolveHostIps, jinaBaseUrl: "https://reader.example" }),
+        () => followRedirectsSafely(target.canonicalUrl, fetchFn, 5, resolveHostIps),
+      ]) {
+        calls.length = 0;
+        await assert.rejects(run(), /Blocked private or internal host/);
+        assert.deepEqual(calls, redirect ? [target.canonicalUrl] : []);
+      }
+    });
+  }
+}
+
+it("revalidates the host before retrying a rejected HEAD as GET", async () => {
+  let checks = 0;
+  let calls = 0;
+  await assert.rejects(followRedirectsSafely("https://short.example/", async () => {
+    calls++;
+    return new Response(null, { status: 405 });
+  }, 5, async () => [++checks === 1 ? "8.8.8.8" : "127.0.0.1"]), /Blocked/);
+  assert.equal(calls, 1);
+});
+
+it("skips an X profile before a web or WeChat URL and normalizes /s/ consistently", async () => {
+  const wx = "https://mp.weixin.qq.com/s?__biz=abc&mid=123";
+  for (const url of [wx, "https://blog.example/post"]) {
+    const text = `https://x.com/karpathy ${url}`;
+    assert.equal(extractFirstXUrlFromText(text), null);
+    assert.equal((await resolveIngestTarget(text)).canonicalUrl, url);
+  }
+  const withSlash = normalizeWebOrWeChatUrl(wx.replace("/s?", "/s/?"));
+  assert.equal(withSlash.canonicalUrl, wx);
+  assert.equal(withSlash.memoId, normalizeWebOrWeChatUrl(wx).memoId);
+});
+
+it("reads array completions and limits streamed analyzer responses by bytes", async () => {
+  const article = await extractWebArticle(normalizeWebOrWeChatUrl("https://blog.example/"), {}, {
+    fetchFn: async () => new Response(SAMPLE_WEB_HTML),
+  });
+  const options = { aiBaseUrl: "https://ai.example", aiApiKey: "test", aiModel: "test" };
+  const analyzer = new RelevanceAnalyzer({
+    ...options,
+    fetchFn: async () => Response.json({
+      choices: [{ message: { content: [{ text: '{"title":"Result",' }, '"places":["project/unknown"]}'] } }],
+    }),
+  });
+  const analysis = await analyzer.analyzeWebArticle(article, []);
+  assert.equal(analysis.title, "Result");
+  assert.equal(analysis.suggestedColor, "amber");
+  assert.deepEqual(analysis.places, []);
+  const large = new RelevanceAnalyzer({ ...options, fetchFn: async () => new Response("文".repeat(400_000)) });
+  await assert.rejects(large.analyzeWebArticle(article, []), /exceeds limit/);
+});
+
+it("rejects oversized Firecrawl replies before JSON parsing including HTTP errors", async () => {
+  for (const status of [200, 500]) {
+    await assert.rejects(extractWebArticle(normalizeWebOrWeChatUrl("https://blog.example/"), {
+      preferBackend: "firecrawl",
+    }, {
+      firecrawlApiKey: "test",
+      fetchFn: async () => new Response("{}", { status, headers: { "content-length": "99999999" } }),
+    }), /exceeds limit/);
+  }
+});
+
+it("preserves balanced parentheses from shared text through the stored Source link", () => {
+  const url = "https://en.wikipedia.org/wiki/Swift_(programming_language)";
+  for (const share of [url, `Read [Swift](${url}).`]) {
+    const target = normalizeWebOrWeChatUrl(share);
+    assert.equal(target.canonicalUrl, url);
+    const content = buildClipMemoContent({
+      memoId: target.memoId, sourcePlatform: "web", sourceTitle: "[译] Swift",
+      sourceUrl: target.canonicalUrl, verbatimBody: "Swift",
+    });
+    assert.equal(decodeURI(parseClipMemoContent(content)!.sourceUrl), url);
+  }
+});
+
+it("does not hand an unresolved target to a fallback extractor", async () => {
+  let calls = 0;
+  const target = normalizeWebOrWeChatUrl("https://short.example/link");
+  await assert.rejects(extractWebArticle(target, {}, {
+    fetchFn: async () => { calls++; return new Response(SAMPLE_WEB_HTML); },
+    resolveHostIps: async () => { throw new Error("DNS failure"); },
+    jinaBaseUrl: "https://reader.example",
+  }), /resolve/i);
+  assert.equal(calls, 0);
 });

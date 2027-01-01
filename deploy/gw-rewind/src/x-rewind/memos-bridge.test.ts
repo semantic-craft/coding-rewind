@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { MemosBridge, TemporaryMemosReadError } from "./memos-bridge.js";
+import {
+  buildClipMemoContent,
+  formatExtractedWebArticleAsVerbatimMarkdown,
+  MemosBridge,
+  parseClipMemoContent,
+  rewriteClipMetadataPreservingBody,
+  TemporaryMemosReadError,
+} from "./memos-bridge.js";
 import type { RewindClip } from "./types.js";
 
 const date = "2026-01-01T00:00:00Z";
@@ -171,3 +178,56 @@ it("keeps the receipt lookup bound when comment cursors never end", async () => 
   await assert.rejects(bridge.listNotes("a/b"), /Memos pagination limit/);
   assert.equal(tokens.length, 1_000);
 });
+
+it("keeps roles out of clip tags and preserves the existing role once across rewrites", async () => {
+  const memo = clip("r", date, "#rewind/ready #source/web #role/claim #reading");
+  const { bridge } = history(() => ({ memos: [memo] }));
+  assert.deepEqual((await bridge.listClips())[0]?.tags, ["reading"]);
+  const rewritten = rewriteClipMetadataPreservingBody(memo.content, { title: "Edited" });
+  assert.deepEqual(parseClipMemoContent(rewritten)?.tagTokens, ["#rewind/ready", "#source/web", "#role/claim", "#reading"]);
+  const updated = rewriteClipMetadataPreservingBody(rewritten, {
+    addTags: ["role/evidence", "#Role/Claim", "kept"],
+    removeTags: ["role/claim", "reading"],
+  });
+  const parsed = parseClipMemoContent(updated)!;
+  assert.deepEqual(parsed.tagTokens, ["#rewind/ready", "#source/web", "#role/claim", "#kept"]);
+  assert.deepEqual(parsed.customTags, ["kept"]);
+  assert.equal(parsed.verbatimBody, body);
+});
+
+const wiki = "https://en.wikipedia.org/wiki/Swift_(programming_language)";
+const source = { memoId: "web-1", sourceTitle: "[译] Swift", sourceUrl: wiki, verbatimBody: body };
+
+it("rejects custom role tags during creation and metadata updates", () => {
+  const content = buildClipMemoContent({ ...source, tags: ["#ROLE/claim"] }, date);
+  assert.doesNotMatch(content, /#role\//i);
+  assert.doesNotMatch(rewriteClipMetadataPreservingBody(content, { addTags: ["role/evidence"] }), /#role\//i);
+});
+
+it("keeps square brackets and parentheses inside the Source link safe", () => {
+  const content = buildClipMemoContent(source, date);
+  const parsed = parseClipMemoContent(content)!;
+  assert.equal(parsed.sourceTitle, "［译］ Swift");
+  assert.equal(parsed.sourceUrl, "https://en.wikipedia.org/wiki/Swift_%28programming_language%29");
+  assert.equal(decodeURI(parsed.sourceUrl), wiki);
+  assert.equal(parsed.verbatimBody, body);
+});
+
+it("reads legacy Source links with parentheses with or without a timestamp", () => {
+  for (const suffix of ["", " · " + date]) {
+    const content = `#rewind/ready #source/web\n\n> **Source:** [Swift](${wiki})${suffix}\n\n${body}`;
+    assert.equal(parseClipMemoContent(content)?.sourceUrl, wiki);
+  }
+});
+
+for (const sourcePlatform of ["web", "wechat"] as const) {
+  it(`keeps an existing ${sourcePlatform} article heading before metadata`, () => {
+    const markdown = formatExtractedWebArticleAsVerbatimMarkdown({
+      sourcePlatform, url: wiki, title: "Fallback", siteName: "Wiki", accountName: "Wiki",
+      markdown: "# Swift\n\n    code\n\n## History", media: [], externalUrls: [],
+      backendUsed: "defuddle", completeness: "full", warnings: [],
+    });
+    const label = sourcePlatform === "web" ? "来源" : "公众号";
+    assert.equal(markdown, `# Swift\n\n> ${label}：Wiki\n\n    code\n\n## History`);
+  });
+}
