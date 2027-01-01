@@ -3,8 +3,24 @@
 <title>Coding Rewind 开发进度</title>
 <style>body{font:16px system-ui;max-width:960px;margin:3rem auto;padding:0 1rem;color:#202936;background:#f7f8fb}article,section{padding:1rem;margin:1rem 0;background:white;border-radius:12px}a{color:#1555ac}.badge{padding:.25rem .6rem;border-radius:20px;background:#e9edf5}small{color:#566}</style>
 <h1>Coding Rewind 开发进度</h1>
-<p>Observed: 2026-12-23T10:16:22.336099Z</p>
-<p>Main: <code>main: fffa74b439c7427f6ae5ba7c4110537dcbeb8452</code></p>
+<p>Observed: 2027-01-01T03:24:27.846478Z</p>
+<p>Main: <code>main: 33898f60f5ee2cbae04e2c9e662b8bc4315696a4</code></p>
+<section id="pure-appkit-perf-gw-rewind-v0-14-0"><h2>纯 AppKit 封门、空闲性能治理、gw-rewind 微信/网页抓取与跨波次取证收口（v0.14.0+）</h2>
+<article id="v0-14-0-appkit-perf-and-sleep"><h3>Memory Sleep 无损去重、100% 纯 AppKit 重写、架构债清理与空闲/HUD 性能治理</h3><span class="badge">done</span><p>合入 3 层无损去重与可逆 ARCHIVED 撤销（CLI sleep/triage-duplicates 与只读 MCP triage_duplicates，共 14 子命令 / 12 MCP 工具），以 100% 纯 AppKit 替代全部 SwiftUI 并封入零 SwiftUI 静态门禁，清理单体模块与测试真实时钟等待，落地事件驱动 action-queue（cr-perf-1）、隐藏态划词监听拆分/60s sidecar kqueue/30s DSH 回退（cr-perf-2）、离屏 ViewObservation 停启/懒挂载设置窗/暖缓存复用（CR-2/CR-3）与 Place slug 迁移保护，发布 v0.14.0。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/92">pull 92: 合入 Memory Sleep 3 层无损去重与可逆归档撤销引擎、CLI 与只读 MCP 工具。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/96">pull 96: 修复插件检出路径移动时保留既有 Place slug，并在 7af3148 将 coding-rewind-ios 迁移为 coding-rewind-mobile 保留兼容别名。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/97">pull 97: 完成 100% 纯 AppKit 重写并接入零 SwiftUI 静态门禁（test_lint_appkit.py）。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/98">pull 98: 清理核心/应用层架构债、单体文件与测试真实时钟等待。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.14.0">release v0.14.0: 桌面端版本升级至 v0.14.0（build 18）并发布对应 Release。</a></li>
+</ul><p>Next: 后续新增 AppKit 控件与性能回滚开关持续由 lint_invariants.py 与动态 CODING_REWIND_NO_* 单测护航。</p></article>
+<article id="gw-rewind-wechat-defuddle-and-audit-closure"><h3>gw-rewind 迁移、微信/通用网页 Defuddle 抓取与跨波次取证减法收口</h3><span class="badge">done</span><p>将独立 gw-rewind 网关迁入本仓并补齐移动入库回执、全量 Memos 历史分页、MCP ImageContent/Vision 批量转录与微信/通用网页 Defuddle 级联抓取；完成双仓 3 路 0% 上下文取证冷审与 4 路文件互斥 worktree 减法收口：统一收严 url-normalizer/web-extractor/media-fetcher 的 SSRF 与全跳 DNS 防线、修复 memos-bridge #role/* 重复标签/Source 头括号转义/文章首行标题顺序与重定向去重、修复飞行中 refresh 覆写同 ID 捕获或新建 Place 竞态、Library 草稿卡误关、SelectionPopup .saving 态探针干扰、离屏观测清理，以及跨宿主 SKILL.md 12 工具契约与纯 AppKit 51 处 AXID 静态门禁。</p><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/93">pull 93: E2E 改用 cua-driver press_key 投递 macOS 快捷键。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/94">pull 94: 持久化移动入库回执并验证绝对时间窗查询。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/pull/95">pull 95: 完整读取 Memos 历史分页并拒绝截断页。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/36cd9e0">commit 36cd9e0: 新增微信公众号与通用网页 Defuddle/Firecrawl/Jina 级联抓取。</a></li>
+<li><a href="https://github.com/semantic-craft/coding-rewind/commit/33898f6">commit 33898f6: 完成双仓跨波次取证修复合流与 0% 独立冷盲审全绿，本机实跑 CODING_REWIND_REQUIRE_GW_REWIND=1 ./scripts/check 全部 7/7 门禁通过（Swift 509/509、gw-rewind 147/147、lint 18/18、sync 4/4、E2E 33/33、签名与打包通过）。</a></li>
+</ul><p>Next: 按需将最新 gw-rewind 构建部署至线上 ECS 并验证现网运行态；本轮仅完成仓内自动化全量门禁，不含线上服务重启。</p></article>
+</section>
 <section id="selection-popup-rewind-palette-v0-13-0"><h2>划词体验对齐、统一 ⌘K 双栏回溯、跨机检索与 v0.13.0 公证发版</h2>
 <article id="v0-13-0-selection-popup-and-palette-implementation"><h3>无阻塞划词探测、胶囊行内切项目、统一 ⌘K 双栏回溯与 macOS 27.3 权限适配</h3><span class="badge">done</span><p>重构 SelectionPopupController 为后台线程无阻塞 AX 探测（AXUIElementSetMessagingTimeout + 世代取消 + 去除脆弱 DOM 类名依赖），修复后台被遮挡自身窗口误拦截前台宿主划词的竞态；新增胶囊行内项目切换与新建（[ 暂存 | 自动 ▾ ]）、ChatGPT 桌面端默认零闪屏极速捕获、macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗（AccessibilityGuidePanel）；统一 ⌘K 为居中双栏回溯面板并补齐面板内新建项目；CLI/MCP 带过滤条件查询默认检索全历史（all）。</p><ul>
 <li><a href="https://github.com/semantic-craft/coding-rewind/commit/4fab570">commit 4fab570: 修复后台被遮挡的自身窗口拦截前台宿主划词（改用 NSWindow.windowNumber 核验顶层窗口），并在本地 ChatGPT.app（Coding Rewind 资料库开在背后）实机通过 cua-driver 验证 3 段拖选弹窗、项目下拉菜单与 Memos 零闪屏保存回读。</a></li>
@@ -837,6 +853,7 @@
 </section>
 <section><h2>Open pull requests</h2><ul>
 </ul><h2>Recent releases</h2><ul>
+<li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.14.0">v0.14.0</a> 2026-12-30T16:15:14Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.13.0">v0.13.0</a> 2026-12-23T10:14:31Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.12.0">v0.12.0</a> 2026-12-22T13:59:01Z (draft: False, prerelease: False)</li>
 <li><a href="https://github.com/semantic-craft/coding-rewind/releases/tag/v0.11.1">v0.11.1</a> 2026-12-21T11:38:54Z (draft: False, prerelease: False)</li>

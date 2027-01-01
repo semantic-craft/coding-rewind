@@ -9,7 +9,7 @@
         "updated_at": "2026-11-13T23:47:28Z"
       }
     ],
-    "main": "fffa74b439c7427f6ae5ba7c4110537dcbeb8452",
+    "main": "33898f60f5ee2cbae04e2c9e662b8bc4315696a4",
     "open_pulls": [],
     "pulls": [
       {
@@ -723,9 +723,72 @@
         "merged": true,
         "number": 91,
         "state": "closed"
+      },
+      {
+        "base": "eecc8790cc1ef2198e90501340180bb41f4f96de",
+        "head": "2ca8b71dbc3904341689440f6119d3eab01befb7",
+        "merge_commit": "77c4b5aa5a799d3966b75dd332e80400c94bf839",
+        "merged": true,
+        "number": 92,
+        "state": "closed"
+      },
+      {
+        "base": "d513f459160264e52c3d04d29082948e98aaf579",
+        "head": "0e807ce00c8fee9e8f6b6eabddec8954d19587ad",
+        "merge_commit": "45461a7ace6f6da6babff580a3f0b6be4b7d2afa",
+        "merged": true,
+        "number": 93,
+        "state": "closed"
+      },
+      {
+        "base": "45461a7ace6f6da6babff580a3f0b6be4b7d2afa",
+        "head": "0d181898b9f4a71e0a397ae898c1ed5d602705a4",
+        "merge_commit": "c470a51e1b14067c566f13ba6f960b15ac518e3b",
+        "merged": true,
+        "number": 94,
+        "state": "closed"
+      },
+      {
+        "base": "c470a51e1b14067c566f13ba6f960b15ac518e3b",
+        "head": "9f16fa72d604c6fcb2d1f188894b6159d7a6775a",
+        "merge_commit": "4db19bf38a7ca7d33b003ad611a64c7b47fb4d26",
+        "merged": true,
+        "number": 95,
+        "state": "closed"
+      },
+      {
+        "base": "be6ba94f35d120e19d6ad5e95d3a9a4d13b202ae",
+        "head": "8ae0e3bd92a1061a76a66b50409bbd437b2a6e19",
+        "merge_commit": "322362922dcb665546957d6e8bf5d1574b95afb1",
+        "merged": true,
+        "number": 96,
+        "state": "closed"
+      },
+      {
+        "base": "322362922dcb665546957d6e8bf5d1574b95afb1",
+        "head": "f4d311affdafc29ebb0751792926e61a05d422f8",
+        "merge_commit": "f8b42294da9625a8fc3700b341c65cf9cc37aef9",
+        "merged": true,
+        "number": 97,
+        "state": "closed"
+      },
+      {
+        "base": "f8b42294da9625a8fc3700b341c65cf9cc37aef9",
+        "head": "ef6081a414481793709caf9b713c09e2f44a0424",
+        "merge_commit": "ddfc88acc87f64a5734d123ba4625ede5183cfdb",
+        "merged": true,
+        "number": 98,
+        "state": "closed"
       }
     ],
     "releases": [
+      {
+        "draft": false,
+        "id": 504185040,
+        "prerelease": false,
+        "published_at": "2026-12-30T16:15:14Z",
+        "tag": "v0.14.0"
+      },
       {
         "draft": false,
         "id": 494379587,
@@ -844,7 +907,7 @@
     "docs/code-quality.md",
     "docs/milestones.md"
   ],
-  "observed_at": "2026-12-23T10:16:22.336099Z",
+  "observed_at": "2027-01-01T03:24:27.846478Z",
   "outputs": [
     "progress/index.html"
   ],
@@ -863,58 +926,132 @@
   "schema_version": 1,
   "sections": [
     {
-      "id": "selection-popup-rewind-palette-v0-13-0",
-      "title": "划词体验对齐、统一 ⌘K 双栏回溯、跨机检索与 v0.13.0 公证发版",
+      "id": "pure-appkit-perf-gw-rewind-v0-14-0",
       "items": [
         {
-          "id": "v0-13-0-selection-popup-and-palette-implementation",
-          "title": "无阻塞划词探测、胶囊行内切项目、统一 ⌘K 双栏回溯与 macOS 27.3 权限适配",
-          "status": "done",
-          "summary": "重构 SelectionPopupController 为后台线程无阻塞 AX 探测（AXUIElementSetMessagingTimeout + 世代取消 + 去除脆弱 DOM 类名依赖），修复后台被遮挡自身窗口误拦截前台宿主划词的竞态；新增胶囊行内项目切换与新建（[ 暂存 | 自动 ▾ ]）、ChatGPT 桌面端默认零闪屏极速捕获、macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗（AccessibilityGuidePanel）；统一 ⌘K 为居中双栏回溯面板并补齐面板内新建项目；CLI/MCP 带过滤条件查询默认检索全历史（all）。",
           "evidence": [
             {
-              "kind": "commit",
-              "ref": "4fab570",
-              "note": "修复后台被遮挡的自身窗口拦截前台宿主划词（改用 NSWindow.windowNumber 核验顶层窗口），并在本地 ChatGPT.app（Coding Rewind 资料库开在背后）实机通过 cua-driver 验证 3 段拖选弹窗、项目下拉菜单与 Memos 零闪屏保存回读。"
+              "kind": "pull",
+              "note": "合入 Memory Sleep 3 层无损去重与可逆归档撤销引擎、CLI 与只读 MCP 工具。",
+              "ref": 92
             },
             {
-              "kind": "commit",
-              "ref": "556fe4d",
-              "note": "适配 macOS 27.3 Privacy_Accessibility 拆分布局并新增并排拖拽式权限引导浮窗 AccessibilityGuidePanel。"
+              "kind": "pull",
+              "note": "修复插件检出路径移动时保留既有 Place slug，并在 7af3148 将 coding-rewind-ios 迁移为 coding-rewind-mobile 保留兼容别名。",
+              "ref": 96
             },
             {
-              "kind": "commit",
-              "ref": "9da0af1",
-              "note": "完成 5 阶段划词/胶囊/⌘K 双栏回溯/全历史检索升级，并经 Karios 实机截图修复长中文项目标签换行与 + 新建项目固定显示。"
-            }
-          ],
-          "next": "按需在 Chrome 扩展页用新版 CodingRewind-WebClipper-v0.13.0.zip 覆盖重载。"
-        },
-        {
-          "id": "v0-13-0-notarized-release-and-fleet-sync",
-          "title": "v0.13.0 公证打包、GitHub Release 与 Karios / Helios 双机安装同步",
-          "status": "done",
-          "summary": "完成 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）版本号升级、Developer ID 签名与 Apple 公证（Accepted + Staple + Gatekeeper Notarized Developer ID）、GitHub Release 三件资产发布，以及 Karios 与 Helios 双机代码同步、/Applications/CodingRewind.app 干净替换与固定目录 CLI/Sidecar 哈希核验。",
-          "evidence": [
+              "kind": "pull",
+              "note": "完成 100% 纯 AppKit 重写并接入零 SwiftUI 静态门禁（test_lint_appkit.py）。",
+              "ref": 97
+            },
             {
-              "kind": "commit",
-              "ref": "fffa74b",
-              "note": "全仓 24 处版本号升级至 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）；[1/7] 与 [3/7]-[7/7] 门禁全部通过，Swift 核心/CLI/应用套件通过（Karios 本机 3 项既有 Carbon 热键测试因宿主其他应用占用报 -9878）。"
+              "kind": "pull",
+              "note": "清理核心/应用层架构债、单体文件与测试真实时钟等待。",
+              "ref": 98
             },
             {
               "kind": "release",
-              "ref": "v0.13.0",
-              "note": "Apple 公证通过（submission_id cfb42fff-577c-4026-a81a-e8607d0af16f，Accepted / stapler validate / spctl Notarized Developer ID），发布 CodingRewind-v0.13.0-macos-arm64.zip（SHA-256 49900863...ca05）、CodingRewind-WebClipper-v0.13.0.zip（68f83a1d...0bd）与 SHA256SUMS.txt。"
+              "note": "桌面端版本升级至 v0.14.0（build 18）并发布对应 Release。",
+              "ref": "v0.14.0"
+            }
+          ],
+          "id": "v0-14-0-appkit-perf-and-sleep",
+          "next": "后续新增 AppKit 控件与性能回滚开关持续由 lint_invariants.py 与动态 CODING_REWIND_NO_* 单测护航。",
+          "status": "done",
+          "summary": "合入 3 层无损去重与可逆 ARCHIVED 撤销（CLI sleep/triage-duplicates 与只读 MCP triage_duplicates，共 14 子命令 / 12 MCP 工具），以 100% 纯 AppKit 替代全部 SwiftUI 并封入零 SwiftUI 静态门禁，清理单体模块与测试真实时钟等待，落地事件驱动 action-queue（cr-perf-1）、隐藏态划词监听拆分/60s sidecar kqueue/30s DSH 回退（cr-perf-2）、离屏 ViewObservation 停启/懒挂载设置窗/暖缓存复用（CR-2/CR-3）与 Place slug 迁移保护，发布 v0.14.0。",
+          "title": "Memory Sleep 无损去重、100% 纯 AppKit 重写、架构债清理与空闲/HUD 性能治理"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "pull",
+              "note": "E2E 改用 cua-driver press_key 投递 macOS 快捷键。",
+              "ref": 93
+            },
+            {
+              "kind": "pull",
+              "note": "持久化移动入库回执并验证绝对时间窗查询。",
+              "ref": 94
+            },
+            {
+              "kind": "pull",
+              "note": "完整读取 Memos 历史分页并拒绝截断页。",
+              "ref": 95
+            },
+            {
+              "kind": "commit",
+              "note": "新增微信公众号与通用网页 Defuddle/Firecrawl/Jina 级联抓取。",
+              "ref": "36cd9e0"
+            },
+            {
+              "kind": "commit",
+              "note": "完成双仓跨波次取证修复合流与 0% 独立冷盲审全绿，本机实跑 CODING_REWIND_REQUIRE_GW_REWIND=1 ./scripts/check 全部 7/7 门禁通过（Swift 509/509、gw-rewind 147/147、lint 18/18、sync 4/4、E2E 33/33、签名与打包通过）。",
+              "ref": "33898f6"
+            }
+          ],
+          "id": "gw-rewind-wechat-defuddle-and-audit-closure",
+          "next": "按需将最新 gw-rewind 构建部署至线上 ECS 并验证现网运行态；本轮仅完成仓内自动化全量门禁，不含线上服务重启。",
+          "status": "done",
+          "summary": "将独立 gw-rewind 网关迁入本仓并补齐移动入库回执、全量 Memos 历史分页、MCP ImageContent/Vision 批量转录与微信/通用网页 Defuddle 级联抓取；完成双仓 3 路 0% 上下文取证冷审与 4 路文件互斥 worktree 减法收口：统一收严 url-normalizer/web-extractor/media-fetcher 的 SSRF 与全跳 DNS 防线、修复 memos-bridge #role/* 重复标签/Source 头括号转义/文章首行标题顺序与重定向去重、修复飞行中 refresh 覆写同 ID 捕获或新建 Place 竞态、Library 草稿卡误关、SelectionPopup .saving 态探针干扰、离屏观测清理，以及跨宿主 SKILL.md 12 工具契约与纯 AppKit 51 处 AXID 静态门禁。",
+          "title": "gw-rewind 迁移、微信/通用网页 Defuddle 抓取与跨波次取证减法收口"
+        }
+      ],
+      "title": "纯 AppKit 封门、空闲性能治理、gw-rewind 微信/网页抓取与跨波次取证收口（v0.14.0+）"
+    },
+    {
+      "id": "selection-popup-rewind-palette-v0-13-0",
+      "items": [
+        {
+          "evidence": [
+            {
+              "kind": "commit",
+              "note": "修复后台被遮挡的自身窗口拦截前台宿主划词（改用 NSWindow.windowNumber 核验顶层窗口），并在本地 ChatGPT.app（Coding Rewind 资料库开在背后）实机通过 cua-driver 验证 3 段拖选弹窗、项目下拉菜单与 Memos 零闪屏保存回读。",
+              "ref": "4fab570"
+            },
+            {
+              "kind": "commit",
+              "note": "适配 macOS 27.3 Privacy_Accessibility 拆分布局并新增并排拖拽式权限引导浮窗 AccessibilityGuidePanel。",
+              "ref": "556fe4d"
+            },
+            {
+              "kind": "commit",
+              "note": "完成 5 阶段划词/胶囊/⌘K 双栏回溯/全历史检索升级，并经 Karios 实机截图修复长中文项目标签换行与 + 新建项目固定显示。",
+              "ref": "9da0af1"
+            }
+          ],
+          "id": "v0-13-0-selection-popup-and-palette-implementation",
+          "next": "按需在 Chrome 扩展页用新版 CodingRewind-WebClipper-v0.13.0.zip 覆盖重载。",
+          "status": "done",
+          "summary": "重构 SelectionPopupController 为后台线程无阻塞 AX 探测（AXUIElementSetMessagingTimeout + 世代取消 + 去除脆弱 DOM 类名依赖），修复后台被遮挡自身窗口误拦截前台宿主划词的竞态；新增胶囊行内项目切换与新建（[ 暂存 | 自动 ▾ ]）、ChatGPT 桌面端默认零闪屏极速捕获、macOS 27.3「系统与 App 保护覆盖」权限深链与并排拖拽引导浮窗（AccessibilityGuidePanel）；统一 ⌘K 为居中双栏回溯面板并补齐面板内新建项目；CLI/MCP 带过滤条件查询默认检索全历史（all）。",
+          "title": "无阻塞划词探测、胶囊行内切项目、统一 ⌘K 双栏回溯与 macOS 27.3 权限适配"
+        },
+        {
+          "evidence": [
+            {
+              "kind": "commit",
+              "note": "全仓 24 处版本号升级至 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）；[1/7] 与 [3/7]-[7/7] 门禁全部通过，Swift 核心/CLI/应用套件通过（Karios 本机 3 项既有 Carbon 热键测试因宿主其他应用占用报 -9878）。",
+              "ref": "fffa74b"
+            },
+            {
+              "kind": "release",
+              "note": "Apple 公证通过（submission_id cfb42fff-577c-4026-a81a-e8607d0af16f，Accepted / stapler validate / spctl Notarized Developer ID），发布 CodingRewind-v0.13.0-macos-arm64.zip（SHA-256 49900863...ca05）、CodingRewind-WebClipper-v0.13.0.zip（68f83a1d...0bd）与 SHA256SUMS.txt。",
+              "ref": "v0.13.0"
             },
             {
               "kind": "note",
-              "ref": "2026-12-23 Karios & Helios 双机公证包替换与存活校验",
-              "note": "Karios（PID 21285）与 Helios（PID 91206）均从已公证压缩包干净替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；双机 coding-rewind --version --json 均为 0.13.0，固定目录 coding-rewind（b65ab953...b5a1）与 coding-rewind-sidecar（70d081a9...31f2）SHA-256 与应用包完全一致。"
+              "note": "Karios（PID 21285）与 Helios（PID 91206）均从已公证压缩包干净替换 /Applications/CodingRewind.app：codesign --verify --deep --strict、xcrun stapler validate 与 spctl --assess（Notarized Developer ID）全部通过；双机 coding-rewind --version --json 均为 0.13.0，固定目录 coding-rewind（b65ab953...b5a1）与 coding-rewind-sidecar（70d081a9...31f2）SHA-256 与应用包完全一致。",
+              "ref": "2026-12-23 Karios & Helios 双机公证包替换与存活校验"
             }
           ],
-          "next": "双机已就绪，可直接进入日常 ChatGPT / Antigravity 划词与 ⌘K 回溯使用。"
+          "id": "v0-13-0-notarized-release-and-fleet-sync",
+          "next": "双机已就绪，可直接进入日常 ChatGPT / Antigravity 划词与 ⌘K 回溯使用。",
+          "status": "done",
+          "summary": "完成 v0.13.0（build 17 / Chrome 扩展 0.13.0.0）版本号升级、Developer ID 签名与 Apple 公证（Accepted + Staple + Gatekeeper Notarized Developer ID）、GitHub Release 三件资产发布，以及 Karios 与 Helios 双机代码同步、/Applications/CodingRewind.app 干净替换与固定目录 CLI/Sidecar 哈希核验。",
+          "title": "v0.13.0 公证打包、GitHub Release 与 Karios / Helios 双机安装同步"
         }
-      ]
+      ],
+      "title": "划词体验对齐、统一 ⌘K 双栏回溯、跨机检索与 v0.13.0 公证发版"
     },
     {
       "id": "performance-and-resilience-v0-12-0",
@@ -4743,7 +4880,14 @@
       88,
       89,
       90,
-      91
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98
     ]
   }
 }
