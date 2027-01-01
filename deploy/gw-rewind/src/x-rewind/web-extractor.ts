@@ -538,6 +538,9 @@ export async function extractWebArticle(
   options: ExtractWebOptions = {},
   deps: WebExtractorDeps = {},
 ): Promise<ExtractedWebArticle> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  await assertSafePublicHostIps(new URL(target.canonicalUrl), fetchFn, deps.resolveHostIps);
+
   const prefer = options.preferBackend ?? "auto";
   const hasFirecrawl = Boolean(deps.firecrawlApiKey?.trim());
   const hasJina = Boolean(deps.jinaBaseUrl?.trim());
@@ -559,7 +562,7 @@ export async function extractWebArticle(
   for (const backend of order) {
     try {
       if (backend === "defuddle") {
-        return await extractWebViaDefuddle(target, deps.fetchFn ?? fetch, deps.resolveHostIps);
+        return await extractWebViaDefuddle(target, fetchFn, deps.resolveHostIps);
       }
       if (backend === "firecrawl") {
         return await extractWebViaFirecrawl(target, deps);

@@ -18,6 +18,7 @@ import {
   normalizeWebOrWeChatUrl,
   resolveIngestTarget,
   validateIngestInputSync,
+  XUrlValidationError,
 } from "./url-normalizer.js";
 import {
   detectWeChatUnavailableReason,
@@ -391,12 +392,15 @@ describe("Memos & Mobile API end-to-end WeChat ingest", () => {
       const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
 
       // 1. Invalid & SSRF URLs are rejected synchronously with HTTP 400 (no false-success 202).
-      const badRes = await fetch(`${base}/api/mobile/v1/ingest`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ url: "http://127.0.0.1:5230/api/memos" }),
-      });
-      assert.equal(badRes.status, 400);
+      delete process.env.CODING_REWIND_NO_GW_WEB_INGEST;
+      for (const url of ["http://127.0.0.1:5230/api/memos", "https://x.com/karpathy"]) {
+        const badRes = await fetch(`${base}/api/mobile/v1/ingest`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ url }),
+        });
+        assert.equal(badRes.status, 400, url);
+      }
 
       // 2. Kill switch rejects non-X URLs synchronously without restarting the server.
       process.env.CODING_REWIND_NO_GW_WEB_INGEST = "1";
@@ -503,6 +507,65 @@ for (const ip of ["127.0.0.1", "100.100.100.200", "169.254.169.254", "::ffff:7f0
   }
 }
 
+for (const preferBackend of ["jina", "firecrawl"] as const) {
+  for (const failure of ["private", "unresolvable"]) {
+    it(`rejects ${failure} targets before contacting explicitly selected ${preferBackend}`, async () => {
+      const target = normalizeWebOrWeChatUrl("https://article.example/post");
+      const calls: string[] = [];
+      await assert.rejects(extractWebArticle(target, { preferBackend }, {
+        firecrawlApiKey: "test",
+        firecrawlBaseUrl: "https://scraper.example",
+        jinaBaseUrl: "https://reader.example",
+        resolveHostIps: async () => {
+          if (failure === "private") return ["10.0.0.1"];
+          throw new Error("DNS failure");
+        },
+        fetchFn: async input => {
+          calls.push(String(input));
+          return new Response(null, { status: 502 });
+        },
+      }), {
+        name: "XUrlValidationError",
+        message: failure === "private"
+          ? "Blocked private or internal host: article.example"
+          : "Could not resolve host: article.example",
+      });
+      assert.deepEqual(calls, []);
+    });
+  }
+}
+
+it("blocks a loopback DNS answer on the fifth redirect before fetching that destination", async () => {
+  let calls = 0;
+  const fetchFn: typeof fetch = async () => {
+    calls++;
+    return Response.redirect(calls === 5 ? "https://final.example/" : `https://short.example/${calls}`);
+  };
+  const resolveHostIps = async (host: string) => [host === "final.example" ? "127.0.0.1" : "8.8.8.8"];
+  await assert.rejects(
+    followRedirectsSafely("https://short.example/0", fetchFn, 5, resolveHostIps),
+    /Blocked private or internal host: final\.example/,
+  );
+  assert.equal(calls, 5);
+});
+
+it("accepts a public destination at the redirect limit but rejects another redirect", async () => {
+  const start = "https://short.example/";
+  const end = "https://article.example/";
+  const resolveHostIps = async () => ["8.8.8.8"];
+  assert.equal(await followRedirectsSafely(start, async input =>
+    String(input) === start ? Response.redirect(end) : new Response(null), 1, resolveHostIps), end);
+  await assert.rejects(followRedirectsSafely(start, async () => Response.redirect(end), 1, resolveHostIps),
+    /Too many redirects/);
+});
+
+it("rejects a redirect without a Location header", async () => {
+  await assert.rejects(
+    followRedirectsSafely("https://short.example/", async () => new Response(null, { status: 302 })),
+    /Redirect without Location/,
+  );
+});
+
 it("revalidates the host before retrying a rejected HEAD as GET", async () => {
   let checks = 0;
   let calls = 0;
@@ -513,11 +576,22 @@ it("revalidates the host before retrying a rejected HEAD as GET", async () => {
   assert.equal(calls, 1);
 });
 
+it("rejects X profiles as ingest targets and keeps short links out of web normalization", async () => {
+  const profile = "https://x.com/karpathy";
+  assert.deepEqual(validateIngestInputSync(profile), { ok: false, error: `Unsupported X URL path: ${profile}` });
+  assert.equal(validateIngestInputSync(`Check ${profile}`).ok, false);
+  assert.throws(() => normalizeWebOrWeChatUrl("https://t.co/short"), XUrlValidationError);
+  await assert.rejects(resolveIngestTarget(profile), XUrlValidationError);
+  await assert.rejects(resolveIngestTarget("https://t.co/short", async input =>
+    String(input) === profile ? new Response(null) : Response.redirect(profile)), /Unsupported X URL path/);
+});
+
 it("skips an X profile before a web or WeChat URL and normalizes /s/ consistently", async () => {
   const wx = "https://mp.weixin.qq.com/s?__biz=abc&mid=123";
-  for (const url of [wx, "https://blog.example/post"]) {
-    const text = `https://x.com/karpathy ${url}`;
+  for (const [url, sourceHint] of [[wx, "wechat"], ["https://blog.example/post", "web"]] as const) {
+    const text = `Author https://x.com/karpathy article ${url}`;
     assert.equal(extractFirstXUrlFromText(text), null);
+    assert.deepEqual(validateIngestInputSync(text), { ok: true, sourceHint });
     assert.equal((await resolveIngestTarget(text)).canonicalUrl, url);
   }
   const withSlash = normalizeWebOrWeChatUrl(wx.replace("/s?", "/s/?"));

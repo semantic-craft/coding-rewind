@@ -275,14 +275,16 @@ export async function followRedirectsSafely(
     await res.body?.cancel().catch(() => {});
     return res;
   };
-  for (let hop = 0; hop < maxHops; hop++) {
+  for (let hop = 0; hop <= maxHops; hop++) {
     let res = await request("HEAD");
     if (res.status === 405) res = await request("GET");
+    if (res.status < 300 || res.status >= 400) return current.href;
     const loc = res.headers.get("location");
-    if (res.status < 300 || res.status >= 400 || !loc) break;
+    if (!loc) throw new XUrlValidationError(`Redirect without Location header from ${current}`);
+    if (hop === maxHops) break;
     current = assertSafePublicUrl(new URL(loc, current).href);
   }
-  return current.href;
+  throw new XUrlValidationError(`Too many redirects fetching ${startUrl}`);
 }
 
 export function deriveMemoIdForXPost(normalized: Pick<NormalizedXUrl, "kind" | "tweetId" | "articleId">): string {
@@ -320,7 +322,10 @@ export function extractFirstPublicUrlFromText(input: string): string | null {
 export function normalizeWebOrWeChatUrl(rawInput: string): NormalizedWebUrl {
   const candidate = extractFirstPublicUrlFromText(rawInput) ?? rawInput.trim();
   const parsed = assertSafePublicUrl(candidate);
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (X_HOSTNAMES.has(host) || SHORT_X_HOSTS.has(host)) {
+    throw new XUrlValidationError(`Unsupported X URL path: ${candidate}`);
+  }
   const isWeChat = isWeChatArticleHost(host);
 
   const normalized = new URL(parsed.toString());
