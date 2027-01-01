@@ -429,6 +429,23 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("FAIL: extensions/web-clipper/memos_payload.mjs:", proc.stderr)
             self.assertIn("RESERVED_CAPTURE_TAG", proc.stderr)
 
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            gw_bridge = root / "deploy/gw-rewind/src/x-rewind/memos-bridge.ts"
+            gw_bridge.write_text(
+                gw_bridge.read_text(encoding="utf-8").replace(
+                    'lower.startsWith("#rewind/") || lower.startsWith(`#${ROLE_TAG_PREFIX}`)',
+                    'lower.startsWith("#rewind/")',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: deploy/gw-rewind/src/x-rewind/memos-bridge.ts:", proc.stderr)
+            self.assertIn("parseClipMemoContent does not filter ROLE_TAG_PREFIX", proc.stderr)
+
     def test_r_cross_host_agent_plugins_and_cws_docs_stay_synced(self) -> None:
         clipper_manifest = json.loads((REPO_ROOT / "extensions/web-clipper/manifest.json").read_text(encoding="utf-8"))
         expected_version = clipper_manifest["version_name"]

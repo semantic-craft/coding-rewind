@@ -953,6 +953,21 @@ def check_wire_contract_parity(root: Path) -> list[str]:
                 f"use '{role_tag_prefix}' in {tier_files['gw_rewind']} per contracts/wire-contract.json",
             )
         )
+    gw_parse_m = re.search(r"export function parseClipMemoContent\b[^{]*\{", texts["gw_rewind"])
+    gw_parse_body = ""
+    if gw_parse_m is not None:
+        extracted_gw_parse = _extract_balanced_braces(texts["gw_rewind"], gw_parse_m.end() - 1)
+        if extracted_gw_parse is not None:
+            gw_parse_body = extracted_gw_parse[0]
+    if "ROLE_TAG_PREFIX" not in gw_parse_body:
+        errors.append(
+            fmt_fail(
+                tier_files["gw_rewind"],
+                _line_of_substr(texts["gw_rewind"], "export function parseClipMemoContent"),
+                "wire contract drift: parseClipMemoContent does not filter ROLE_TAG_PREFIX out of customTags",
+                f"skip #{role_tag_prefix}* in parseClipMemoContent in {tier_files['gw_rewind']} to prevent duplicate role tags on rewrite",
+            )
+        )
 
     swift_role_enum_m = re.search(r"public enum SnippetRole\b[^{]*\{", texts["swift_knowledge"])
     swift_role_body = ""
