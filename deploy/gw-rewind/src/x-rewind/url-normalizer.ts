@@ -79,19 +79,24 @@ export class XUrlValidationError extends Error {
 
 // BlockList also checks IPv4-mapped IPv6 (both dotted and hex) against IPv4 subnets.
 const blockedIps = new BlockList();
-blockedIps.addSubnet("0.0.0.0", 8);
-blockedIps.addSubnet("10.0.0.0", 8);
-blockedIps.addSubnet("100.64.0.0", 10); // CGNAT / Tailscale
-blockedIps.addSubnet("127.0.0.0", 8);
-blockedIps.addSubnet("169.254.0.0", 16); // Link-local / cloud metadata
-blockedIps.addSubnet("172.16.0.0", 12);
-blockedIps.addSubnet("192.0.0.0", 24);
-blockedIps.addSubnet("192.0.2.0", 24);
-blockedIps.addSubnet("192.168.0.0", 16);
-blockedIps.addSubnet("198.18.0.0", 15);
-blockedIps.addSubnet("198.51.100.0", 24);
-blockedIps.addSubnet("203.0.113.0", 24);
-blockedIps.addSubnet("224.0.0.0", 3); // Multicast / reserved
+const BLOCKED_IPV4_SUBNETS: ReadonlyArray<readonly [number, number, number, number, number]> = [
+  [0, 0, 0, 0, 8],
+  [10, 0, 0, 0, 8],
+  [100, 64, 0, 0, 10], // CGNAT / Tailscale
+  [127, 0, 0, 0, 8],
+  [169, 254, 0, 0, 16], // Link-local / cloud metadata
+  [172, 16, 0, 0, 12],
+  [192, 0, 0, 0, 24],
+  [192, 0, 2, 0, 24],
+  [192, 168, 0, 0, 16],
+  [198, 18, 0, 0, 15],
+  [198, 51, 100, 0, 24],
+  [203, 0, 113, 0, 24],
+  [224, 0, 0, 0, 3], // Multicast / reserved
+];
+for (const [a, b, c, d, prefix] of BLOCKED_IPV4_SUBNETS) {
+  blockedIps.addSubnet(`${a}.${b}.${c}.${d}`, prefix);
+}
 blockedIps.addAddress("::", "ipv6");
 blockedIps.addAddress("::1", "ipv6");
 blockedIps.addSubnet("2001:db8::", 32, "ipv6");
