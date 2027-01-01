@@ -329,6 +329,7 @@ public final class QuickPeekHUDPanel: NSPanel {
 
     private func releaseContent() {
         guard let root = rootView else { return }
+        root.stopObserving()
         resignContentFirstResponderIfNeeded()
         rootView = nil
         root.removeFromSuperview()
@@ -462,6 +463,8 @@ public final class QuickPeekHUDRootView: NSView {
         search.change = { coordinator.applyFilter(.searchHUD($0)) }
         observation.start()
     }
+
+    func stopObserving() { observation.stop() }
 
     private var lang: AppLanguage {
         coordinator.language

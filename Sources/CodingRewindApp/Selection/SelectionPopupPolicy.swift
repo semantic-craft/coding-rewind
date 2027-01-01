@@ -8,31 +8,6 @@ import CodingRewindCore
 import KeyboardShortcuts
 import Observation
 
-package enum SelectionPopupHost: Equatable, Sendable {
-    case antigravity
-    case chatGPTApp
-    case geminiApp
-
-    package init?(bundleIdentifier: String?) {
-        if bundleIdentifier == AppBundleID.antigravity {
-            self = .antigravity
-        } else if AppBundleID.isChatGPTDesktop(bundleIdentifier) {
-            self = .chatGPTApp
-        } else if bundleIdentifier == AppBundleID.gemini {
-            self = .geminiApp
-        } else {
-            return nil
-        }
-    }
-
-    package var preferredVerticalPlacement: SelectionPopupLayout.VerticalPlacement {
-        switch self {
-        case .antigravity, .geminiApp: .above
-        case .chatGPTApp: .below
-        }
-    }
-}
-
 package enum SelectionPopupHostPolicy {
     package static let recommendedBundles: Set<String> = [
         AppBundleID.antigravity,
@@ -182,9 +157,6 @@ package enum SelectionPopupStyleMetrics {
     package static let pillHeight: CGFloat = 26
     package static let shadowOutset: CGFloat = 8
     package static let minPillWidth: CGFloat = 64
-    package static let horizontalPadding: CGFloat = 10
-    package static let badgeHorizontalPadding: CGFloat = 8
-    package static let itemSpacing: CGFloat = 5
     package static let placePopoverWidth: CGFloat = 232
     package static let placePopoverMaxHeight: CGFloat = 264
     package static let placePopoverGap: CGFloat = 6

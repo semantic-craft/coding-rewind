@@ -673,6 +673,7 @@ struct LibraryProjectorTests {
         }
         #expect(loadedDetail.context?.sessionOpening == "Old opening question")
 
+        let listRevision = coord.libraryRecordsProjectionRevision
         await coord.handleLibraryIntent(.appendNote(clipID: "clip-old-1", text: "Synthesis note for >72h clip"))
         guard case .loaded(let notedDetail) = coord.libraryProjection.inspectedDetailState else {
             Issue.record("Expected loaded detail after note append")
@@ -680,6 +681,10 @@ struct LibraryProjectorTests {
         }
         #expect(notedDetail.notes.map(\.content) == ["Synthesis note for >72h clip"])
         #expect(notedDetail.context?.sessionOpening == "Old opening question")
+
+        await coord.refresh(includeLibrary: true, forceRefresh: false)
+        #expect(coord.libraryRecordsProjectionRevision == listRevision)
+        #expect(coord.libraryProjection.inspectedDetailState == .loaded(notedDetail))
 
         await coord.handleLibraryIntent(.stageAndOpenHandoff(clipIDs: ["clip-old-1"]))
         let draft = try #require(coord.conversationDraft)

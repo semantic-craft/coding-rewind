@@ -88,7 +88,6 @@ public final class SelectionPopupController {
     private let modifierFlagsProvider: @MainActor () -> NSEvent.ModifierFlags
     private let topWindowNumberProvider: @MainActor (CGPoint) -> Int
     private let quickProbeRunner: @Sendable (pid_t, CGPoint, CGPoint, CGFloat) -> AXQuickSelectionProbe.Result?
-    private let onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)?
     private let onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)?
 
     private(set) var loadedPanel: SelectionPopupPanel?
@@ -186,7 +185,6 @@ public final class SelectionPopupController {
                     primaryScreenHeight: screenHeight
                 )
             },
-            onProbeTriggeredForTesting: nil,
             onAnyProbeTriggeredForTesting: nil
         )
     }
@@ -222,7 +220,6 @@ public final class SelectionPopupController {
                 primaryScreenHeight: screenHeight
             )
         },
-        onProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, SelectionPopupHost) -> Bool)? = nil,
         onAnyProbeTriggeredForTesting: (@MainActor (SelectionGestureEvaluator.Sample, pid_t, String) -> Bool)? = nil
     ) {
         self.appearance = appearance
@@ -243,7 +240,6 @@ public final class SelectionPopupController {
         self.modifierFlagsProvider = modifierFlagsProvider
         self.topWindowNumberProvider = topWindowNumberProvider
         self.quickProbeRunner = quickProbeRunner
-        self.onProbeTriggeredForTesting = onProbeTriggeredForTesting
         self.onAnyProbeTriggeredForTesting = onAnyProbeTriggeredForTesting
     }
 
@@ -593,16 +589,16 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalMouseDown(_ event: NSEvent) {
+        guard phase != .saving else {
+            gestureEvaluator.reset()
+            return
+        }
         let location = mouseLocationProvider()
         if (isVisible && panel.interactiveFrame.contains(location))
             || (isPlacePopoverOpen && placePopoverPanel.interactiveFrame.contains(location)) {
             return
         }
-        if phase != .saving {
-            dismissForHostInput()
-        } else {
-            cancelPendingProbe()
-        }
+        dismissForHostInput()
         guard event.type == .leftMouseDown, appearance.showsSelectionPopup else {
             gestureEvaluator.reset()
             return
@@ -616,6 +612,7 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalLeftMouseDragged(_ event: NSEvent) {
+        guard phase != .saving else { return }
         cancelPendingProbe()
         guard appearance.showsSelectionPopup else { return }
         if gestureEvaluator.mouseDownPoint == nil { dragStartTime = event.timestamp }
@@ -627,6 +624,7 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalLeftMouseUp(_ event: NSEvent) {
+        guard phase != .saving else { return }
         let location = mouseLocationProvider()
         if gestureEvaluator.mouseDownPoint != nil, hostGestureMonitor?.mask == Self.selectionEventMask,
            max(eventMonitor.lastEventTime(.rightMouseDown), eventMonitor.lastEventTime(.otherMouseDown)) > dragStartTime {
@@ -648,15 +646,11 @@ public final class SelectionPopupController {
         guard sample.qualifies, let frontmost = frontmostApplicationProvider(),
               let bundleID = frontmost.bundleIdentifier,
               SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: appearance.selectionPopupScope) else {
-            if phase != .saving { dismissForHostInput() }
+            dismissForHostInput()
             return
         }
 
         if let onAny = onAnyProbeTriggeredForTesting, onAny(sample, frontmost.pid, bundleID) {
-            return
-        }
-        if let legacyHost = SelectionPopupHost(bundleIdentifier: bundleID),
-           onProbeTriggeredForTesting?(sample, frontmost.pid, legacyHost) == true {
             return
         }
         scheduleProbe(sample: sample, timestamp: event.timestamp, targetPID: frontmost.pid, bundleIdentifier: bundleID)
@@ -694,6 +688,7 @@ public final class SelectionPopupController {
         targetPID: pid_t,
         bundleIdentifier: String
     ) {
+        guard phase != .saving else { return }
         cancelPendingProbe()
         let generation = probeGeneration
         // Observe key repeats directly only while a hidden probe is outstanding.
@@ -768,6 +763,7 @@ public final class SelectionPopupController {
             } else {
                 nil
             }
+            guard self.phase != .saving else { return }
             self.setPhase(.ready(shortcutHint: hint))
         }
     }
@@ -817,6 +813,7 @@ public final class SelectionPopupController {
     }
 
     private func handleGlobalKeyUp(_ event: NSEvent) {
+        guard phase != .saving else { return }
         guard appearance.showsSelectionPopup, !isPlacePopoverOpen else { return }
         guard SelectionGestureEvaluator.isKeyboardSelectionNavigationKey(
             keyCode: event.keyCode,
@@ -839,10 +836,6 @@ public final class SelectionPopupController {
             modifierFlags: event.modifierFlags
         )
         if let onAny = onAnyProbeTriggeredForTesting, onAny(sample, frontmost.pid, bundleID) {
-            return
-        }
-        if let legacyHost = SelectionPopupHost(bundleIdentifier: bundleID),
-           onProbeTriggeredForTesting?(sample, frontmost.pid, legacyHost) == true {
             return
         }
         scheduleProbe(sample: sample, timestamp: event.timestamp, targetPID: frontmost.pid, bundleIdentifier: bundleID)

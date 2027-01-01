@@ -844,6 +844,35 @@ extension AppShortcutsTests {
             #expect(window.isVisible)
         }
 
+        @Test func draftCardAbsorbsClicksAndBackdropDismisses() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server, language: .en)
+            defer { harness.tearDown() }
+            await harness.coordinator.refreshLibraryWorkspace()
+            harness.controller.presentAndFocus()
+            await harness.coordinator.handleLibraryIntent(.stageAndOpenHandoff(clipIDs: ["clip-hot-chatgpt"]))
+            try await flushAppKitUpdates()
+
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            let split = try #require(root.subviews.first as? NSSplitView)
+            let workspace = try #require(split.arrangedSubviews.dropFirst().first)
+            let draft = try #require(harness.coordinator.conversationDraft)
+            let parent = try #require(root.superview)
+            func click(_ x: CGFloat) throws {
+                let point = workspace.convert(NSPoint(x: x, y: workspace.bounds.midY), to: nil)
+                let hit = try #require(root.hitTest(parent.convert(point, from: nil)))
+                let event = try #require(NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 1,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+                hit.mouseDown(with: event)
+            }
+            try click(28) // Six points inside the card's padding.
+            #expect(harness.coordinator.conversationDraft == draft)
+            try click(10)
+            #expect(harness.coordinator.conversationDraft == nil)
+        }
+
         @Test("Related clips merge handoff stages hot and >72h clips into in-place draft without popping HUD")
         func relatedClipsMergeHandoff() async throws {
             let seeded = try makeSeededServer()

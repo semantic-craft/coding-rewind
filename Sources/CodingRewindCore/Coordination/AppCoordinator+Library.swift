@@ -394,9 +394,16 @@ extension AppCoordinator {
                 author: nil,
                 now: Date()
             )
-            reconcileIDRemap(from: clipID, to: updated.id)
-            updateStoredSnippetRecord(updated, matchingID: clipID)
-            reconcilePublishedCardActions()
+            // Comments belong to detail state. The list snapshot only changes on ID remap.
+            if resolvedClipID != updated.id {
+                reconcileIDRemap(from: resolvedClipID, to: updated.id)
+                let snippet = updated.withAttachments(conversationContext: nil, notes: [])
+                updateStoredSnippetRecord(snippet, matchingID: resolvedClipID)
+                reconcilePublishedCardActions()
+            } else {
+                // An older refresh must not invalidate the just-published detail.
+                libraryRevision += 1
+            }
             let targetID = updated.id
             let existingDetail = cachedCardDetails[targetID]
             let mergedContext = existingDetail?.context ?? updated.conversationContext

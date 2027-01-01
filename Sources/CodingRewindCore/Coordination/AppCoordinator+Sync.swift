@@ -261,6 +261,8 @@ extension AppCoordinator {
             reconcilePendingDeleteConfirmation()
             return
         }
+        libraryRevision += 1
+        hudCacheNeedsRemoteRefresh = true
         let flushedTargetIDs = Set(activeFlushed.map(\.card.id))
         for item in activeFlushed {
             if inFlightDeleteCreatedRemoteIDs[item.clientClipId] != nil {

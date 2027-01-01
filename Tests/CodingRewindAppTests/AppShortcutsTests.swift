@@ -202,10 +202,11 @@ struct AppShortcutsTests {
 
     @Test(arguments: [UInt32(0), UInt32(kEventHotKeyExclusive)])
     func crossProcessRegistrationDistinguishesSharedAndExclusive(options: UInt32) throws {
-        let candidates = Bundle.allBundles.map {
-            $0.bundleURL.deletingLastPathComponent().appendingPathComponent("ShortcutConflictFixture")
-        } + [URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/debug/ShortcutConflictFixture")]
-        let executable = try #require(candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) })
+        // SwiftPM can load the test binary before its bundle appears in Bundle.allBundles.
+        final class TestBundleMarker {}
+        let executable = Bundle(for: TestBundleMarker.self).bundleURL
+            .deletingLastPathComponent().appendingPathComponent("ShortcutConflictFixture")
+        try #require(FileManager.default.isExecutableFile(atPath: executable.path))
         let shortcut = KeyboardShortcuts.Shortcut(.f16, modifiers: hyper)
         let child = Process()
         child.executableURL = executable
@@ -832,6 +833,20 @@ private struct UnusedSelectionCapturer: SelectionCapturing {
 }
 
 extension AppShortcutsTests {
+    @Test func accessibilityGuideReleasesContentOnClose() throws {
+        let guide = AccessibilityGuidePanelController(
+            checkTrusted: { false }, onOpenSettings: {}, onResetApproval: {}, onPermissionGranted: {}
+        )
+        defer { guide.close() }
+        for closeThroughWindow in [false, true] {
+            guide.presentBesideSystemSettings()
+            let window = try #require(NSApp.windows.first { $0.isVisible && $0.contentView is AccessibilityGuideView })
+            if closeThroughWindow { window.close() } else { guide.close() }
+            #expect(!guide.isVisible)
+            #expect(!(window.contentView is AccessibilityGuideView))
+        }
+    }
+
     @Test func offscreenObservationParity() throws {
         let flag = "CODING_REWIND_NO_OFFSCREEN_OBSERVATION_STOP"
         let prior = ProcessInfo.processInfo.environment[flag]
@@ -870,10 +885,13 @@ extension AppShortcutsTests {
         let model = SelectionPlacePopoverModel()
         let popover = SelectionPlacePopoverView(model: model)
         let library = LibraryWindowController(coordinator: coordinator, language: .en, onCommand: { _ in })
-        defer { window.close(); tray.close(); popover.endPresentation(); library.close() }
+        let hud = QuickPeekHUDPanel(coordinator: coordinator, shortcuts: shortcuts, onCommand: { _ in })
+        defer { hud.orderOut(nil); window.close(); tray.close(); popover.endPresentation(); library.close() }
 
         for expected in [100, 0] {
             if expected == 100 { setenv(flag, "1", 1) } else { unsetenv(flag) }
+            coordinator.applyFilter(.searchHUD(""))
+            hud.presentNonActivating()
             settings.show(page: .connection)
             tray.captureState = .idle
             tray.show(anchorContext: anchor, snapshot: snapshot)
@@ -887,28 +905,34 @@ extension AppShortcutsTests {
             let libraryRoot = try #require(library.window?.contentView as? LibrarySplitRootView)
             let search = try #require(libraryRoot.editableField(AXID.Library.searchField))
             let surface = try #require(tray.panelWindow.contentView)
+            let hudRoot = try #require(hud.contentView?.subviews.compactMap { $0 as? QuickPeekHUDRootView }.first)
+            let hudSearch = try #require(hudRoot.editableField(AXID.HUD.search))
+            hud.orderOut(nil)
             window.close()
             tray.close()
             popover.endPresentation()
             library.unmountContentIfNeeded()
             #expect((window.contentView === root) == (expected == 100))
 
-            var settingsRenders = 0, trayRenders = 0, popoverRenders = 0, libraryRenders = 0
+            var settingsRenders = 0, trayRenders = 0, popoverRenders = 0, libraryRenders = 0, hudRenders = 0
             for index in 1...100 {
                 autoreleasepool {
                     let button = root.control(NSButton.self, identifiedBy: AXID.Settings.navigation(.general))
                     let capture = surface.control(NSButton.self, identifiedBy: AXID.StatusTray.captureSelection)
                     let previousQuery = popover.search.stringValue
+                    let previousHUDSearch = hudSearch.stringValue
                     let previousSearch = search.stringValue
                     settings.navigationModel.selectedPage = index.isMultiple(of: 2) ? .menuBar : .general
                     tray.captureState = .retry("text", message: "retry \(index)")
                     model.query = "query \(index)"
+                    coordinator.applyFilter(.searchHUD("hud \(index)"))
                     coordinator.librarySearchText = "search \(index)"
                     // Deliver each coalesced write in a separate turn, without sleeping.
                     _ = CFRunLoopRunInMode(.defaultMode, 0, true)
                     if root.control(NSButton.self, identifiedBy: AXID.Settings.navigation(.general)) !== button { settingsRenders += 1 }
                     if surface.control(NSButton.self, identifiedBy: AXID.StatusTray.captureSelection) !== capture { trayRenders += 1 }
                     if popover.search.stringValue != previousQuery { popoverRenders += 1 }
+                    if hudSearch.stringValue != previousHUDSearch { hudRenders += 1 }
                     if search.stringValue != previousSearch { libraryRenders += 1 }
                 }
             }
@@ -916,7 +940,11 @@ extension AppShortcutsTests {
             #expect(trayRenders == expected)
             #expect(popoverRenders == expected)
             #expect(libraryRenders == expected)
-            withExtendedLifetime(libraryRoot) {}
+            #expect(hudRenders == expected)
+            withExtendedLifetime((libraryRoot, hudRoot)) {}
+            hud.presentNonActivating()
+            #expect(hud.contentView?.editableField(AXID.HUD.search)?.stringValue == "hud 100")
+            hud.orderOut(nil)
 
             settings.show()
             tray.show(anchorContext: anchor, snapshot: snapshot)

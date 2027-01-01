@@ -229,30 +229,6 @@ extension NSScrollView {
     }
 }
 
-extension NSCollectionView {
-    func register<Item: NSCollectionViewItem>(_ item: Item.Type) {
-        register(item, forItemWithIdentifier: .init(String(describing: item)))
-    }
-
-    func dequeue<Item: NSCollectionViewItem>(_ item: Item.Type, at index: IndexPath) -> Item {
-        let id = NSUserInterfaceItemIdentifier(String(describing: item))
-        guard let view = makeItem(withIdentifier: id, for: index) as? Item else {
-            preconditionFailure("Unexpected collection item for \(id)")
-        }
-        return view
-    }
-}
-
-extension NSTableView {
-    func dequeue<Cell: NSTableCellView>(_ type: Cell.Type, make: () -> Cell) -> Cell {
-        let id = NSUserInterfaceItemIdentifier(String(describing: type))
-        if let cell = makeView(withIdentifier: id, owner: nil) as? Cell { return cell }
-        let cell = make()
-        cell.identifier = id
-        return cell
-    }
-}
-
 @MainActor enum RewindUI {
     static func label(_ text: String, size: CGFloat = 11.5, weight: NSFont.Weight = .regular,
                       color: NSColor = .labelColor, lines: Int = 1, selectable: Bool = false) -> NSTextField {
