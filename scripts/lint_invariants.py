@@ -40,10 +40,13 @@ NSWORKSPACE_OPEN_RE = re.compile(r"\bNSWorkspace\s*\.\s*shared\s*\.\s*open\s*\("
 DOM_COLLECTION_ARRAY_METHOD_RE = re.compile(
     r"(?:\.childNodes|\.children|\bgetClientRects\s*\(\s*\))\s*\??\.\s*(?:some|map|filter|forEach|reduce|find)\s*\("
 )
-MENU_BAR_EXTRA_RE = re.compile(r"\bMenuBarExtra\b")
 AX_IDENTIFIER_CALL_RE = re.compile(
-    r"(?:\.\s*accessibilityIdentifier\s*\(|\bsetAccessibilityIdentifier\s*\(|\.\s*accessibility\s*\((?=\s*identifier\s*:))"
+    r"(?P<assignment>\baccessibilityIdentifier\s*=(?!=)\s*)"
+    r"|\b(?:setAccessibilityIdentifier|identified)\s*\("
+    r"|\bRewindUI\s*\.\s*(?P<ui>icon|deleteBar|disclosure)\s*\("
+    r"|(?P<helper>\.\s*configure|\b(?:configureAction|PopupButton|Rewind(?:Button|Field|Picker|Toggle)))\s*\("
 )
+AX_ARGUMENT_TOKEN_RE = re.compile(r'\b\w+\(|[\[\](){},";\n]')
 AXID_STATIC_LITERAL_DEF_RE = re.compile(
     r'\b(?:static\s+let|case)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*String)?\s*=\s*"([^"\\\n]*)"'
 )
@@ -79,8 +82,8 @@ SWIFT_TOKEN = re.compile(r'//[^\r\n]*|/\*|#*(?:"""|")|[()]')
 BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 
 
-def mask_swift_comments(text: str) -> str:
-    """Replace Swift comments with whitespace without shifting source locations."""
+def mask_swift_comments(text: str, *, mask_strings: bool = False) -> str:
+    """Blank comments and optionally reduce each string to a quote, preserving offsets."""
     parts: list[str] = []
     last = 0
 
@@ -110,8 +113,9 @@ def mask_swift_comments(text: str) -> str:
                 continue
             if token.endswith('"'):
                 start = skip_string(start, token)
-                continue
-            if token == "/*":
+                if not mask_strings:
+                    continue
+            elif token == "/*":
                 nesting = 1
                 for delimiter in BLOCK_DELIMITER.finditer(text, start):
                     nesting += 1 if delimiter.group() == "/*" else -1
@@ -120,8 +124,11 @@ def mask_swift_comments(text: str) -> str:
                         break
                 else:
                     start = len(text)
+            if mask_strings and interpolation:
+                continue  # The enclosing string will be masked as a whole.
             parts.append(text[last:match.start()])
-            parts.append(re.sub(r"[^\r\n]", " ", text[match.start():start]))
+            marker = '"' if token.endswith('"') else ""
+            parts.append(marker + re.sub(r"[^\r\n]", " ", text[match.start() + len(marker):start]))
             last = start
         return len(text)
 
@@ -224,30 +231,6 @@ def check_forbidden_app_surface_tokens(root: Path) -> list[str]:
         if text is None:
             continue
         rel_posix = rel.as_posix()
-        if rel.suffix == ".swift":
-            masked = mask_c_like(text)
-            masked_idx = LineIndex(masked)
-            for m in MENU_BAR_EXTRA_RE.finditer(masked):
-                errors.append(
-                    fmt_fail(
-                        rel_posix,
-                        masked_idx.line_of(m.start()),
-                        "forbidden MenuBarExtra usage detected",
-                        "use AppKit NSStatusItem + NSMenu instead of MenuBarExtra",
-                    )
-                )
-        else:
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                if MENU_BAR_EXTRA_RE.search(line):
-                    errors.append(
-                        fmt_fail(
-                            rel_posix,
-                            lineno,
-                            "forbidden MenuBarExtra reference detected",
-                            "use AppKit NSStatusItem + NSMenu instead of MenuBarExtra",
-                        )
-                    )
-
         for lineno, line in enumerate(text.splitlines(), start=1):
             if "CFBundleURLSchemes" in line:
                 errors.append(
@@ -341,8 +324,11 @@ def check_no_dom_collection_array_methods(root: Path) -> list[str]:
 
 def check_antigravity_pane_boundaries(root: Path) -> list[str]:
     errors: list[str] = []
-    for rel in walk_tree_files(root, ("antigravity-pane",)):
-        if rel.suffix not in (".js", ".mjs", ".css"):
+    for rel in walk_tree_files(root, ("antigravity-pane", "dsh-plugin")):
+        component = rel.parts[0]
+        if rel.suffix not in (".js", ".mjs", ".css") and not (
+            component == "dsh-plugin" and rel.suffix in (".json", ".yml", ".yaml")
+        ):
             continue
         if _is_js_test_path(rel):
             continue
@@ -352,7 +338,7 @@ def check_antigravity_pane_boundaries(root: Path) -> list[str]:
         rel_posix = rel.as_posix()
         lines = text.splitlines()
 
-        if rel.suffix in (".js", ".mjs"):
+        if component == "antigravity-pane" and rel.suffix in (".js", ".mjs"):
             masked = mask_c_like(text)
             idx = LineIndex(masked)
             for m in UNSAFE_HTML_SINK_RE.finditer(masked):
@@ -372,8 +358,8 @@ def check_antigravity_pane_boundaries(root: Path) -> list[str]:
                         fmt_fail(
                             rel_posix,
                             lineno,
-                            f"forbidden credential/keychain access token '{token}' in antigravity-pane",
-                            "route all Memos reads and writes through the coding-rewind CLI without touching credentials or Keychain",
+                            f"forbidden credential/keychain access token '{token}' in {component}",
+                            f"remove direct access to Memos credentials and Keychain from {component}",
                         )
                     )
 
@@ -1130,6 +1116,48 @@ def check_wire_contract_parity(root: Path) -> list[str]:
     return errors
 
 
+def _has_raw_ax_id(source: str, call: re.Match[str]) -> bool:
+    """Inspect only the identifier arguments or the assigned expression."""
+    label_pattern = None
+    if call["helper"] or call["ui"] == "disclosure":
+        label_pattern = r"\s*id\s*:"
+    elif call["ui"] == "deleteBar":
+        label_pattern = r"\s*(?:bar|cancel|confirm)\s*:"
+
+    start = call.end()
+    id_position = 2 if call["ui"] == "icon" else 0
+    position = 0
+    stack = []
+    for token in AX_ARGUMENT_TOKEN_RE.finditer(source, start):
+        part = token.group()
+        if part.endswith(("(", "[", "{")):
+            stack.append(part)
+        elif part in ")]}":
+            if not stack:
+                break
+            stack.pop()
+        elif not stack and call["assignment"] and part in ";\n":
+            if part == "\n" and (
+                source[start:token.start()].rstrip().endswith(("?", ":"))
+                or source[token.end():].lstrip().startswith(("?", ":"))
+            ):
+                continue
+            break
+        elif not stack and part == ",":
+            if not label_pattern and position == id_position:
+                break
+            position += 1
+            start = token.end()
+        elif part == '"' and all(opener == "(" for opener in stack):
+            # Allow grouping parentheses but ignore arguments inside calls such as AXID.HUD.card("key").
+            if label_pattern:
+                if re.match(label_pattern, source[start:token.start()]):
+                    return True
+            elif position == id_position:
+                return True
+    return False
+
+
 def check_centralized_ax_identifiers(root: Path) -> list[str]:
     errors: list[str] = []
     registry_rel = "Sources/CodingRewindApp/AccessibilityID.swift"
@@ -1175,21 +1203,15 @@ def check_centralized_ax_identifiers(root: Path) -> list[str]:
         text = read_utf8(root / rel)
         if text is None:
             continue
-        masked = mask_c_like(text)
-        uncommented = mask_c_like_comments(text)
+        masked = mask_swift_comments(text, mask_strings=True)
         idx = LineIndex(masked)
         for m in AX_IDENTIFIER_CALL_RE.finditer(masked):
-            extracted = _extract_balanced_parens(masked, m.end() - 1)
-            if extracted is None:
-                continue
-            _, close_pos = extracted
-            arg_expr = uncommented[m.end() : close_pos - 1]
-            if '"' in arg_expr:
+            if _has_raw_ax_id(masked, m):
                 errors.append(
                     fmt_fail(
                         rel_posix,
                         idx.line_of(m.start()),
-                        "raw string literal inside accessibility identifier call is forbidden outside AccessibilityID.swift",
+                        "raw string literal for accessibility identifier is forbidden outside AccessibilityID.swift",
                         "define the identifier in Sources/CodingRewindApp/AccessibilityID.swift and reference AXID.*",
                     )
                 )

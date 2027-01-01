@@ -840,27 +840,15 @@ public enum AntigravityIntegration {
         }
 
         if let skillText = try? String(contentsOf: skillURL, encoding: .utf8) {
-            if !skillText.contains("list_snippets")
-                || !skillText.contains("search_snippets")
-                || !skillText.contains("get_snippet")
-                || !skillText.contains("create_snippet")
-                || !skillText.contains("update_snippet_metadata")
-                || !skillText.contains("append_snippet_note")
-                || !skillText.contains("archive_snippet")
-                || !skillText.contains("list_places")
-                || !skillText.contains("upsert_place")
-                || !skillText.contains("apply_knowledge_graph")
-                || !skillText.contains("list_knowledge_tensions")
-                || !skillText.contains("conversation_id")
-                || !skillText.contains("step_index")
-                || !skillText.contains("clear_color")
-                || !skillText.contains("CLI write/delete subcommands")
-                || !skillText.contains("conversation://")
-                || !skillText.contains("externalRef")
-                || !skillText.contains("Session Opening")
-                || !skillText.contains("Recent Turns")
-                || !skillText.contains("window: \"all\"")
-                || skillText.contains("memo_list_memos") {
+            let requiredGuidance = [
+                "list_snippets", "search_snippets", "get_snippet", "list_places", "list_knowledge_tensions",
+                "triage_duplicates", "coding-rewind sleep", "triage-duplicates", "--apply", "--undo", "read_only",
+                "create_snippet", "update_snippet_metadata", "append_snippet_note", "archive_snippet",
+                "upsert_place", "apply_knowledge_graph", "conversation_id", "step_index", "clear_color",
+                "CLI write/delete subcommands", "conversation://", "externalRef", "Session Opening",
+                "Recent Turns", "window: \"all\""
+            ]
+            if !requiredGuidance.allSatisfy({ skillText.contains($0) }) || skillText.contains("memo_list_memos") {
                 reasons.append(.skillMissingMemosGuidance)
             }
         } else {
@@ -1096,7 +1084,8 @@ public enum AntigravityIntegration {
            - Call `update_snippet_metadata` (`id`, optional `title`, `session_topic`, `context_summary`, `keywords`, `add_tags`, `remove_tags`, `archived`, `color`, `clear_color`, `snippet_role`, `clear_snippet_role`; CLI `coding-rewind update <id> ...`) to refine metadata headers, tags, role, or archive state while keeping `verbatimText` 100% byte-identical.
            - Call `archive_snippet` (`id`; CLI `~/Library/Application Support/CodingRewind/bin/coding-rewind archive <id>`) when asked to mark incorporated snippets as `#rewind/synthesized`.
            - Call `upsert_place` (`kind`, `slug`, `title`, optional `aliases`, `external_ref`, `archived`; CLI `coding-rewind place add`) to create or update a private place memo.
-        6. Respect the permission boundary: physical deletion is never exposed via MCP, and when AI access is set to `read_only` (in Settings or via `CODING_REWIND_AI_ACCESS=read_only`), all mutating MCP tools (`create_snippet`, `update_snippet_metadata`, `append_snippet_note`, `archive_snippet`, `upsert_place`, `apply_knowledge_graph`) and CLI write/delete subcommands (`create`, `update`, `note`, `archive`, `delete`, `place add`, `link add`, `link remove`) are rejected while MCP read tools (`list_snippets`, `search_snippets`, `get_snippet`, `list_places`, `list_knowledge_tensions`) and CLI `list`/`search`/`get`/`place list`/`tensions` remain available.
+        6. MCP never exposes physical deletion. In `read_only` mode (Settings or `CODING_REWIND_AI_ACCESS=read_only`), all mutating MCP tools and CLI write/delete subcommands (`create`, `update`, `note`, `archive`, `delete`, `place add`, `link add`, `link remove`) are blocked. You can still use `list_snippets`, `search_snippets`, `get_snippet`, `list_places`, `list_knowledge_tensions`, and `triage_duplicates`. The CLI equivalents are `list`, `search`, `get`, `place list`, `tensions`, and `sleep`.
+        7. Use the read-only MCP tool `triage_duplicates` or run `coding-rewind sleep` (alias `triage-duplicates`) to preview duplicate groups. The CLI also lists past batches with `--batches`. Only the CLI can archive duplicates with `--apply` or restore a batch with `--undo <batchId>`. Both operations are blocked in `read_only` mode.
         """
         try AtomicFile.writeUTF8(
             skillMarkdown + "\n",

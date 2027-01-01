@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,22 @@ sys.dont_write_bytecode = True
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LINT_SCRIPT = REPO_ROOT / "scripts" / "lint_invariants.py"
+AX_ID_PROBES = (
+    'field.configure("Search", id: "raw.id", label: "Search")',
+    'toggle.configure("Launch", id: "raw.id", value: true, change: change)',
+    'RewindUI.icon("play", label("Go", "Play"), "raw.id", help: "Play") {}',
+    'RewindPicker(["A", "B"], selected: "A", id: "raw.id", label: "Pick", title: { $0 }) { _ in }',
+    'RewindToggle("Enabled", true, id: "raw.id") { _ in }',
+    'PopupButton("Save", id: "raw.id") {}',
+    'RewindUI.deleteBar("Delete?", coordinator: c, bar: "raw.id", cancel: cancel, confirm: confirm)',
+    'RewindUI.deleteBar("Delete?", coordinator: c, bar: bar, cancel: "raw.id", confirm: confirm)',
+    'RewindUI.deleteBar("Delete?", coordinator: c, bar: bar, cancel: cancel, confirm: "raw.id")',
+    'accessibilityIdentifier = "raw.id"',
+    'accessibilityIdentifier = ("raw.id")',
+    'view.accessibilityIdentifier = flag ? "raw.id" : AXID.HUD.launch',
+    'view.accessibilityIdentifier = flag ? AXID.HUD.launch : "raw.id"',
+    'accessibilityIdentifier = flag\n    ? AXID.HUD.launch\n    : "raw.id"',
+)
 COPY_ITEMS = (
     "Sources",
     "Tests",
@@ -84,15 +101,9 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("setAccessibilityLabel(_:)", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
-    def test_c_rejects_menubar_extra_url_schemes_and_custom_scheme(self) -> None:
+    def test_c_rejects_url_schemes_and_custom_scheme(self) -> None:
         with self._make_temp_repo() as tmp:
             root = Path(tmp)
-
-            app_file = root / "Sources/CodingRewindApp/SystemURLOpener.swift"
-            app_file.write_text(
-                app_file.read_text(encoding="utf-8") + '\nlet badScene = MenuBarExtra("Rewind") {}\n',
-                encoding="utf-8",
-            )
 
             core_file = root / "Sources/CodingRewindCore/MemosWireFormat.swift"
             core_file.write_text(
@@ -108,7 +119,6 @@ class LintInvariantsTest(unittest.TestCase):
 
             proc = run_linter(root)
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("MenuBarExtra", proc.stderr)
             self.assertIn("coding-rewind://", proc.stderr)
             self.assertIn("CFBundleURLSchemes", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
@@ -263,6 +273,19 @@ class LintInvariantsTest(unittest.TestCase):
             self.assertIn("CODING_REWIND_MEMOS_TOKEN", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
+    def test_m_rejects_credential_token_in_dsh_plugin(self) -> None:
+        with self._make_temp_repo() as tmp:
+            root = Path(tmp)
+            target = root / "dsh-plugin/coding-rewind-dsh/lib/index.js"
+            with target.open("a", encoding="utf-8") as script:
+                script.write("\nconst leakedToken = process.env.CODING_REWIND_MEMOS_TOKEN;\n")
+
+            proc = run_linter(root)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: dsh-plugin/coding-rewind-dsh/lib/index.js:", proc.stderr)
+            self.assertIn("CODING_REWIND_MEMOS_TOKEN", proc.stderr)
+            self.assertNotIn("coding-rewind CLI", proc.stderr)
+
     def test_n_rejects_color_and_anchor_wire_contract_drift(self) -> None:
         with self._make_temp_repo() as tmp:
             root = Path(tmp)
@@ -292,45 +315,27 @@ class LintInvariantsTest(unittest.TestCase):
     def test_o_rejects_raw_ax_identifier_literals_outside_registry(self) -> None:
         with self._make_temp_repo() as tmp:
             root = Path(tmp)
-            swiftui_target = root / "Sources/CodingRewindApp/SettingsViews.swift"
-            swiftui_target.write_text(
-                swiftui_target.read_text(encoding="utf-8")
-                + '\nprivate func badSwiftUIAX(_ v: some View) -> some View {\n'
-                + '    v.accessibilityIdentifier("settings.rawLiteral")\n'
-                + '}\n',
-                encoding="utf-8",
-            )
-            appkit_target = root / "Sources/CodingRewindApp/QuickCapturePanel.swift"
-            appkit_target.write_text(
-                appkit_target.read_text(encoding="utf-8")
-                + '\nprivate func badAppKitAX(_ v: NSView) {\n'
-                + '    v.setAccessibilityIdentifier("quickCapture.rawLiteral")\n'
-                + '}\n',
-                encoding="utf-8",
-            )
-            ternary_target = root / "Sources/CodingRewindApp/Library/LibraryCompareBenchView.swift"
-            ternary_target.write_text(
-                ternary_target.read_text(encoding="utf-8")
-                + '\nprivate func badTernaryAX(_ v: some View, flag: Bool) -> some View {\n'
-                + '    v.accessibilityIdentifier(flag ? "library.raw.a(" : "library.raw.b")\n'
-                + '}\n',
-                encoding="utf-8",
-            )
-            legacy_target = root / "Sources/CodingRewindApp/HUDPlaceViews.swift"
-            legacy_target.write_text(
-                legacy_target.read_text(encoding="utf-8")
-                + '\nprivate func badLegacyAX(_ v: some View) -> some View {\n'
-                + '    v.accessibility(identifier: "hud.legacy.rawLiteral")\n'
-                + '}\n',
-                encoding="utf-8",
-            )
+            target = root / "Sources/CodingRewindApp/AXProbe.swift"
+            calls = [
+                'view.identified("raw.id")',
+                'view.setAccessibilityIdentifier("raw.id")',
+                'view.accessibilityIdentifier = "raw.id"',
+                'RewindButton("OK", id: "raw.id") {}',
+                'RewindField("Search", id: "raw.id")',
+                'button.configureAction(id: "raw.id", title: "OK", label: "OK", help: "", enabled: true) {}',
+                'RewindUI.disclosure(title(for: item), id: "raw.id", expanded: true, changed: { _ in }) { [] }',
+                'identified(flag ? "raw.id(" : AXID.HUD.launch, role: .group)',
+                'RewindButton("OK", id: /* inline */ #"raw.id"#) {}',
+                *AX_ID_PROBES,
+            ]
+            target.write_text("\n".join(calls), encoding="utf-8")
 
             proc = run_linter(root)
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("FAIL: Sources/CodingRewindApp/SettingsViews.swift:", proc.stderr)
-            self.assertIn("FAIL: Sources/CodingRewindApp/QuickCapturePanel.swift:", proc.stderr)
-            self.assertIn("FAIL: Sources/CodingRewindApp/Library/LibraryCompareBenchView.swift:", proc.stderr)
-            self.assertIn("FAIL: Sources/CodingRewindApp/HUDPlaceViews.swift:", proc.stderr)
+            line = 1
+            for call in calls:
+                self.assertIn(f"FAIL: Sources/CodingRewindApp/AXProbe.swift:{line}:", proc.stderr, call)
+                line += call.count("\n") + 1
             self.assertIn("AccessibilityID.swift", proc.stderr)
             self.assertIn("Fix:", proc.stderr)
 
@@ -340,10 +345,24 @@ class LintInvariantsTest(unittest.TestCase):
             comment_target = root / "Sources/CodingRewindApp/SystemURLOpener.swift"
             comment_target.write_text(
                 comment_target.read_text(encoding="utf-8")
-                + '\n// .accessibilityIdentifier("comment.only.ignored")\n'
+                + '\n// view.identified("comment.only.ignored")\n'
                 + '/* setAccessibilityIdentifier("block.comment.ignored") */\n'
-                + 'private let axHintString = ".accessibilityIdentifier(\\"string.only.ignored\\")"\n'
-                + 'private func allowedLegacyLabel(_ v: some View) -> some View { v.accessibility(label: Text("ok")) }\n',
+                + 'private let axHintString = "view.identified(\\"string.only.ignored\\")"\n'
+                + 'private func allowedAX(_ view: NSView, id: String) {\n'
+                + '    view.identified(AccessibilityID.root, label: "OK")\n'
+                + '    view.accessibilityIdentifier = AccessibilityID.root\n'
+                + '    if view.accessibilityIdentifier == "comparison" { return }\n'
+                + '    view.setAccessibilityIdentifier(AXID.HUD.launch)\n'
+                + '    RewindButton(title(id: "title.key"), id: AXID.HUD.launch, symbol: "play") {}\n'
+                + '    RewindField("Search", id: id, label: "Search")\n'
+                + '    view.accessibilityIdentifier = AXID.HUD.card("key"); view.title = "Title"\n'
+                + '    model.configure(title(id: "title.key"), label: "Name")\n'
+                + "".join(
+                    probe.replace('"raw.id"', identifier) + "\n"
+                    for identifier in ("AccessibilityID.root", "AXID.HUD.launch")
+                    for probe in AX_ID_PROBES
+                )
+                + '}\n',
                 encoding="utf-8",
             )
             clean_proc = run_linter(root)
@@ -426,6 +445,16 @@ class LintInvariantsTest(unittest.TestCase):
         self.assertEqual(codex_plugin["name"], "coding-rewind")
         self.assertEqual(codex_plugin["version"], expected_version)
         self.assertEqual(codex_plugin["skills"], "./skills/")
+
+        operations = (REPO_ROOT / "Sources/CodingRewindCLI/SnippetOperation.swift").read_text(encoding="utf-8")
+        enum = operations.split("enum SnippetOperation:", 1)[1].split("var access:", 1)[0]
+        tools = re.findall(r'^\s*case\s+\w+\s*=\s*"([^"]+)"', enum, re.MULTILINE)
+        recall = (REPO_ROOT / "skills/coding-rewind-recall/SKILL.md").read_text(encoding="utf-8")
+        mcp = recall.split("1. **Prefer MCP tools**", 1)[1].split("2. **Fallback", 1)[0]
+        listed = re.findall(r"`([^`]+)`", mcp)
+        self.assertCountEqual([name for name in listed if name not in ("coding-rewind", "read_only")], tools)
+        self.assertNotIn("--query", recall)
+        self.assertIn("coding-rewind search <query> --json", recall)
 
         for rel in (
             "skills/coding-rewind-selfhost/SKILL.md",

@@ -253,7 +253,8 @@ extension CodingRewindCoreTests {
         #expect(!FileManager.default.fileExists(atPath: installedLegacyBridge.path))
         #expect(!FileManager.default.fileExists(atPath: oldSnapshot.path))
 
-        let skillText = try String(contentsOf: pluginDir.appendingPathComponent("skills/rewind/SKILL.md"), encoding: .utf8)
+        let skillURL = pluginDir.appendingPathComponent("skills/rewind/SKILL.md")
+        let skillText = try String(contentsOf: skillURL, encoding: .utf8)
         #expect(skillText.contains("list_snippets"))
         #expect(skillText.contains("search_snippets"))
         #expect(skillText.contains("get_snippet"))
@@ -262,6 +263,17 @@ extension CodingRewindCoreTests {
         #expect(skillText.contains("status: \"synthesized\""))
         #expect(skillText.contains("conversation://"))
         #expect(!skillText.contains("memo_list_memos"))
+
+        for marker in ["triage_duplicates", "coding-rewind sleep", "triage-duplicates", "--apply", "--undo", "read_only"] {
+            let stale = skillText.replacingOccurrences(of: marker, with: "")
+            #expect(stale != skillText, "Missing duplicate triage guidance for \(marker)")
+            try AtomicFile.writeUTF8(stale, to: skillURL, permissions: 0o644)
+            #expect(
+                AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir)
+                    == [.skillMissingMemosGuidance]
+            )
+        }
+        try AtomicFile.writeUTF8(skillText, to: skillURL, permissions: 0o644)
 
         try FileManager.default.removeItem(at: installedCLI)
         #expect(AntigravityIntegration.repairReasons(dataDirectoryURL: dataDir, configDirectoryURL: configDir) == [.missingCLIBinary])
