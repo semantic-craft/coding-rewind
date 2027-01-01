@@ -309,6 +309,8 @@ extension AppCoordinator {
                     cards.removeAll { $0.id == clientClipId || $0.id == saved.id }
                     cards.insert(saved, at: 0)
                 }
+                libraryRevision += 1
+                hudCacheNeedsRemoteRefresh = true
                 reconcileIDRemap(from: clientClipId, to: saved.id)
                 removeObsoleteLocalRecordID(clientClipId, replacedBy: saved.id)
                 checkedCardIDs.insert(saved.id)

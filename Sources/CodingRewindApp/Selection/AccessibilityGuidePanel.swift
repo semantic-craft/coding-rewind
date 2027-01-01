@@ -285,18 +285,21 @@ public final class AccessibilityGuidePanelController: NSObject, NSWindowDelegate
     }
 
     public func close() {
-        pollTask?.cancel()
-        pollTask = nil
-        autoCloseTask?.cancel()
-        autoCloseTask = nil
         panel?.orderOut(nil)
+        releasePanel()
     }
 
     public func windowWillClose(_ notification: Notification) {
+        releasePanel()
+    }
+
+    private func releasePanel() {
         pollTask?.cancel()
         pollTask = nil
         autoCloseTask?.cancel()
         autoCloseTask = nil
+        panel?.contentView = NSView()
+        panel = nil
     }
 
     private func ensurePanel() -> NSPanel {

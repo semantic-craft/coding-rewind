@@ -10,13 +10,14 @@ import TestSynchronization
 @Suite
 struct SelectionPopupTests {
     @Test func allowlistMatchesAntigravityChatGPTAppAndGeminiApp() {
-        #expect(SelectionPopupHost(bundleIdentifier: "com.google.antigravity") == .antigravity)
-        #expect(SelectionPopupHost(bundleIdentifier: "com.openai.codex") == .chatGPTApp)
-        #expect(SelectionPopupHost(bundleIdentifier: "com.openai.chat") == .chatGPTApp)
-        #expect(SelectionPopupHost(bundleIdentifier: "com.google.GeminiMacOS") == .geminiApp)
-        #expect(SelectionPopupHost.antigravity.preferredVerticalPlacement == .above)
-        #expect(SelectionPopupHost.geminiApp.preferredVerticalPlacement == .above)
-        #expect(SelectionPopupHost.chatGPTApp.preferredVerticalPlacement == .below)
+        let hosts: [(String, SelectionPopupLayout.VerticalPlacement)] = [
+            ("com.google.antigravity", .above), ("com.google.GeminiMacOS", .above),
+            ("com.openai.codex", .below), ("com.openai.chat", .below)
+        ]
+        for (bundleID, placement) in hosts {
+            #expect(SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: .recommendedApps))
+            #expect(SelectionPopupHostPolicy.preferredVerticalPlacement(for: bundleID) == placement)
+        }
 
         let rejected: [String?] = [
             nil,
@@ -30,7 +31,7 @@ struct SelectionPopupTests {
             "com.apple.dt.Xcode"
         ]
         for bundleID in rejected {
-            #expect(SelectionPopupHost(bundleIdentifier: bundleID) == nil)
+            #expect(!SelectionPopupHostPolicy.isEligible(bundleIdentifier: bundleID, scope: .recommendedApps))
         }
     }
 
@@ -1037,7 +1038,7 @@ extension AppShortcutsTests {
         var frontmost: (pid: pid_t, bundleIdentifier: String?)?
         var mouseLocation: CGPoint = CGPoint(x: 500, y: 500)
         var pressedButtons: Int = 0
-        var probes: [(sample: SelectionGestureEvaluator.Sample, pid: pid_t, host: SelectionPopupHost)] = []
+        var probes: [(sample: SelectionGestureEvaluator.Sample, pid: pid_t, bundleID: String)] = []
 
         init(frontmost: (pid: pid_t, bundleIdentifier: String?)?) {
             self.frontmost = frontmost
@@ -1228,6 +1229,46 @@ extension AppShortcutsTests {
         #expect(spyMonitor.activeLocalMonitors.isEmpty)
     }
 
+    @Test func selectionGesturesDuringSavePreserveFeedback() async throws {
+        let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
+        appearance.setShowsSelectionPopup(true)
+        let shortcuts = AppShortcuts { _ in }
+        defer { shortcuts.stop() }
+        let monitor = RecordingSelectionEventMonitor()
+        let state = PopupTestState(frontmost: (505, "com.openai.codex"))
+        let controller = SelectionPopupController(
+            appearance: appearance, shortcuts: shortcuts,
+            onTriggerCapture: { .ignoredBusy }, onPresentErrorHUD: {},
+            eventMonitor: monitor, frontmostApplicationProvider: { state.frontmost },
+            mouseLocationProvider: { state.mouseLocation }, topWindowNumberProvider: { _ in 0 },
+            quickProbeRunner: { _, _, _, _ in
+                .init(selectionRect: CGRect(x: 500, y: 500, width: 60, height: 20))
+            }
+        )
+        controller.start()
+        defer { controller.stop() }
+        controller.showForTesting(anchorPID: 505)
+        controller.beginSavingInPlace()
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            state.mouseLocation.x += 30
+            monitor.dispatchGlobal(try #require(NSEvent.mouseEvent(
+                with: type, location: state.mouseLocation, modifierFlags: [], timestamp: 1,
+                windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )))
+        }
+        #expect(controller.currentMouseDownPointForTesting == nil)
+        #expect(controller.probeTask == nil)
+        monitor.dispatchGlobal(try #require(NSEvent.keyEvent(
+            with: .keyUp, location: .zero, modifierFlags: .shift, timestamp: 2, windowNumber: 0,
+            context: nil, characters: "\u{F702}", charactersIgnoringModifiers: "\u{F702}", isARepeat: false, keyCode: 123
+        )))
+        #expect(controller.probeTask == nil)
+        await controller.probeTask?.value
+        #expect(controller.phase == .saving)
+        controller.applyInPlaceCaptureOutcome(.saved(cardID: "rw-1", sourceTitle: "ChatGPT"))
+        #expect(controller.phase == .saved(offline: false))
+    }
+
     @Test func selectionPopupCrossWindowFirstClickAndDragSeedsMouseDownPointAndTriggersProbe() throws {
         let appearance = AppAppearancePreferences(defaults: Self.defaults, applyPolicy: { _ in true })
         appearance.setShowsSelectionPopup(true)
@@ -1247,8 +1288,8 @@ extension AppShortcutsTests {
             mouseLocationProvider: { state.mouseLocation },
             pressedMouseButtonsProvider: { state.pressedButtons },
             modifierFlagsProvider: { [] },
-            onProbeTriggeredForTesting: { sample, pid, host in
-                state.probes.append((sample, pid, host))
+            onAnyProbeTriggeredForTesting: { sample, pid, bundleID in
+                state.probes.append((sample, pid, bundleID))
                 return true
             }
         )
@@ -1312,7 +1353,7 @@ extension AppShortcutsTests {
 
         #expect(state.probes.count == 1)
         #expect(state.probes[0].pid == 505)
-        #expect(state.probes[0].host == .chatGPTApp)
+        #expect(state.probes[0].bundleID == "com.openai.codex")
         #expect(state.probes[0].sample.mouseDownPoint == CGPoint(x: 500, y: 500))
         #expect(state.probes[0].sample.mouseUpPoint == CGPoint(x: 560, y: 500))
         #expect(state.probes[0].sample.dragDistance == 60)
@@ -1345,7 +1386,7 @@ extension AppShortcutsTests {
         ))
         spyMonitor.dispatchGlobal(shortDragEnd)
         #expect(state.probes.count == 2)
-        #expect(state.probes[1].host == .geminiApp)
+        #expect(state.probes[1].bundleID == "com.google.GeminiMacOS")
         #expect(state.probes[1].sample.dragDistance == 12)
 
         // Scenario C: Plain single click to activate unfocused window (2pt jitter) must NOT qualify.
@@ -1766,8 +1807,8 @@ extension AppShortcutsTests {
             frontmostApplicationProvider: { state.frontmost },
             mouseLocationProvider: { state.mouseLocation },
             topWindowNumberProvider: { _ in topWindowBox.windowNumber },
-            onProbeTriggeredForTesting: { sample, pid, host in
-                state.probes.append((sample, pid, host))
+            onAnyProbeTriggeredForTesting: { sample, pid, bundleID in
+                state.probes.append((sample, pid, bundleID))
                 return true
             }
         )

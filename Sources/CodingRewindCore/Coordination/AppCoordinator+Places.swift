@@ -262,7 +262,8 @@ extension AppCoordinator {
         updated.append(saved)
         updated.sort { $0.ref < $1.ref }
         places = updated
-        try? PlacesCache(fileURL: paths.placesCacheFileURL).upsert(saved)
+        libraryRevision += 1
+        hudCacheNeedsRemoteRefresh = true
         if isErrorBanner {
             bannerMessage = nil
             isErrorBanner = false
@@ -299,14 +300,13 @@ extension AppCoordinator {
             updateHotCache: false,
             allowCachedSnapshot: false
         )
-        guard !Task.isCancelled, revision == libraryRevision else {
-            if revision != libraryRevision {
-                // Keep offline disk cache intact, but require a fresh remote fetch
-                // before reusing warm HUD cache so a stale GET never reverts edits.
-                hudCacheNeedsRemoteRefresh = true
-            }
+        guard revision == libraryRevision, localRevision == localCardsRevision else {
+            // The repository may have created the first disk snapshot after the write.
+            hudCacheNeedsRemoteRefresh = true
+            try? LibraryCache(fileURL: paths.libraryCacheFileURL).markStale()
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         if snapshot.resolution == .online {
             hudCacheNeedsRemoteRefresh = false
         }

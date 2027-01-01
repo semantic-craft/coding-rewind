@@ -992,6 +992,10 @@ struct LibraryConcurrencyAndBoundsTests {
 
         #expect(coord.cards.map(\.id) == ["clip-keep"])
         #expect(coord.cards.first?.title == "Newer Local Title")
+        if includeLibrary {
+            #expect(coord.libraryRecords == nil)
+            #expect(LibraryCache(fileURL: paths.libraryCacheFileURL).load()?.isStale == true)
+        }
         let diskCards = HotCache(fileURL: paths.hotCacheFileURL).loadCards(now: now)
         #expect(diskCards.map(\.id) == ["clip-keep"])
         #expect(diskCards.first?.title == "Newer Local Title")

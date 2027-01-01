@@ -175,7 +175,9 @@ final class LibrarySplitRootView: NSView {
                 let overlay = ClipSurface { [resign] in
                     if !c.isLaunchingConversation { resign(); c.dismissConversationDraft() }
                 }
-                overlay.install(view.surface(.windowBackgroundColor, opacity: 1, inset: 14), inset: 22)
+                let card = ClipSurface(onPress: {})
+                card.install(view.surface(.windowBackgroundColor, opacity: 1, inset: 14))
+                overlay.install(card, inset: 22)
                 overlay.wantsLayer = true
                 overlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
                 workspace.pin(overlay)

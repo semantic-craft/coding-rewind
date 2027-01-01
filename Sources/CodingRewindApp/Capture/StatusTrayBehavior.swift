@@ -8,7 +8,6 @@ enum StatusTrayMetrics: Sendable {
     static let horizontalPadding: CGFloat = 16
     static let verticalPadding: CGFloat = 16
     static let sectionSpacing: CGFloat = 12
-    static let itemSpacing: CGFloat = 8
     static let cardSpacing: CGFloat = 10
     static let cardHeight: CGFloat = 76
     static let cornerRadius: CGFloat = 12

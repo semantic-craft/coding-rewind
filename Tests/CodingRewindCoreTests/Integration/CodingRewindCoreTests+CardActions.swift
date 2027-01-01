@@ -579,6 +579,83 @@ extension CodingRewindCoreTests {
         #expect(!coordinator.isMutatingCards)
     }
 
+    enum LibraryWrite: CaseIterable { case capture, place, flush }
+
+    @Test("A cold library response cannot roll back a newer write on warm HUD open", arguments: LibraryWrite.allCases)
+    @MainActor
+    func coldRefreshRacingLibraryWrite(_ write: LibraryWrite) async throws {
+        let dir = try makeIsolatedDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir.appendingPathComponent("Data"),
+                                     antigravityConfigDirectoryURL: dir.appendingPathComponent("Config"))
+        let suiteID = UUID().uuidString.lowercased()
+        defer { MockMemosURLProtocol.unregister(suiteID: suiteID) }
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let gate = MemosResponseGate()
+        let now = Date()
+        let iso = MemosWireFormat.formatISO8601UTC(now)
+        let original = MemoWireDTO(name: "memos/rw-a", content: "#rewind/ready #source/macos\n\nA", createTime: iso)
+        let older = try JSONEncoder().encode(["memos": [original]])
+        let saved = LockedBox<MemoWireDTO?>(nil)
+        MockMemosURLProtocol.register(suiteID: suiteID) { request, body in
+            guard let url = request.url, url.path == "/api/memos" else { return (404, Data()) }
+            if request.httpMethod == "GET" {
+                guard let latest = saved.withValue({ $0 }) else { return await gate.response() }
+                return (200, try! JSONEncoder().encode(["memos": [latest, original]]))
+            }
+            guard request.httpMethod == "POST",
+                  let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "memoId" })?.value,
+                  let payload = try? JSONDecoder().decode([String: String].self, from: body),
+                  let content = payload["content"] else { return (400, Data()) }
+            let dto = MemoWireDTO(name: "memos/\(id)", content: content, createTime: iso)
+            saved.withValue { $0 = dto }
+            return (200, try! JSONEncoder().encode(dto))
+        }
+        let coordinator = try AppCoordinator(paths: paths, environment: [
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).mock.memos.local",
+            StoragePaths.memosTokenEnvironmentKey: "qa-race",
+            StoragePaths.qaEnvironmentKey: "1"
+        ], memosClient: MemosClient(session: session),
+           capturer: StubCapturer(selection: CapturedSelection(text: "B", bundleIdentifier: "t", appName: "T")))
+        let cache = LibraryCache(fileURL: paths.libraryCacheFileURL)
+        #expect(cache.load() == nil)
+        let refresh = Task { await coordinator.refresh(includeLibrary: true) }
+        await gate.waitForRequests(1)
+        let beforeWrite = coordinator.libraryRevision
+        switch write {
+        case .capture:
+            _ = await coordinator.captureQuickClip("B")
+        case .place:
+            _ = try await coordinator.createPlace(title: "New place")
+        case .flush:
+            let content = "#rewind/ready #source/macos\n\nB"
+            let card = try #require(MemosWireFormat.parseMemo(id: "rw-b", rawContent: content, createdAt: now, now: now))
+            saved.withValue { $0 = MemoWireDTO(name: "memos/rw-b", content: content, createTime: iso) }
+            coordinator.applyFlushedOutboxItems([(clientClipId: card.id, card: card)])
+        }
+        await gate.release(0, status: 200, data: older)
+        await refresh.value
+        let latest = try #require(saved.withValue { $0 })
+        #expect(coordinator.libraryRevision > beforeWrite)
+        #expect(coordinator.libraryRecords == nil)
+        #expect(cache.load()?.isStale == true)
+        if write == .place {
+            #expect(coordinator.places.map(\.title) == ["New place"])
+        } else {
+            #expect(coordinator.cards.map { "memos/\($0.id)" } == [latest.name])
+        }
+
+        await coordinator.refresh(includeLibrary: true, forceRefresh: false)
+        #expect(cache.load()?.isStale == false)
+        if write == .place {
+            #expect(coordinator.places.map(\.title) == ["New place"])
+        } else {
+            #expect(coordinator.cards.contains { "memos/\($0.id)" == latest.name })
+            #expect(coordinator.libraryRecords?.contains { "memos/\($0.id)" == latest.name } == true)
+        }
+    }
+
     @Test("AppCoordinator.createPlace persists online #rewind/place, updates places and places_cache.json, and fails offline")
     @MainActor
     func coordinatorCreatePlaceOnlineAndOffline() async throws {
