@@ -2,23 +2,59 @@
 
 import Foundation
 
-struct LibraryProjectionCacheKey: Equatable, Sendable {
+struct LibraryBaseKey: Equatable, Sendable {
     let libraryRevision: Int
     let cardsRevision: UInt64
     let libraryRecordsRevision: UInt64
     let placesRevision: UInt64
-    let cardDetailsRevision: UInt64
-    let cardDetailStatesRevision: UInt64
+    var cardDetailsRevision: UInt64
     let archivedClipIDsRevision: UInt64
-    let compareBenchRevision: UInt64
-    let scope: LibraryScope
-    let searchText: String
-    let focusedClipID: String?
-    let triagedInSessionCount: Int
     let minuteBucket: Int64
 }
 
+struct LibraryScopedKey: Equatable {
+    let baseVersion: Int
+    let scope: LibraryScope
+    let searchText: String
+}
+
+struct LibraryProjectionCacheKey: Equatable {
+    let scopedVersion: Int
+    let cardDetailStatesRevision: UInt64
+    let compareBenchRevision: UInt64
+    let focusedClipID: String?
+    let triagedInSessionCount: Int
+}
+
 extension AppCoordinator {
+    var projectionCacheEnabled: Bool {
+        guard ProcessInfo.processInfo.environment["CODING_REWIND_NO_PROJECTION_SPLIT_CACHE"] == "1" else { return true }
+        cachedBase = nil
+        cachedScope = nil
+        cachedLibraryProjectionEntry = nil
+        hudCache = HUDProjectionCache()
+        return false
+    }
+
+    // A first detail load with no context can only remove open/expiring tensions.
+    private func addingDetails(to key: LibraryBaseKey) -> LibraryProjector.Corpus? {
+        guard let cachedBase, cachedCardDetails.count > cachedBase.details.count else { return nil }
+        var previous = cachedBase.key
+        previous.cardDetailsRevision = key.cardDetailsRevision
+        guard previous == key, cachedBase.details.allSatisfy({ cachedCardDetails[$0.key] == $0.value }) else { return nil }
+        var base = cachedBase.value
+        var resolved = Set<String>()
+        for (id, detail) in cachedCardDetails where cachedBase.details[id] == nil {
+            guard detail.context == nil else { return nil }
+            if detail.notes.isEmpty { continue }
+            let kinds = base.tensionKindsByClipID[id] ?? []
+            if kinds.contains(.openQuestion) || kinds.contains(.expiringHot) { resolved.insert(id) }
+            base.effectiveNotesByID[id] = SnippetNote.merged(detail.notes + (base.effectiveNotesByID[id] ?? []))
+        }
+        base.resolveNotedTensions(resolved)
+        return base
+    }
+
     public var libraryProjection: LibraryWorkspaceProjection {
         // Touch observable collections in O(1) so observation registers dependencies
         // even on cache hits, while using monotonic revision counters for O(1) cache lookup.
@@ -30,39 +66,69 @@ extension AppCoordinator {
         _ = libraryCompareBenchClipIDs.count
 
         let now = Date()
-        let key = LibraryProjectionCacheKey(
+        guard projectionCacheEnabled else {
+            libraryProjectionComputeCount &+= 1
+            libraryScopedVersion &+= 1
+            return LibraryProjector.project(
+                hotCards: cards, libraryRecords: libraryRecords ?? [], activePlaces: activePlaces,
+                cachedDetails: cachedCardDetails, detailStates: cardDetailStates, scope: libraryScope,
+                searchText: librarySearchText, focusedClipID: libraryFocusedClipID,
+                triagedInSessionCount: triagedInSessionCount, archivedClipIDs: archivedClipIDs,
+                compareBenchClipIDs: libraryCompareBenchClipIDs, now: now)
+        }
+        let baseKey = LibraryBaseKey(
             libraryRevision: libraryRevision,
             cardsRevision: cardsProjectionRevision,
             libraryRecordsRevision: libraryRecordsProjectionRevision,
             placesRevision: placesProjectionRevision,
             cardDetailsRevision: cardDetailsProjectionRevision,
-            cardDetailStatesRevision: cardDetailStatesProjectionRevision,
             archivedClipIDsRevision: archivedClipIDsProjectionRevision,
-            compareBenchRevision: compareBenchProjectionRevision,
-            scope: libraryScope,
-            searchText: librarySearchText,
-            focusedClipID: libraryFocusedClipID,
-            triagedInSessionCount: triagedInSessionCount,
             minuteBucket: Int64(floor(now.timeIntervalSince1970 / 60.0))
+        )
+        let base: LibraryProjector.Corpus
+        if let cachedBase, cachedBase.key == baseKey {
+            base = cachedBase.value
+        } else {
+            let updated = addingDetails(to: baseKey)
+            base = updated ?? LibraryProjector.buildBase(
+                hotCards: cards, libraryRecords: libraryRecords ?? [], activePlaces: places,
+                cachedDetails: cachedCardDetails, archivedClipIDs: archivedClipIDs, now: now)
+            cachedBase = (baseKey, base, cachedCardDetails)
+            libraryBaseProjectionComputeCount &+= 1
+            if updated != nil, let cachedScope, cachedScope.key.searchText.isEmpty, cachedScope.key.scope != .tensions {
+                let key = LibraryScopedKey(baseVersion: libraryBaseProjectionComputeCount,
+                                           scope: cachedScope.key.scope, searchText: "")
+                var value = cachedScope.value
+                value.visibleTensions = base.graphAnalysis.tensions
+                self.cachedScope = (key, value)
+                cachedLibraryProjectionEntry = nil
+            }
+        }
+        let scopeKey = LibraryScopedKey(baseVersion: libraryBaseProjectionComputeCount,
+                                        scope: libraryScope, searchText: librarySearchText)
+        let scoped: LibraryProjector.Scoped
+        if let cachedScope, cachedScope.key == scopeKey {
+            scoped = cachedScope.value
+        } else {
+            scoped = LibraryProjector.filter(base, scope: scopeKey.scope, searchText: scopeKey.searchText)
+            cachedScope = (scopeKey, scoped)
+            libraryScopedVersion &+= 1
+        }
+        let key = LibraryProjectionCacheKey(
+            scopedVersion: libraryScopedVersion,
+            cardDetailStatesRevision: cardDetailStatesProjectionRevision,
+            compareBenchRevision: compareBenchProjectionRevision,
+            focusedClipID: libraryFocusedClipID,
+            triagedInSessionCount: triagedInSessionCount
         )
         if let cached = cachedLibraryProjectionEntry, cached.key == key {
             return cached.projection
         }
         libraryProjectionComputeCount &+= 1
-        let computed = LibraryProjector.project(
-            hotCards: cards,
-            libraryRecords: libraryRecords ?? [],
-            activePlaces: activePlaces,
-            cachedDetails: cachedCardDetails,
-            detailStates: cardDetailStates,
-            scope: libraryScope,
-            searchText: librarySearchText,
-            focusedClipID: libraryFocusedClipID,
-            triagedInSessionCount: triagedInSessionCount,
-            archivedClipIDs: archivedClipIDs,
-            compareBenchClipIDs: libraryCompareBenchClipIDs,
-            now: now
-        )
+        let computed = LibraryProjector.compose(
+            base, scoped, cachedDetails: cachedCardDetails, detailStates: cardDetailStates,
+            focusedClipID: key.focusedClipID, triagedInSessionCount: key.triagedInSessionCount,
+            compareBenchClipIDs: libraryCompareBenchClipIDs)
         cachedLibraryProjectionEntry = (key, computed)
         return computed
     }

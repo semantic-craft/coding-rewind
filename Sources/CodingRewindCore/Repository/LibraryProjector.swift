@@ -139,6 +139,69 @@ public enum LibraryProjector {
         compareBenchClipIDs: [String] = [],
         now: Date = Date()
     ) -> LibraryWorkspaceProjection {
+        let base = buildBase(hotCards: hotCards, libraryRecords: libraryRecords, activePlaces: activePlaces,
+                             cachedDetails: cachedDetails, archivedClipIDs: archivedClipIDs, now: now)
+        let scoped = filter(base, scope: scope, searchText: searchText)
+        return compose(base, scoped, cachedDetails: cachedDetails, detailStates: detailStates,
+                       focusedClipID: focusedClipID, triagedInSessionCount: triagedInSessionCount,
+                       compareBenchClipIDs: compareBenchClipIDs)
+    }
+
+    struct Corpus {
+        let now: Date
+        let allItems: [LibraryClipItem]
+        let itemsByID: [String: LibraryClipItem]
+        let searchMetadata: [String: String]
+        var graphAnalysis: KnowledgeGraphAnalysis
+        let highSeverityTensionCount: Int
+        let hotEntryIDs: Set<String>
+        var tensionKindsByClipID: [String: Set<KnowledgeTensionKind>]
+        var tensionClipIDSet: Set<String>
+        var tensionRankByID: [String: Int]
+        var scopeCounts: [LibraryScope: Int]
+        let remainingUnplacedCount: Int
+        let activePlaceByRef: [PlaceRef: PlaceRecord]
+        let effectiveContextsByID: [String: CaptureContext]
+        var effectiveNotesByID: [String: [SnippetNote]]
+
+        // A first note can only resolve these two single-clip tensions. Preserve
+        // the detector's order, including a clip still involved in another group.
+        mutating func resolveNotedTensions(_ ids: Set<String>) {
+            guard !ids.isEmpty else { return }
+            let remaining = graphAnalysis.tensions.filter {
+                !ids.contains($0.primaryClipID) || ($0.kind != .openQuestion && $0.kind != .expiringHot)
+            }
+            graphAnalysis = KnowledgeGraphAnalysis(outgoingByID: graphAnalysis.outgoingByID,
+                incomingByID: graphAnalysis.incomingByID, tensions: remaining)
+            scopeCounts[.tensions] = remaining.count
+            for id in ids {
+                tensionKindsByClipID[id]?.subtract([.openQuestion, .expiringHot])
+                if tensionKindsByClipID[id]?.isEmpty == true {
+                    tensionKindsByClipID[id] = nil
+                    tensionClipIDSet.remove(id)
+                }
+            }
+            tensionRankByID = LibraryProjector.tensionRanks(remaining)
+        }
+    }
+
+    private static func tensionRanks(_ tensions: [KnowledgeTension]) -> [String: Int] {
+        var ranks: [String: Int] = [:]
+        for tension in tensions {
+            for id in tension.involvedClipIDs where ranks[id] == nil { ranks[id] = ranks.count }
+        }
+        return ranks
+    }
+
+    struct Scoped {
+        let visibleItems: [LibraryClipItem]
+        let visibleItemByID: [String: LibraryClipItem]
+        let sessionBundles: [LibrarySessionBundle]
+        var visibleTensions: [KnowledgeTension]
+    }
+
+    static func buildBase(hotCards: [RewindCard], libraryRecords: [SnippetRecord], activePlaces: [PlaceRecord],
+                          cachedDetails: [String: CardDetail], archivedClipIDs: Set<String>, now: Date) -> Corpus {
         let onlyActivePlaces = activePlaces.filter { !$0.archived }.sorted { $0.ref < $1.ref }
         let activePlaceByRef = Dictionary(uniqueKeysWithValues: onlyActivePlaces.map { ($0.ref, $0) })
 
@@ -205,26 +268,17 @@ public enum LibraryProjector {
             }
             return map
         }()
-        let tensionOrderedClipIDs: [String] = {
-            var ordered: [String] = []
-            var seen: Set<String> = []
-            for tension in graphAnalysis.tensions {
-                for clipID in tension.involvedClipIDs where seen.insert(clipID).inserted {
-                    ordered.append(clipID)
-                }
-            }
-            return ordered
-        }()
-        let tensionClipIDSet = Set(tensionOrderedClipIDs)
-        let tensionRankByID = Dictionary(uniqueKeysWithValues: tensionOrderedClipIDs.enumerated().map { ($1, $0) })
+        let tensionRankByID = tensionRanks(graphAnalysis.tensions)
+        let tensionClipIDSet = Set(tensionRankByID.keys)
 
+        let vocabulary = onlyActivePlaces.map(PlaceVocabulary.init)
         let allItems = baseItems.map { item -> LibraryClipItem in
             let suggestions: [SuggestedPlaceCandidate]
             if item.places.isEmpty && item.status != .synthesized {
                 suggestions = suggestPlaces(
                     for: item,
                     sessionPlaces: sessionPlacesByKey[item.sessionKey] ?? [],
-                    activePlaces: onlyActivePlaces,
+                    activePlaces: vocabulary,
                     activePlaceByRef: activePlaceByRef
                 )
             } else {
@@ -248,19 +302,45 @@ public enum LibraryProjector {
         )
         let remainingUnplacedCount = scopeCounts[.unplacedInbox] ?? 0
 
-        var scopedItems = allItems.filter { item in
+        // Tokens cannot contain whitespace. Joining just the metadata once preserves
+        // cross-field matches without rebuilding haystacks for every typed prefix.
+        var metadata: [String: String] = [:]
+        metadata.reserveCapacity(allItems.count)
+        for item in allItems {
+            var fields = [item.title, item.sessionTopic ?? "", item.contextSummary ?? "", item.sourceTitle, item.sourcePlatform]
+            fields += item.keywords
+            fields += item.customTags
+            for ref in item.places {
+                fields += [ref.tag, ref.slug.rawValue]
+                if let place = activePlaceByRef[ref] {
+                    fields.append(place.title)
+                    fields += place.aliases
+                }
+            }
+            metadata[item.id] = fields.joined(separator: "\n").lowercased()
+        }
+        return Corpus(now: now, allItems: allItems, itemsByID: Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) }),
+                      searchMetadata: metadata, graphAnalysis: graphAnalysis, highSeverityTensionCount: graphAnalysis.tensions.count { $0.severity == .high },
+                      hotEntryIDs: hotEntryIDs, tensionKindsByClipID: tensionKindsByClipID, tensionClipIDSet: tensionClipIDSet,
+                      tensionRankByID: tensionRankByID, scopeCounts: scopeCounts, remainingUnplacedCount: remainingUnplacedCount,
+                      activePlaceByRef: activePlaceByRef, effectiveContextsByID: effectiveContextsByID,
+                      effectiveNotesByID: effectiveNotesByID)
+    }
+
+    static func filter(_ base: Corpus, scope: LibraryScope, searchText: String) -> Scoped {
+        var scopedItems = base.allItems.filter { item in
             matchesScope(
                 item,
                 scope: scope,
-                hotEntryIDs: hotEntryIDs,
-                tensionClipIDs: tensionClipIDSet,
-                now: now
+                hotEntryIDs: base.hotEntryIDs,
+                tensionClipIDs: base.tensionClipIDSet,
+                now: base.now
             )
         }
         if scope == .tensions {
             scopedItems.sort { lhs, rhs in
-                let lhsRank = tensionRankByID[lhs.id] ?? Int.max
-                let rhsRank = tensionRankByID[rhs.id] ?? Int.max
+                let lhsRank = base.tensionRankByID[lhs.id] ?? Int.max
+                let rhsRank = base.tensionRankByID[rhs.id] ?? Int.max
                 if lhsRank != rhsRank { return lhsRank < rhsRank }
                 return lhs.createdAt > rhs.createdAt
             }
@@ -275,25 +355,46 @@ public enum LibraryProjector {
                 matchSearch(
                     item: item,
                     query: parsedQuery,
-                    context: effectiveContextsByID[item.id],
-                    notes: effectiveNotesByID[item.id] ?? [],
-                    tensionKinds: tensionKindsByClipID[item.id] ?? [],
-                    activePlaceByRef: activePlaceByRef
+                    context: base.effectiveContextsByID[item.id],
+                    notes: base.effectiveNotesByID[item.id] ?? [],
+                    tensionKinds: base.tensionKindsByClipID[item.id] ?? [],
+                    metadata: base.searchMetadata[item.id] ?? ""
                 )
             }
         }
 
-        let compareBench = buildCompareBench(from: allItems, requestedIDs: compareBenchClipIDs)
+        let sessionBundles = buildSessionBundles(
+            from: visibleItems,
+            contextsByID: base.effectiveContextsByID
+        )
+
+        let byID = Dictionary(uniqueKeysWithValues: visibleItems.map { ($0.id, $0) })
+        let visibleTensions: [KnowledgeTension]
+        if scope == .tensions && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            visibleTensions = base.graphAnalysis.tensions.filter { tension in
+                tension.involvedClipIDs.contains(where: { byID[$0] != nil })
+            }
+        } else {
+            visibleTensions = base.graphAnalysis.tensions
+        }
+        return Scoped(visibleItems: visibleItems, visibleItemByID: byID, sessionBundles: sessionBundles,
+                      visibleTensions: visibleTensions)
+    }
+
+    static func compose(_ base: Corpus, _ scoped: Scoped, cachedDetails: [String: CardDetail],
+                        detailStates: [String: CardDetailLoadState], focusedClipID: String?,
+                        triagedInSessionCount: Int, compareBenchClipIDs: [String]) -> LibraryWorkspaceProjection {
+        let compareBench = buildCompareBench(from: base.itemsByID, requestedIDs: compareBenchClipIDs)
 
         let inspectedItem: LibraryClipItem?
-        if let focusedClipID, let matched = visibleItems.first(where: { $0.id == focusedClipID }) {
+        if let focusedClipID, let matched = scoped.visibleItemByID[focusedClipID] {
             inspectedItem = matched
         } else if compareBench.isActive,
                   let focusedClipID,
-                  let matched = allItems.first(where: { $0.id == focusedClipID }) {
+                  let matched = base.itemsByID[focusedClipID] {
             inspectedItem = matched
         } else {
-            inspectedItem = visibleItems.first
+            inspectedItem = scoped.visibleItems.first
         }
 
         let inspectedDetailState: CardDetailLoadState
@@ -302,11 +403,11 @@ public enum LibraryProjector {
                 inspectedDetailState = explicit
             } else if let cached = cachedDetails[inspectedItem.id] {
                 inspectedDetailState = .loaded(cached)
-            } else if effectiveContextsByID[inspectedItem.id] != nil || !(effectiveNotesByID[inspectedItem.id] ?? []).isEmpty {
+            } else if base.effectiveContextsByID[inspectedItem.id] != nil || !(base.effectiveNotesByID[inspectedItem.id] ?? []).isEmpty {
                 inspectedDetailState = .loaded(
                     CardDetail(
-                        context: effectiveContextsByID[inspectedItem.id],
-                        notes: effectiveNotesByID[inspectedItem.id] ?? [],
+                        context: base.effectiveContextsByID[inspectedItem.id],
+                        notes: base.effectiveNotesByID[inspectedItem.id] ?? [],
                         isCompleteFromServer: false
                     )
                 )
@@ -327,58 +428,41 @@ public enum LibraryProjector {
             if targetRefs.isEmpty {
                 relatedPlaceItems = []
             } else {
-                relatedPlaceItems = Array(
-                    allItems
-                        .filter { candidate in
-                            candidate.id != inspectedItem.id
-                                && candidate.places.contains(where: { targetRefs.contains($0) })
-                        }
-                        .prefix(4)
-                )
+                var related: [LibraryClipItem] = []
+                for candidate in base.allItems where candidate.id != inspectedItem.id {
+                    if candidate.places.contains(where: targetRefs.contains) {
+                        related.append(candidate)
+                        if related.count == 4 { break }
+                    }
+                }
+                relatedPlaceItems = related
             }
         } else {
             relatedPlaceItems = []
         }
 
-        let sessionBundles = buildSessionBundles(
-            from: visibleItems,
-            contextsByID: effectiveContextsByID
-        )
-
-        let visibleIDSet = Set(visibleItems.map(\.id))
-        let visibleTensions: [KnowledgeTension]
-        if scope == .tensions && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            visibleTensions = graphAnalysis.tensions.filter { tension in
-                tension.involvedClipIDs.contains(where: { visibleIDSet.contains($0) })
-            }
-        } else {
-            visibleTensions = graphAnalysis.tensions
-        }
-        let highSeverityTensionCount = graphAnalysis.tensions.filter { $0.severity == .high }.count
-
         return LibraryWorkspaceProjection(
-            visibleItems: visibleItems,
-            sessionBundles: sessionBundles,
+            visibleItems: scoped.visibleItems,
+            sessionBundles: scoped.sessionBundles,
             inspectedItem: inspectedItem,
             inspectedDetailState: inspectedDetailState,
             relatedPlaceItems: relatedPlaceItems,
-            tensions: visibleTensions,
-            highSeverityTensionCount: highSeverityTensionCount,
+            tensions: scoped.visibleTensions,
+            highSeverityTensionCount: base.highSeverityTensionCount,
             triageProgress: TriageProgressSnapshot(
-                remainingUnplacedCount: remainingUnplacedCount,
+                remainingUnplacedCount: base.remainingUnplacedCount,
                 triagedInSessionCount: triagedInSessionCount
             ),
-            scopeCounts: scopeCounts,
+            scopeCounts: base.scopeCounts,
             compareBench: compareBench
         )
     }
 
     private static func buildCompareBench(
-        from allItems: [LibraryClipItem],
+        from itemsByID: [String: LibraryClipItem],
         requestedIDs: [String]
     ) -> LibraryCompareBenchProjection {
         guard !requestedIDs.isEmpty else { return .empty }
-        let itemsByID = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
         var seen: Set<String> = []
         var benchItems: [LibraryClipItem] = []
         for id in requestedIDs {
@@ -624,13 +708,7 @@ public enum LibraryProjector {
     }
 
     private static func utcDayBucket(_ date: Date) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
-        let year = components.year ?? 1970
-        let month = components.month ?? 1
-        let day = components.day ?? 1
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        String(Int64(floor(date.timeIntervalSince1970 / 86_400)))
     }
 
     private static func collapseSingleLine(_ raw: String?, maxChars: Int) -> String? {
@@ -646,72 +724,57 @@ public enum LibraryProjector {
     }
 
     private static func extractCodePreview(from verbatimMarkdown: String) -> (String, Bool) {
-        let normalized = verbatimMarkdown
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-
-        var fenceStartIndex: Int?
-        for (idx, line) in lines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        var rest = verbatimMarkdown[...]
+        var lines: [Substring] = []
+        var codeLines = 0
+        var fenced = false
+        var code: [Substring] = []
+        while !rest.isEmpty {
+            let end = rest.firstIndex { $0 == "\n" || $0 == "\r" || $0 == "\r\n" } ?? rest.endIndex
+            let line = rest[..<end]
+            rest = rest[end...].dropFirst()
+            let trimmed = line.drop(while: \.isWhitespace)
             if trimmed.hasPrefix("```") {
-                fenceStartIndex = idx
-                break
+                if fenced { break }
+                fenced = true
+                continue
             }
-        }
-
-        if let start = fenceStartIndex {
-            var codeLines: [String] = []
-            for line in lines.dropFirst(start + 1) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("```") {
-                    break
-                }
-                if !trimmed.isEmpty {
-                    codeLines.append(line)
-                    if codeLines.count == 5 {
-                        break
-                    }
-                }
-            }
-            if !codeLines.isEmpty {
-                return (codeLines.joined(separator: "\n"), true)
-            }
-        }
-
-        let codeKeywordPrefixes = [
-            "func ", "struct ", "class ", "let ", "const ", "def ", "import ", "return "
-        ]
-        var codeLikeCount = 0
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
-            if line.hasPrefix("  ") || line.hasPrefix("\t")
-                || codeKeywordPrefixes.contains(where: { trimmed.hasPrefix($0) }) {
-                codeLikeCount += 1
+            if fenced {
+                code.append(line)
+                if code.count == 5 { break }
+                continue
             }
+            lines.append(line)
+            if line.hasPrefix("  ") || line.hasPrefix("\t") ||
+                codePrefixes.contains(where: { trimmed.hasPrefix($0) }) { codeLines += 1 }
+            if lines.count == (codeLines >= 2 ? 5 : 4) { break }
         }
+        if !code.isEmpty { return (code.joined(separator: "\n"), true) }
+        if codeLines >= 2 { return (lines.joined(separator: "\n"), true) }
+        return (lines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n"), false)
+    }
 
-        if codeLikeCount >= 2 {
-            let preview = Array(
-                lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(5)
-            ).joined(separator: "\n")
-            return (preview, true)
-        }
+    private static let codePrefixes = ["func ", "struct ", "class ", "let ", "const ", "def ", "import ", "return "]
 
-        let proseLines = Array(
-            lines
-                .map { $0.trimmingCharacters(in: .whitespaces) }
+    private struct PlaceVocabulary {
+        let place: PlaceRecord
+        let needles: [String]
+        let fields: [String]
+
+        init(_ place: PlaceRecord) {
+            self.place = place
+            fields = place.lowercasedSearchFields
+            needles = ([place.title, place.ref.slug.rawValue] + place.aliases)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                 .filter { !$0.isEmpty }
-                .prefix(4)
-        )
-        return (proseLines.joined(separator: "\n"), false)
+        }
     }
 
     private static func suggestPlaces(
         for item: LibraryClipItem,
         sessionPlaces: [PlaceRef],
-        activePlaces: [PlaceRecord],
+        activePlaces: [PlaceVocabulary],
         activePlaceByRef: [PlaceRef: PlaceRecord]
     ) -> [SuggestedPlaceCandidate] {
         var candidates: [SuggestedPlaceCandidate] = []
@@ -736,23 +799,14 @@ public enum LibraryProjector {
 
         let keywordTokens = (item.keywords + [item.title, item.sessionTopic ?? ""])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.count >= 2 }
+            .filter { $0.count >= 2 }.map { $0.lowercased() }
 
-        for place in activePlaces {
+        for entry in activePlaces {
+            let place = entry.place
             guard !seenRefs.contains(place.ref) else { continue }
-            let needles = ([place.title, place.ref.slug.rawValue] + place.aliases)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-
-            let directSubstringMatch = needles.contains(where: { haystack.contains($0) })
-            let fuzzyTokenMatch = keywordTokens.contains { token in
-                if let score = place.fuzzyScore(token), score <= .substring {
-                    return true
-                }
-                return false
-            }
-
-            if directSubstringMatch || fuzzyTokenMatch {
+            // Only prefix and substring ranks qualify. Subsequence scoring cannot add a match.
+            if entry.needles.contains(where: { haystack.contains($0) }) ||
+                keywordTokens.contains(where: { token in entry.fields.contains { $0.contains(token) } }) {
                 seenRefs.insert(place.ref)
                 candidates.append(SuggestedPlaceCandidate(place: place, reason: .keywordAlias))
                 if candidates.count == 2 {
@@ -874,13 +928,15 @@ public enum LibraryProjector {
         }
     }
 
+    private static let searchSlots: [SearchHitSlot] = [.metadata, .verbatimBody, .promptContext, .agentNote]
+
     private static func matchSearch(
         item: LibraryClipItem,
         query: ParsedLibraryQuery,
         context: CaptureContext?,
         notes: [SnippetNote],
         tensionKinds: Set<KnowledgeTensionKind>,
-        activePlaceByRef: [PlaceRef: PlaceRecord]
+        metadata: String
     ) -> LibraryClipItem? {
         if query.hasInvalidStatusFilter || query.hasInvalidRoleFilter || query.hasInvalidTensionFilter {
             return nil
@@ -927,68 +983,35 @@ public enum LibraryProjector {
 
         let terms = query.freeTextTerms
         guard !terms.isEmpty else {
-            return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: nil)
+            return item
         }
 
-        let placeStrings = item.places.flatMap { ref -> [String] in
-            var values = [ref.tag, ref.slug.rawValue]
-            if let record = activePlaceByRef[ref] {
-                values.append(record.title)
-                values.append(contentsOf: record.aliases)
-            }
-            return values
+        func contains(_ field: String?, _ term: String) -> Bool {
+            guard let field, !field.isEmpty,
+                  let match = field.range(of: term, options: .caseInsensitive) else { return false }
+            // Case folding can expand characters (e.g. sharp s), unlike the original lowercasing.
+            if field[match] == term[...] { return true }
+            if field[match].utf8.allSatisfy({ $0 < 128 }) && term.utf8.allSatisfy({ $0 < 128 }) { return true }
+            return field.lowercased().contains(term)
         }
-        let metadataHaystack = (
-            [
-                item.title,
-                item.sessionTopic ?? "",
-                item.contextSummary ?? "",
-                item.sourceTitle,
-                item.sourcePlatform
-            ]
-            + item.keywords
-            + item.customTags
-            + placeStrings
-        ).joined(separator: "\n").lowercased()
-
-        let verbatimHaystack = item.verbatimMarkdown.lowercased()
-
-        let promptContextHaystack: String = {
-            guard let context else { return "" }
-            var parts = [context.prompt, context.sessionTitle]
-            if let opening = context.sessionOpening {
-                parts.append(opening)
-            }
-            if let lead = context.pageLead {
-                parts.append(lead)
-            }
-            parts.append(contentsOf: context.recentTurns.map(\.text))
-            return parts.joined(separator: "\n").lowercased()
-        }()
-
-        let agentNoteHaystack = notes.map(\.content).joined(separator: "\n").lowercased()
-
-        let slots: [(SearchHitSlot, String)] = [
-            (.metadata, metadataHaystack),
-            (.verbatimBody, verbatimHaystack),
-            (.promptContext, promptContextHaystack),
-            (.agentNote, agentNoteHaystack)
-        ]
-
-        for (slot, haystack) in slots {
-            if terms.allSatisfy({ haystack.contains($0) }) {
-                return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: slot)
+        func matches(_ slot: SearchHitSlot, _ term: String) -> Bool {
+            switch slot {
+            case .metadata: return metadata.contains(term)
+            case .verbatimBody: return contains(item.verbatimMarkdown, term)
+            case .promptContext:
+                guard let context else { return false }
+                return contains(context.prompt, term) || contains(context.sessionTitle, term)
+                    || contains(context.sessionOpening, term) || contains(context.pageLead, term)
+                    || context.recentTurns.contains { contains($0.text, term) }
+            case .agentNote: return notes.contains { contains($0.content, term) }
             }
         }
-
-        let combinedHaystack = slots.map(\.1).joined(separator: "\n")
-        guard terms.allSatisfy({ combinedHaystack.contains($0) }) else {
-            return nil
-        }
-        let fallbackSlot = slots.first(where: { _, haystack in
-            terms.contains(where: { haystack.contains($0) })
-        })?.0 ?? .metadata
-        return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: fallbackSlot)
+        let slots = searchSlots
+        let hit = slots.first { slot in terms.allSatisfy { matches(slot, $0) } }
+        if let hit { return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: hit) }
+        guard terms.count > 1, terms.allSatisfy({ term in slots.contains { matches($0, term) } }) else { return nil }
+        let first = slots.first { slot in terms.contains { matches(slot, $0) } }
+        return withProjectionDetails(item, suggestedPlaces: item.suggestedPlaces, hitSlot: first)
     }
 
     private static func buildSessionBundles(

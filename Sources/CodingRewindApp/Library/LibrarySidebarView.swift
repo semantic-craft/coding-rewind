@@ -4,6 +4,14 @@ import AppKit
 import CodingRewindCore
 
 final class LibrarySidebarView: RewindView {
+    private struct Input: Equatable {
+        let language: AppLanguage
+        let scope: LibraryScope
+        let counts: [LibraryScope: Int]
+        let warnings: Int
+        let places: [PlaceRecord]
+    }
+    private var previous: Input?
     private let rows = NSStackView.column(spacing: 5)
 
     func update(_ context: LibraryContext) {
@@ -13,6 +21,10 @@ final class LibrarySidebarView: RewindView {
         }
         let c = context.coordinator
         let lang = c.language
+        let input = Input(language: lang, scope: c.libraryScope, counts: context.projection.scopeCounts,
+                          warnings: context.projection.highSeverityTensionCount, places: c.places)
+        guard !LibraryRendering.windowed || input != previous else { return }
+        previous = input
         rows.clearRows()
         func add(_ scope: LibraryScope, id: String) {
             let title = AppStrings.libraryScopeTitle(scope, placeTitle: c.placeTitle(for:), in: lang)

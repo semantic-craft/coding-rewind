@@ -2,6 +2,7 @@
 
 @testable import CodingRewindCore
 import Foundation
+import Observation
 import os
 import Testing
 
@@ -78,9 +79,114 @@ private struct LibraryFixedCapturer: SelectionCapturing {
 struct LibraryProjectorTests {
     private func makeTestDir() throws -> URL {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".build/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
+            .appendingPathComponent(".test-data/test-library-\(UUID().uuidString.lowercased())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
+    }
+
+    @Test @MainActor
+    func projectionLayersAndDynamicRollback() throws {
+        let dir = try makeTestDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let c = try AppCoordinator(paths: StoragePaths(dataDirectoryURL: dir),
+            environment: [StoragePaths.qaEnvironmentKey: "1"],
+            capturer: LibraryFixedCapturer(selection: .init(text: "x", bundleIdentifier: "com.apple.Notes", appName: "Notes")),
+            language: .en)
+        let now = Date()
+        let ref = try #require(PlaceRef(tag: "project/rewind"))
+        c.places = [PlaceRecord(ref: ref, title: "Rewind", aliases: ["Tape"])]
+        let records = (0..<8).map { i in
+            SnippetRecord(id: "clip-\(i)", status: .ready, sourcePlatform: "chatgpt", title: "Item \(i)",
+                          sourceTitle: "ChatGPT", verbatimText: "Swift\r\n two\rthree\nfour\nfive",
+                          createdAt: now.addingTimeInterval(-Double(i)), dataOrigin: .remote,
+                          tags: i == 0 ? [SnippetRole.question.tag] : [ref.tag])
+        }
+        c.libraryRecords = records
+        c.cards = [LibraryProjector.synthesizeRewindCard(from: records[1])]
+        let id = records[0].id
+        func verify() {
+            let direct = LibraryProjector.project(hotCards: c.cards, libraryRecords: c.libraryRecords ?? [],
+                activePlaces: c.activePlaces, cachedDetails: c.cachedCardDetails, detailStates: c.cardDetailStates,
+                scope: c.libraryScope, searchText: c.librarySearchText, focusedClipID: c.libraryFocusedClipID,
+                triagedInSessionCount: c.triagedInSessionCount, archivedClipIDs: c.archivedClipIDs,
+                compareBenchClipIDs: c.libraryCompareBenchClipIDs)
+            #expect(c.libraryProjection == direct)
+        }
+        verify()
+        let baseline = c.libraryBaseProjectionComputeCount
+        #expect(c.libraryProjection.tensions.contains { $0.kind == .openQuestion })
+        #expect(c.libraryProjection.visibleItems.first?.codePreviewLines == "Swift\ntwo\nthree\nfour")
+        let detailChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = c.libraryProjection
+        } onChange: {
+            detailChanged.withLock { $0 = true }
+        }
+        c.cardDetailStates[id] = .loading(partial: nil)
+        #expect(detailChanged.withLock { $0 })
+        verify()
+        c.libraryFocusedClipID = records[2].id
+        verify()
+        for query in ["s", "sw", "swift", "tape swift", ""] {
+            c.librarySearchText = query
+            verify()
+        }
+        c.libraryCompareBenchClipIDs = [records[2].id, id]
+        c.triagedInSessionCount = 2
+        for scope in [LibraryScope.tensions, .place(ref), .all] {
+            c.libraryScope = scope
+            verify()
+        }
+        #expect(c.libraryBaseProjectionComputeCount == baseline)
+        let note = SnippetNote(id: "n", author: "agent", content: "Answer", createdAt: now)
+        let detail = CardDetail(context: nil, notes: [note], isCompleteFromServer: true)
+        c.cachedCardDetails[id] = detail
+        c.cardDetailStates[id] = .loaded(detail)
+        verify()
+        #expect(!c.libraryProjection.tensions.contains { $0.kind == .openQuestion })
+        #expect(c.libraryBaseProjectionComputeCount == baseline + 1)
+        c.cachedCardDetails[records[1].id] = detail
+        verify()
+        c.librarySearchText = "Answer"
+        verify()
+        #expect(c.libraryProjection.visibleItems.count == 2)
+        c.librarySearchText = ""
+        c.libraryFocusedClipID = id
+        c.cachedCardDetails[id] = CardDetail(context: CaptureContext(sessionTitle: "Meeting", sessionID: "session",
+            lead: .sessionOpening("Opening"), prompt: "Next step"), notes: [note], isCompleteFromServer: true)
+        verify()
+        #expect(c.libraryProjection.inspectedItem?.precedingPromptEyebrow == "Next step")
+        #expect(c.libraryProjection.sessionBundles.first?.sessionTitle == "Meeting")
+        #expect(c.libraryProjection.sessionBundles.first?.sessionOpening == "Opening")
+        c.hudSection = .allHistory
+        c.checkedCardIDs = [id, records[1].id, records[3].id]
+        #expect(c.filteredCards.count == 8)
+        let deletionChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = c.filteredCards
+        } onChange: {
+            deletionChanged.withLock { $0 = true }
+        }
+        c.deletedClipIDs.insert(records[3].id)
+        #expect(deletionChanged.withLock { $0 })
+        let cards = c.filteredCards
+        #expect(cards.count == 7)
+        #expect(c.checkedActionableCardIDs == [records[1].id, id])
+        let flag = "CODING_REWIND_NO_PROJECTION_SPLIT_CACHE"
+        let saved = ProcessInfo.processInfo.environment[flag]
+        defer { if let saved { setenv(flag, saved, 1) } else { unsetenv(flag) } }
+        setenv(flag, "1", 1)
+        verify()
+        #expect(c.filteredCards == cards)
+        #expect(c.checkedActionableCardIDs == [records[1].id, id])
+        #expect(c.cachedBase == nil && c.cachedScope == nil && c.hudCache.filtered == nil)
+        c.cachedCardDetails.removeAll()
+        c.deletedClipIDs.removeAll()
+        unsetenv(flag)
+        verify()
+        #expect(c.libraryProjection.tensions.contains { $0.kind == .openQuestion })
+        #expect(c.filteredCards.count == 8)
+        #expect(c.checkedActionableCardIDs == [records[1].id, id, records[3].id])
     }
 
     private func makeClient() -> MemosClient {

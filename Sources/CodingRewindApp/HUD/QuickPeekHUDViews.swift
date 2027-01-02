@@ -488,10 +488,37 @@ public final class QuickPeekHUDRootView: NSView {
     private typealias ID = AXID.HUD
     private let column = NSStackView.column(spacing: 6)
     fileprivate let search = RewindField()
+    private struct ControlsInput: Equatable {
+        let language: AppLanguage
+        let section: HUDSection
+        let places: [PlaceRecord]
+        let recordsRevision: UInt64
+        let creating, searching: Bool
+        let resultCount: Int
+    }
+    private var toolbarView: (language: AppLanguage, hint: String, help: String, view: NSView)?
+    private var lastControls: ControlsInput?
+    private var statusButtons: (language: AppLanguage, filter: StatusFilter, view: NSView)?
     private let searchRow = NSStackView.row()
     private let sections = HUDSectionBar()
     private let left = NSStackView.column(spacing: 5)
     private let right = RewindView()
+    private let cardViewport = LibraryVirtualizedScrollView<String, RewindCard>(estimate: 112, spacing: 6, inset: 2)
+    private let recordViewport = LibraryVirtualizedScrollView<String, SnippetRecord>(estimate: 98, spacing: 6, inset: 2)
+    private var previousCards: [RewindCard]?
+    private var previousRecords: [SnippetRecord]?
+    private struct FooterInput: Equatable {
+        let language: AppLanguage
+        let host: ConversationHost
+        let action: String
+        let checked: Int
+        let actionable, locked, launching, mutating, active, archive, unarchived, unconfirmed: Bool
+        let pending: PendingDeleteConfirmation?
+    }
+    private var lastFooter: FooterInput?
+    private var footerViews: [NSView] = []
+    private var listLanguage: AppLanguage?
+    private var listPlaces: [PlaceRecord] = []
     private let list = NSStackView.column(spacing: 6)
     private lazy var scroll = NSScrollView.scrolling(list.padded(2))
     private lazy var panes = NSStackView.panes([left.sized(width: 300), right])
@@ -565,13 +592,17 @@ public final class QuickPeekHUDRootView: NSView {
 
     private func toolbar() -> NSView {
         let command = onCommand
+        let hint = shortcuts.hint(for: .captureSelection)
+        let help = shortcuts.instruction(for: .captureSelection)
+        if LibraryRendering.windowed, let cached = toolbarView,
+           cached.language == lang, cached.hint == hint, cached.help == help { return cached.view }
         let title = ShortcutAction.captureSelection.title(in: lang)
-        let capture = RewindButton(title + "  " + shortcuts.hint(for: .captureSelection), id: ID.capture,
-                                   role: .secondary, symbol: "plus.viewfinder", help: shortcuts.instruction(for: .captureSelection)) {
+        let capture = RewindButton(title + "  " + hint, id: ID.capture,
+                                   role: .secondary, symbol: "plus.viewfinder", help: help) {
             command(.captureSelection)
         }
         capture.setAccessibilityLabel(title)
-        return NSStackView.row([
+        let row = NSStackView.row([
             RewindUI.symbol("clock.arrow.circlepath"), RewindUI.label("Coding Rewind", size: 13.5, weight: .semibold),
             NSView.spring(), capture,
             RewindUI.icon("arrow.clockwise", AppStrings.syncNow(in: lang), ID.refresh,
@@ -581,26 +612,34 @@ public final class QuickPeekHUDRootView: NSView {
             RewindUI.icon("xmark", AppStrings.closeHUDLabel(in: lang), ID.close,
                           help: AppStrings.closeHUDHelp(in: lang), action: onClose)
         ], spacing: 9)
+        toolbarView = (lang, hint, help, row)
+        return row
     }
 
     private func controls() -> [NSView] {
         let c = coordinator
-        search.configure(AppStrings.paletteSearchPlaceholder(in: lang), id: ID.search,
-                         label: AppStrings.searchAccessibilityLabel(in: lang))
-        search.font = .systemFont(ofSize: 13)
-        search.reflect(c.searchText)
-        var tools: [NSView] = [RewindUI.symbol("magnifyingglass"), search]
-        if c.isHUDSearching {
-            tools.append(RewindUI.caption(AppStrings.paletteSearchAllHistoryBadge(count: c.filteredCards.count, in: lang)))
-            tools.append(RewindUI.icon("xmark.circle.fill", AppStrings.paletteSearchClearLabel(in: lang),
-                                       ID.searchClear) { c.applyFilter(.searchHUD("")) })
-        } else { tools.append(RewindUI.caption("⌘K")) }
-        searchRow.display(tools)
         let model = focusModel
-        sections.update(coordinator: c, language: lang, isCreatingPlace: model.isShowingCreatePlace) { [onRequestKeyFocus] in
-            c.closePlacePicker()
-            model.isShowingCreatePlace.toggle()
-            if model.isShowingCreatePlace { onRequestKeyFocus() }
+        let input = ControlsInput(language: lang, section: c.hudSection, places: c.places,
+            recordsRevision: c.libraryRecordsProjectionRevision, creating: model.isShowingCreatePlace, searching: c.isHUDSearching,
+            resultCount: c.isHUDSearching ? c.filteredCards.count : 0)
+        search.reflect(c.searchText)
+        if !LibraryRendering.windowed || input != lastControls {
+            lastControls = input
+            search.configure(AppStrings.paletteSearchPlaceholder(in: lang), id: ID.search,
+                             label: AppStrings.searchAccessibilityLabel(in: lang))
+            search.font = .systemFont(ofSize: 13)
+            var tools: [NSView] = [RewindUI.symbol("magnifyingglass"), search]
+            if c.isHUDSearching {
+                tools.append(RewindUI.caption(AppStrings.paletteSearchAllHistoryBadge(count: c.filteredCards.count, in: lang)))
+                tools.append(RewindUI.icon("xmark.circle.fill", AppStrings.paletteSearchClearLabel(in: lang),
+                                           ID.searchClear) { c.applyFilter(.searchHUD("")) })
+            } else { tools.append(RewindUI.caption("⌘K")) }
+            searchRow.display(tools)
+            sections.update(coordinator: c, language: lang, isCreatingPlace: model.isShowingCreatePlace) { [onRequestKeyFocus] in
+                c.closePlacePicker()
+                model.isShowingCreatePlace.toggle()
+                if model.isShowingCreatePlace { onRequestKeyFocus() }
+            }
         }
         var rows: [NSView] = [searchRow, sections]
         if model.isShowingCreatePlace {
@@ -623,18 +662,54 @@ public final class QuickPeekHUDRootView: NSView {
         var headers: [NSView] = []
         let target: String?
         var focused: NSView?
+        let windowed = LibraryRendering.windowed
+        let reset = listLanguage != lang || listPlaces != c.places
+        listLanguage = lang
+        listPlaces = c.places
+        _ = c.lockedConversationCardIDs.count
+        _ = c.isMutatingCards
+        _ = c.pendingDeleteConfirmation
+        _ = c.inspectedCardID
+        if !windowed {
+            previousCards = nil
+            previousRecords = nil
+        }
         list.clearRows()
         if c.isHUDSearching || c.hudSection == .hot || c.hudSection == .allHistory {
-            let filters = NSStackView.row()
-            for filter in StatusFilter.allCases {
-                let button = RewindButton(filter.label(in: lang), id: ID.filter(filter)) { c.applyFilter(.status(filter)) }
-                button.select(c.statusFilter == filter)
-                button.contentTintColor = c.statusFilter == filter ? .controlAccentColor : .secondaryLabelColor
-                filters.addArrangedSubview(button)
+            if windowed, let cached = statusButtons, cached.language == lang, cached.filter == c.statusFilter {
+                headers.append(cached.view)
+            } else {
+                let filters = NSStackView.row()
+                for filter in StatusFilter.allCases {
+                    let button = RewindButton(filter.label(in: lang), id: ID.filter(filter)) { c.applyFilter(.status(filter)) }
+                    button.select(c.statusFilter == filter)
+                    button.contentTintColor = c.statusFilter == filter ? .controlAccentColor : .secondaryLabelColor
+                    filters.addArrangedSubview(button)
+                }
+                filters.addArrangedSubview(NSView.spring())
+                headers.append(filters)
+                statusButtons = (lang, c.statusFilter, filters)
             }
-            filters.addArrangedSubview(NSView.spring())
-            headers.append(filters)
             target = activeInspectorCard?.id
+            let cards = c.filteredCards
+            if windowed && !cards.isEmpty {
+                let changed = previousCards != cards || reset || cardViewport.superview == nil
+                if changed {
+                    cardViewport.setItems(cards, key: \.id, reset: reset || previousCards == nil) { [weak self] card in
+                        guard let self else { return NSView() }
+                        return self.cardRow(card, isFocused: card.id == self.activeInspectorCard?.id)
+                    }
+                    previousCards = cards
+                    previousRecords = nil
+                }
+                cardViewport.updateInteractionState { view, _ in
+                    (view as? ClipSurface)?.updateInteractionState?(target)
+                }
+                left.display(headers + [cardViewport])
+                if let target, changed || focusedID != target { cardViewport.scrollToSlot(target) }
+                focusedID = target
+                return
+            }
             if c.filteredCards.isEmpty { list.appendRow(emptyState()) }
             for card in c.filteredCards {
                 let row = cardRow(card, isFocused: card.id == target)
@@ -649,6 +724,33 @@ public final class QuickPeekHUDRootView: NSView {
                 ]))
             }
             target = c.placeTargetID
+            let records = c.browseRecords
+            if windowed && !records.isEmpty {
+                let changed = previousRecords != records || reset || recordViewport.superview == nil
+                if changed {
+                    recordViewport.setItems(records, key: \.id, reset: reset || previousRecords == nil) { record in
+                        let row = HUDRecordRowView()
+                        row.update(record: record, isFocused: record.id == c.placeTargetID, placeTitle: c.placeTitle(for:),
+                                   language: c.language, onFocus: { c.focusHUDCard(id: record.id) },
+                                   onRemovePlace: { ref in Task { await c.removePlace(ref, from: record.id) } })
+                        return row
+                    }
+                    previousRecords = records
+                    previousCards = nil
+                }
+                recordViewport.updateInteractionState { view, record in
+                    let selected = record.id == target
+                    guard view.isAccessibilitySelected() != selected else { return }
+                    view.setAccessibilitySelected(selected)
+                    let box = view.subviews.first as? NSBox
+                    box?.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.1) : .controlBackgroundColor
+                    box?.borderColor = selected ? .controlAccentColor : .controlBackgroundColor.withAlphaComponent(0.1)
+                }
+                left.display(headers + [recordViewport])
+                if let target, changed || focusedID != target { recordViewport.scrollToSlot(target) }
+                focusedID = target
+                return
+            }
             if c.browseRecords.isEmpty { list.appendRow(RewindUI.label(AppStrings.browseEmpty(c.hudSection, in: lang), lines: 0)) }
             for record in c.browseRecords {
                 let row = HUDRecordRowView()
@@ -659,6 +761,8 @@ public final class QuickPeekHUDRootView: NSView {
                 if record.id == target { focused = row }
             }
         }
+        previousCards = nil
+        previousRecords = nil
         left.display(headers + [scroll])
         if focusedID != target, let focused {
             DispatchQueue.main.async { [weak focused] in
@@ -724,6 +828,14 @@ public final class QuickPeekHUDRootView: NSView {
     private func footer() -> [NSView] {
         let c = coordinator
         let host = c.effectiveConversationHost
+        let ids = c.checkedActionableCardIDs
+        let input = FooterInput(language: lang, host: host, action: c.conversationActionTitle,
+            checked: c.checkedCardIDs.count, actionable: !ids.isEmpty, locked: ids.contains(where: c.isCardLocked),
+            launching: c.isLaunchingConversation, mutating: c.isMutatingCards, active: c.activeConversationHost != nil,
+            archive: c.markSynthesizedOnLaunch, unarchived: c.canEndUnarchivedConversation,
+            unconfirmed: c.canEndUnconfirmedConversation, pending: c.pendingDeleteConfirmation)
+        if LibraryRendering.windowed && lastFooter == input { return footerViews }
+        lastFooter = input
         var rows: [NSView] = []
         if c.canEndUnarchivedConversation {
             rows.append(RewindButton(AppStrings.keepClipsSkipArchiveButton(in: lang), id: ID.handoffSkipArchive,
@@ -745,7 +857,6 @@ public final class QuickPeekHUDRootView: NSView {
             .enabled(!c.isLaunchingConversation)
         toggle.setAccessibilityHelp(AppStrings.archiveOnLaunchHelp(for: host, in: lang))
         let row = NSStackView.row([RewindUI.caption(AppStrings.selectedCountText(count: count, in: lang)), toggle])
-        let ids = c.checkedActionableCardIDs
         if !ids.isEmpty {
             let enabled = !c.isMutatingCards && !ids.contains(where: c.isCardLocked)
             row.addArrangedSubview(RewindButton(AppStrings.archiveSelectedShortButton(in: lang), id: ID.archiveSelected,
@@ -770,24 +881,16 @@ public final class QuickPeekHUDRootView: NSView {
         launch.setAccessibilityValue(AXID.SemanticValue.hudLaunch(enabled: enabled, selectedCount: count, host: host))
         row.addArrangedSubview(launch.enabled(enabled))
         rows += [RewindUI.divider(), row, RewindUI.caption(AppStrings.paletteShortcutBarHint(in: lang)).identified(ID.shortcutBar)]
+        footerViews = rows
         return rows
     }
 
     private func cardRow(_ card: RewindCard, isFocused: Bool) -> NSView {
-        let selection = coordinator.selection(for: card.id)
-        let checked = selection.checked
-        let isInspected = coordinator.inspectedCardID == card.id || isFocused
-        let isLocked = selection.locked
-        let isPendingDelete = selection.pendingDeletion
         let coordinator = self.coordinator
         return HUDCardRowView(
             card: card,
-            isChecked: checked,
+            coordinator: coordinator,
             isFocused: isFocused,
-            isInspected: isInspected,
-            isLocked: isLocked,
-            isMutating: coordinator.isMutatingCards,
-            isPendingDelete: isPendingDelete,
             language: lang,
             actions: HUDCardRowActions(
                 host: .live(coordinator: coordinator),
@@ -837,36 +940,31 @@ private struct HUDCardRowActions {
 @MainActor
 private struct HUDCardRowView {
     let card: RewindCard
-    let isChecked: Bool
+    let coordinator: AppCoordinator
     let isFocused: Bool
-    let isInspected: Bool
-    let isLocked: Bool
-    let isMutating: Bool
-    let isPendingDelete: Bool
     let language: AppLanguage
     let actions: HUDCardRowActions
 
     func makeView() -> NSView {
         typealias ID = AXID.HUD
-        let toggle = RewindButton("", symbol: isChecked ? "checkmark.square.fill" : "square", action: actions.toggleSelect)
+        let toggle = RewindButton("", action: actions.toggleSelect)
         toggle.imagePosition = .imageOnly
-        toggle.setAccessibilitySelected(isChecked)
-        let header = NSStackView.row([toggle, RewindUI.symbol("circle.fill", size: 5, color: card.status == .ready ? .systemGreen : .systemOrange),
-                                      RewindUI.caption("#" + card.sourcePlatform)], spacing: 4)
-        if card.isOfflinePending { header.addArrangedSubview(RewindUI.label(AppStrings.pendingSyncBadge(in: language), size: 9, color: .systemOrange)) }
-        header.addArrangedSubview(NSView.spring())
+        let windowed = LibraryRendering.windowed
+        var header: [NSView] = [toggle, RewindUI.symbol("circle.fill", size: 5, color: card.status == .ready ? .systemGreen : .systemOrange),
+                                      RewindUI.caption("#" + card.sourcePlatform)]
+        if card.isOfflinePending { header.append(RewindUI.label(AppStrings.pendingSyncBadge(in: language), size: 9, color: .systemOrange)) }
+        header.append(NSView.spring())
         let preview = RewindButton(AppStrings.contextPreviewButton(in: language), id: ID.cardPreview(card.id),
-                                   help: AppStrings.contextPreviewHelp(isInspected: isInspected, in: language), action: actions.togglePreview)
-        preview.select(isInspected)
-        preview.contentTintColor = isInspected ? .controlAccentColor : .secondaryLabelColor
-        header.addArrangedSubview(preview)
+                                   action: actions.togglePreview)
+        header.append(preview)
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(RewindMenuItem(AppStrings.toggleContextMenu(isInspected: isInspected, in: language), action: actions.togglePreview))
+        let previewItem = RewindMenuItem("", action: actions.togglePreview)
+        menu.addItem(previewItem)
         menu.addItem(RewindMenuItem(AppStrings.copyClipTextMenu(in: language), action: actions.copyText))
         if let locator = card.sourceLocator {
             let title = AppStrings.sourceActionButton(for: locator, in: language)
-            header.addArrangedSubview(RewindButton(title, id: ID.cardSource(card.id), action: actions.sourceAction))
+            header.append(RewindButton(title, id: ID.cardSource(card.id), action: actions.sourceAction))
             menu.addItem(RewindMenuItem(title, action: actions.sourceAction))
             if case .antigravitySession = locator {
                 menu.addItem(RewindMenuItem(AppStrings.wakeAntigravityButton(in: language), action: actions.host.wakeAntigravity))
@@ -875,44 +973,75 @@ private struct HUDCardRowView {
                 menu.addItem(RewindMenuItem(AppStrings.wakeDSHButton(in: language), action: actions.host.wakeDSH))
             }
         }
-        let enabled = !isLocked && !isMutating
         let archiveTitle = AppStrings.archiveClipLabel(in: language)
         let archive = RewindUI.icon("archivebox", archiveTitle, ID.cardArchive(card.id),
                                     help: AppStrings.archiveClipHelp(in: language), action: actions.archive)
         let delete = RewindUI.icon("trash", AppStrings.deleteClipLabel(in: language), ID.cardDelete(card.id),
                                    help: AppStrings.deleteClipHelp(in: language)) { actions.delete(isOptionKeyHeld()) }
-        header.addArrangedSubview(archive.enabled(enabled))
-        header.addArrangedSubview(delete.enabled(enabled))
-        menu.addItem(RewindMenuItem(archiveTitle, enabled: enabled, action: actions.archive))
+        header.append(archive)
+        header.append(delete)
+        let archiveItem = RewindMenuItem(archiveTitle, action: actions.archive)
+        let deleteItem = RewindMenuItem(AppStrings.deleteClipMenuEllipsis(in: language)) { actions.delete(false) }
+        menu.addItem(archiveItem)
         menu.addItem(.separator())
-        menu.addItem(RewindMenuItem(AppStrings.deleteClipMenuEllipsis(in: language), enabled: enabled) { actions.delete(false) })
-        let lines = NSStackView.column([header], spacing: 4)
-        if let title = card.title, !title.isEmpty { lines.appendRow(RewindUI.label(title, size: 12.5, weight: .semibold)) }
-        if !card.places.isEmpty {
+        menu.addItem(deleteItem)
+        var lines = [SlotLines.row(header, spacing: 4, windowed: windowed)]
+        if let title = card.title, !title.isEmpty { lines.append(RewindUI.label(title, size: 12.5, weight: .semibold)) }
+        if !card.places.isEmpty && windowed {
+            lines.append(SlotLines.chips(card.id, refs: card.places, namespace: .hud,
+                                         title: actions.placeTitle, language: language, remove: actions.removePlace))
+        } else if !card.places.isEmpty {
             let chips = HUDPlaceChipStrip()
             chips.update(snippetID: card.id, refs: card.places, namespace: .hud, title: actions.placeTitle,
                          language: language, onRemove: actions.removePlace)
-            lines.appendRow(chips)
+            lines.append(chips)
         }
         let body = RewindUI.label(card.verbatimText, color: .secondaryLabelColor, lines: 2)
         if card.verbatimText.contains("```") { body.font = .monospacedSystemFont(ofSize: 11, weight: .regular) }
-        lines.appendRow(body)
+        lines.append(body)
         let view = ClipSurface(onPress: actions.focusCard).identified(ID.card(card.id), role: .group)
-        view.setAccessibilitySelected(isChecked)
         view.menu = menu
-        let color: NSColor = isPendingDelete ? .systemRed : isChecked || isFocused ? .controlAccentColor : .controlBackgroundColor
-        let box = lines.surface(color, opacity: isPendingDelete || isChecked || isFocused ? 0.11 : 1)
-        if isFocused || isPendingDelete { box.borderColor = color.withAlphaComponent(0.6) }
-        view.install(box)
-        if let tint = card.color?.tint {
-            view.addStripe(tint)
+        let box = view.installCard(SlotLines.column(lines, spacing: 4, windowed: windowed))
+        if let tint = card.color?.tint { view.addStripe(tint) }
+
+        var previous: (Bool, Bool, Bool, Bool, Bool)?
+        view.updateInteractionState = { [weak view] target in
+            guard let view else { return }
+            let selection = coordinator.selection(for: card.id)
+            let focused = target == card.id
+            let checked = selection.checked
+            let inspected = coordinator.inspectedCardID == card.id || focused
+            let pending = selection.pendingDeletion
+            let enabled = !selection.locked && !coordinator.isMutatingCards
+            let next = (focused, checked, inspected, pending, enabled)
+            if let previous, previous == next { return }
+            if previous?.1 != checked {
+                view.setAccessibilitySelected(checked)
+                toggle.setAccessibilitySelected(checked)
+                toggle.image = NSImage(systemSymbolName: checked ? "checkmark.square.fill" : "square", accessibilityDescription: nil)
+            }
+            if previous?.2 != inspected {
+                preview.select(inspected)
+                preview.contentTintColor = inspected ? .controlAccentColor : .secondaryLabelColor
+                preview.setAccessibilityHelp(AppStrings.contextPreviewHelp(isInspected: inspected, in: language))
+                previewItem.title = AppStrings.toggleContextMenu(isInspected: inspected, in: language)
+            }
+            archive.isEnabled = enabled
+            delete.isEnabled = enabled
+            archiveItem.isEnabled = enabled
+            deleteItem.isEnabled = enabled
+            let color: NSColor = pending ? .systemRed : checked || focused ? .controlAccentColor : .controlBackgroundColor
+            box.fillColor = color.withAlphaComponent(pending || checked || focused ? 0.11 : 1)
+            box.borderColor = color.withAlphaComponent(focused || pending ? 0.6 : 0.1)
+            view.hover = { hovering in
+                archive.alphaValue = hovering || focused || pending || checked ? 1 : 0.55
+                delete.alphaValue = archive.alphaValue
+                delete.contentTintColor = hovering || pending ? .systemRed : .secondaryLabelColor
+            }
+            view.hover?(view.hovering)
+            previous = next
         }
-        view.hover = { hovering in
-            archive.alphaValue = hovering || isFocused || isPendingDelete || isChecked ? 1 : 0.55
-            delete.alphaValue = archive.alphaValue
-            delete.contentTintColor = hovering || isPendingDelete ? .systemRed : .secondaryLabelColor
-        }
-        view.hover?(false)
+        view.updateInteractionState?(isFocused ? card.id : nil)
         return view
     }
 }

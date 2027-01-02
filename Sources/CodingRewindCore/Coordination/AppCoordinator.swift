@@ -72,7 +72,10 @@ public final class AppCoordinator {
     public internal(set) var pendingDeleteConfirmation: PendingDeleteConfirmation?
     public internal(set) var isMutatingCards = false
     public internal(set) var lockedConversationCardIDs: Set<String> = []
-    var deletedClipIDs: Set<String> = []
+    var deletedClipIDs: Set<String> = [] {
+        didSet { deletedIDsRevision &+= 1 }
+    }
+    @ObservationIgnored var deletedIDsRevision: UInt64 = 0
     var archivedClipIDs: Set<String> = [] {
         didSet { archivedClipIDsProjectionRevision &+= 1 }
     }
@@ -167,12 +170,17 @@ public final class AppCoordinator {
         didSet { cardDetailsProjectionRevision &+= 1 }
     }
     @ObservationIgnored var cardsProjectionRevision: UInt64 = 0
-    @ObservationIgnored var libraryRecordsProjectionRevision: UInt64 = 0
+    @ObservationIgnored package private(set) var libraryRecordsProjectionRevision: UInt64 = 0
     @ObservationIgnored var placesProjectionRevision: UInt64 = 0
     @ObservationIgnored var cardDetailsProjectionRevision: UInt64 = 0
     @ObservationIgnored var cardDetailStatesProjectionRevision: UInt64 = 0
     @ObservationIgnored var archivedClipIDsProjectionRevision: UInt64 = 0
     @ObservationIgnored var compareBenchProjectionRevision: UInt64 = 0
+    @ObservationIgnored var cachedBase: (key: LibraryBaseKey, value: LibraryProjector.Corpus, details: [String: CardDetail])?
+    @ObservationIgnored var cachedScope: (key: LibraryScopedKey, value: LibraryProjector.Scoped)?
+    @ObservationIgnored package var libraryBaseProjectionComputeCount = 0
+    @ObservationIgnored package var libraryScopedVersion = 0
+    @ObservationIgnored var hudCache = HUDProjectionCache()
     @ObservationIgnored var cachedLibraryProjectionEntry: (key: LibraryProjectionCacheKey, projection: LibraryWorkspaceProjection)?
     @ObservationIgnored package var libraryProjectionComputeCount = 0
     let detailTasks = CardDetailTasks()
