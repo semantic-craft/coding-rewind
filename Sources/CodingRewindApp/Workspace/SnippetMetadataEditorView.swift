@@ -4,6 +4,10 @@ import AppKit
 import CodingRewindCore
 
 final class SnippetMetadataEditorView: RewindView {
+    private static let fieldKeys: [WritableKeyPath<SnippetMetadataDraft, String>] = [
+        \.title, \.sessionTopic, \.contextSummary, \.keywordsText, \.customTagsText
+    ]
+
     private var original = SnippetMetadataDraft()
     private var draft = SnippetMetadataDraft()
     private var language: AppLanguage?
@@ -28,6 +32,12 @@ final class SnippetMetadataEditorView: RewindView {
         if self.language == nil {
             original = initialDraft
             draft = initialDraft
+        } else if draft == original, initialDraft != original {
+            original = initialDraft
+            draft = initialDraft
+            for (field, key) in zip(fields, Self.fieldKeys) {
+                field.reflect(draft[keyPath: key])
+            }
         }
         if self.language != language {
             self.language = language
