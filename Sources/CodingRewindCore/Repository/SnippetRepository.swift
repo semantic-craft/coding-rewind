@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import Darwin
 import Foundation
 
 public struct SnippetRepository: SnippetQuerying, Sendable {
@@ -11,8 +12,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     public var credentialTimeoutSeconds: TimeInterval { provider.timeoutSeconds }
     public let client: MemosClient
 
+    package static func queryFastPath(_ environment: [String: String] = [:]) -> Bool {
+        !MemosWireFormat.disabled("CODING_REWIND_NO_QUERY_FASTPATH", environment: environment)
+    }
+
     var pendingRemoteDeletes: PendingRemoteDeleteStore {
-        PendingRemoteDeleteStore(paths: paths)
+        PendingRemoteDeleteStore(paths: paths, environment: environment)
     }
 
     var outbox: OfflineOutbox {
@@ -95,19 +100,19 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             // never relabel this response or invalidate another endpoint's gap.
             let request = provider.request()
             let reader = SnippetRepository(provider: provider.fixed(request), client: client)
-            let snapshot = try await reader.loadLibrarySnapshot(now: now, allowCachedSnapshot: false)
+            let snapshot = try await reader.loadLibrarySnapshot(now: now, allowCachedSnapshot: false, includeHotCards: false)
             var selection = query
             selection.windowHours = nil
             selection.resultLimit = .unbounded
             let limit: Int
             if case let .bounded(count) = query.resultLimit { limit = count } else { limit = 500 }
-            return try interval.page(Self.applyQuery(selection, to: snapshot.snippets, places: snapshot.places, now: now),
+            return try interval.page(applyQuery(selection, to: snapshot.snippets, places: snapshot.places, now: now),
                                      limit: limit, status: query.status, resolution: snapshot.resolution,
                                      pending: snapshot.pendingOutboxCount, baseURL: request?.baseURL)
         }
-        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !query.fresh)
+        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !query.fresh, includeHotCards: false)
         return SnippetQueryResult(
-            snippets: Self.applyQuery(query, to: snapshot.snippets, places: snapshot.places, now: now),
+            snippets: applyQuery(query, to: snapshot.snippets, places: snapshot.places, now: now),
             resolution: snapshot.resolution,
             pendingOutboxCount: snapshot.pendingOutboxCount
         )
@@ -125,10 +130,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
     func loadLibrarySnapshot(
         now: Date = Date(),
         updateHotCache: Bool = false,
-        allowCachedSnapshot: Bool = true
+        allowCachedSnapshot: Bool = true,
+        includeHotCards: Bool = true
     ) async throws -> LibrarySnapshot {
+        let includeHotCards = includeHotCards || updateHotCache || !Self.queryFastPath(environment)
         guard let request = provider.request() else {
-            return try buildLibrarySnapshot(now: now, resolution: .localOnly)
+            return try buildLibrarySnapshot(now: now, includeHotCards: includeHotCards, resolution: .localOnly)
         }
         let baseURL = request.baseURL
         let token: String
@@ -136,23 +143,28 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         case .resolved(let resolvedToken):
             token = resolvedToken
         case .developerCredentialsFailed(let failure):
-            return try buildLibrarySnapshot(now: now, resolution: .offlineFallback(reason: failure.localizedDescription(in: .en)))
+            return try buildLibrarySnapshot(
+                now: now, includeHotCards: includeHotCards,
+                resolution: .offlineFallback(reason: failure.localizedDescription(in: .en))
+            )
         case .missing:
             if isQAMode { throw RewindError.missingCredentials }
             let resolution: SnippetResolutionMode = environment[KeychainTokenStore.disableKeychainFallbackEnvironmentKey] == "1"
                 ? .offlineFallback(reason: "Developer credentials unavailable; Keychain fallback disabled.") : .localOnly
-            return try buildLibrarySnapshot(now: now, resolution: resolution)
+            return try buildLibrarySnapshot(now: now, includeHotCards: includeHotCards, resolution: resolution)
         }
 
         if allowCachedSnapshot {
             let pending = try pendingRemoteDeletes.load()
             if pending.isEmpty {
-                if let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires {
+                if let cached = snapshotCache?.withLock({ $0 }), ContinuousClock.now < cached.expires,
+                   !includeHotCards || cached.snapshot.includesHotCards {
                     return cached.snapshot
                 }
-                if let diskCached = libraryCache.loadFresh(baseURL: baseURL, token: token) {
+                if let diskCached = libraryCache.loadFresh(baseURL: baseURL, token: token, now: now) {
                     let snapshot = try buildLibrarySnapshot(
                         now: now,
+                        includeHotCards: includeHotCards,
                         resolution: .online,
                         cachedEntry: diskCached
                     )
@@ -168,7 +180,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         let hotCacheBaseline = updateHotCache ? hotCache.loadSnapshot(now: now) : nil
         do {
             let memos = try await client.listAllMemos(baseURL: baseURL, token: token)
-            let snapshot = try buildLibrarySnapshot(now: now, resolution: .online, memos: memos)
+            let snapshot = try buildLibrarySnapshot(now: now, includeHotCards: includeHotCards, resolution: .online, memos: memos)
             try? placesCache.saveSnapshot(snapshot.places, replacing: previousPlaces)
             let syncedSnippets = snapshot.snippets.filter { $0.dataOrigin == .remote }
             try? libraryCache.saveSnapshot(
@@ -176,7 +188,8 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 places: snapshot.places,
                 baseURL: baseURL,
                 token: token,
-                replacing: previousLibraryCache
+                replacing: previousLibraryCache,
+                syncedAt: now
             )
             if let hotCacheBaseline {
                 let removedIDs = (try? pendingRemoteDeletes.load()) ?? []
@@ -196,12 +209,14 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 try? libraryCache.clear()
                 return try buildLibrarySnapshot(
                     now: now,
+                    includeHotCards: includeHotCards,
                     resolution: .offlineFallback(reason: Self.describeFallbackReason(error))
                 )
             }
             let fallbackEntry = libraryCache.loadOfflineFallback(baseURL: baseURL, token: token)
             return try buildLibrarySnapshot(
                 now: now,
+                includeHotCards: includeHotCards,
                 resolution: .offlineFallback(reason: Self.describeFallbackReason(error)),
                 cachedEntry: fallbackEntry,
                 markCachedAsLocalCache: true
@@ -215,6 +230,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
 
     private func buildLibrarySnapshot(
         now: Date,
+        includeHotCards: Bool = true,
         resolution: SnippetResolutionMode,
         memos: [MemoWireDTO]? = nil,
         cachedEntry: LibraryCache.Entry? = nil,
@@ -231,6 +247,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             ) else { return }
             guard !pending.contains(record.id) else { return }
             snippets[record.id] = record
+            guard includeHotCards else { return }
             cards[record.id] = nil
             guard canBeHot, createdAt >= cutoff, record.status != .synthesized else { return }
             cards[record.id] = RewindCard(
@@ -243,30 +260,12 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             guard !pending.contains(record.id) else { return }
             let effectiveRecord: SnippetRecord
             if markCachedAsLocalCache, record.dataOrigin == .remote {
-                effectiveRecord = SnippetRecord(
-                    id: record.id,
-                    status: record.status,
-                    sourcePlatform: record.sourcePlatform,
-                    title: record.title,
-                    sessionTopic: record.sessionTopic,
-                    contextSummary: record.contextSummary,
-                    keywords: record.keywords,
-                    sourceTitle: record.sourceTitle,
-                    sourceURL: record.sourceURL,
-                    verbatimText: record.verbatimText,
-                    createdAt: record.createdAt,
-                    dataOrigin: .localCache,
-                    conversationContext: record.conversationContext,
-                    tags: record.tags,
-                    links: record.links,
-                    notes: record.notes,
-                    hasOriginal: record.hasOriginal,
-                    messageAnchor: record.messageAnchor
-                )
+                effectiveRecord = Self.localCacheRecord(record)
             } else {
                 effectiveRecord = record
             }
             snippets[effectiveRecord.id] = effectiveRecord
+            guard includeHotCards else { return }
             cards[effectiveRecord.id] = nil
             guard effectiveRecord.createdAt >= cutoff, effectiveRecord.status != .synthesized else { return }
             cards[effectiveRecord.id] = LibraryProjector.synthesizeRewindCard(from: effectiveRecord)
@@ -309,7 +308,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
                 )
             }
         }
-        let entries = outbox.loadEntries().filter { !pending.contains($0.clientClipId) }
+        let entries = outbox.loadMetadataEntries(environment: environment).filter { !pending.contains($0.clientClipId) }
         for entry in entries where snippets[entry.clientClipId]?.dataOrigin != .remote {
             addSnippet(id: entry.clientClipId, content: entry.memoContent, createdAt: entry.createdAt, origin: .offlinePending)
         }
@@ -317,7 +316,30 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             snippets: snippets.values.sorted(by: Self.newestFirst),
             places: places.values.sorted { $0.ref < $1.ref },
             hotCards: cards.values.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt },
-            resolution: resolution, pendingOutboxCount: entries.count
+            resolution: resolution, pendingOutboxCount: entries.count, includesHotCards: includeHotCards
+        )
+    }
+
+    static func localCacheRecord(_ record: SnippetRecord, includeContext: Bool = true) -> SnippetRecord {
+        SnippetRecord(
+            id: record.id,
+            status: record.status,
+            sourcePlatform: record.sourcePlatform,
+            title: record.title,
+            sessionTopic: record.sessionTopic,
+            contextSummary: record.contextSummary,
+            keywords: record.keywords,
+            sourceTitle: record.sourceTitle,
+            sourceURL: record.sourceURL,
+            verbatimText: record.verbatimText,
+            createdAt: record.createdAt,
+            dataOrigin: .localCache,
+            conversationContext: includeContext ? record.conversationContext : nil,
+            tags: record.tags,
+            links: record.links,
+            notes: record.notes,
+            hasOriginal: record.hasOriginal,
+            messageAnchor: record.messageAnchor
         )
     }
 
@@ -325,36 +347,206 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
         lhs.createdAt == rhs.createdAt ? lhs.id < rhs.id : lhs.createdAt > rhs.createdAt
     }
 
-    private static func applyQuery(
+    // applyQuery splits the lowercased query into nonempty terms once per request.
+    private enum SearchNeedle {
+        case ascii(bytes: [UInt8], hasI: Bool, hasK: Bool)
+        case caselessCJK(bytes: [UInt8], hasKana: Bool, hasHangul: Bool)
+        case generalUnicode(String)
+
+        init(_ term: Substring) {
+            if term.utf8.allSatisfy({ $0 < 0x80 }) {
+                let bytes = Array(term.utf8)
+                self = .ascii(bytes: bytes, hasI: bytes.contains(0x69), hasK: bytes.contains(0x6B))
+            } else {
+                var allCaseless = true
+                var hasKana = false
+                var hasHangul = false
+                for scalar in term.unicodeScalars {
+                    switch scalar.value {
+                    case 0x3040...0x30FF: hasKana = true
+                    case 0xAC00...0xD7AF: hasHangul = true
+                    case 0x3400...0x4DBF, 0x4E00...0x9FFF: break
+                    case 0x21...0x40, 0x5B...0x60, 0x7B...0x7E: break
+                    default: allCaseless = false
+                    }
+                    if !allCaseless { break }
+                }
+                if allCaseless {
+                    self = .caselessCJK(bytes: Array(term.utf8), hasKana: hasKana, hasHangul: hasHangul)
+                } else {
+                    self = .generalUnicode(String(term))
+                }
+            }
+        }
+
+        func matches(_ field: String) -> Bool {
+            switch self {
+            case .generalUnicode(let term):
+                return field.lowercased().contains(term)
+            case .ascii(let target, let hasI, let hasK):
+                if let match = field.utf8.withContiguousStorageIfAvailable({ bytes in
+                    Self.asciiMatch(bytes, target, hasI: hasI, hasK: hasK, field)
+                }) ?? nil { return match }
+                return field.lowercased().contains(String(decoding: target, as: UTF8.self))
+            case .caselessCJK(let target, let hasKana, let hasHangul):
+                if let match = field.utf8.withContiguousStorageIfAvailable({ bytes -> Bool? in
+                    guard let base = bytes.baseAddress, !bytes.isEmpty else { return false }
+                    if bytes.count >= target.count,
+                       let hit = target.withUnsafeBufferPointer({ memmem(base, bytes.count, $0.baseAddress!, $0.count) }) {
+                        let start = UnsafeRawPointer(base).distance(to: hit)
+                        return Self.checkBoundaries(field, bytes, start, start + target.count)
+                    }
+                    // Compatibility ideographs (U+F900..U+FAFF -> 0xEF, U+2F800..U+2FA1F -> 0xF0),
+                    // NFD Kana dakuten (0xE3 0x82 0x99/9A), and NFD Hangul Jamo (0xE1) can canonically match.
+                    if memchr(base, 0xEF, bytes.count) != nil || memchr(base, 0xF0, bytes.count) != nil { return nil }
+                    if hasKana, memchr(base, 0xE3, bytes.count) != nil { return nil }
+                    if hasHangul, memchr(base, 0xE1, bytes.count) != nil { return nil }
+                    return false
+                }) ?? nil { return match }
+                return field.lowercased().contains(String(decoding: target, as: UTF8.self))
+            }
+        }
+
+        private static func asciiMatch(
+            _ bytes: UnsafeBufferPointer<UInt8>, _ target: [UInt8], hasI: Bool, hasK: Bool, _ field: String
+        ) -> Bool? {
+            guard bytes.count >= target.count, let base = bytes.baseAddress else { return false }
+            func fold(_ byte: UInt8) -> UInt8 { byte &- 65 < 26 ? byte + 32 : byte }
+            let first = target[0]
+            for start in 0...(bytes.count - target.count) {
+                if fold(bytes[start]) == first {
+                    var i = 1
+                    while i < target.count, fold(bytes[start + i]) == target[i] { i += 1 }
+                    if i == target.count {
+                        return checkBoundaries(field, bytes, start, start + i)
+                    }
+                }
+            }
+            // Only U+0130 (İ -> 0xC4 0xB0) emits 'i' and U+212A (K -> 0xE2 0x84 0xAA) emits 'k'.
+            if hasI, memchr(base, 0xC4, bytes.count) != nil { return nil }
+            if hasK, memchr(base, 0xE2, bytes.count) != nil { return nil }
+            return false
+        }
+
+        // Only consult grapheme boundaries next to non-ASCII bytes. A partial
+        // grapheme needs the original search, which may find another occurrence.
+        private static func checkBoundaries(
+            _ field: String, _ bytes: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int
+        ) -> Bool? {
+            func boundary(_ offset: Int) -> Bool {
+                let index = field.utf8.index(field.startIndex, offsetBy: offset)
+                return String.Index(index, within: field) != nil
+            }
+            if end < bytes.count, bytes[end] >= 128, !boundary(end) { return nil }
+            if start > 0, bytes[start - 1] >= 128, !boundary(start) { return nil }
+            return true
+        }
+    }
+
+    private static func literalSessionID(_ url: String) -> Substring? {
+        let id: Substring
+        if url.hasPrefix("conversation://") {
+            id = url.dropFirst("conversation://".count)
+        } else if url.hasPrefix("dsh-session://") {
+            id = url.dropFirst("dsh-session://".count)
+        } else {
+            return nil
+        }
+        guard !id.isEmpty, id.utf8.allSatisfy({
+            $0 &- 97 < 26 || $0 &- 65 < 26 || $0 &- 48 < 10 || $0 == 45 || $0 == 95
+        }) else { return nil }
+        return id
+    }
+
+    private func applyQuery(
         _ query: SnippetQuery, to records: [SnippetRecord], places: [PlaceRecord], now: Date
     ) -> [SnippetRecord] {
         let cutoff = query.windowHours.map { now.addingTimeInterval(-max(0, $0) * 3600) }
         let platform = query.sourcePlatform?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let conversationID = query.conversationID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let terms = (query.searchText ?? "").lowercased().split(whereSeparator: \.isWhitespace)
-        let placesByRef = Dictionary(uniqueKeysWithValues: places.map { ($0.ref, $0) })
-
-        let ranked = records.compactMap { record -> (record: SnippetRecord, score: Int)? in
-            if let cutoff, record.createdAt < cutoff { return nil }
+        let fast = Self.queryFastPath(environment)
+        func matchesFilters(_ record: SnippetRecord) -> Bool {
+            if let cutoff, record.createdAt < cutoff { return false }
             switch query.status {
-            case .active where record.status == .synthesized: return nil
-            case .ready where record.status != .ready: return nil
-            case .pending where record.status != .pending: return nil
-            case .synthesized where record.status != .synthesized: return nil
+            case .active where record.status == .synthesized: return false
+            case .ready where record.status != .ready: return false
+            case .pending where record.status != .pending: return false
+            case .synthesized where record.status != .synthesized: return false
             default: break
             }
-            if !platform.isEmpty, record.sourcePlatform.lowercased() != platform { return nil }
-            if let place = query.place, !record.places.contains(place) { return nil }
-            if query.unplaced, !record.isUnplaced { return nil }
-            if let color = query.color, record.color != color { return nil }
-            if let role = query.role, record.role != role { return nil }
-            if let hasLinks = query.hasLinks, (!record.links.isEmpty) != hasLinks { return nil }
+            if !platform.isEmpty, record.sourcePlatform.lowercased() != platform { return false }
+            if let place = query.place, !record.places.contains(place) { return false }
+            if query.unplaced, !record.isUnplaced { return false }
+            if let color = query.color, record.color != color { return false }
+            if let role = query.role, record.role != role { return false }
+            if let hasLinks = query.hasLinks, (!record.links.isEmpty) != hasLinks { return false }
             if !conversationID.isEmpty {
-                let parsedID = SourceLocator.parse(sourceURL: record.sourceURL)?.sessionID?.lowercased()
-                let rawSource = record.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if fast, let source = record.sourceURL, let id = Self.literalSessionID(source) {
+                    if id.lowercased() == conversationID || source.lowercased() == conversationID { return true }
+                } else {
+                    let parsedID = SourceLocator.parse(sourceURL: record.sourceURL)?.sessionID?.lowercased()
+                    let rawSource = record.sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if parsedID == conversationID || rawSource == conversationID { return true }
+                }
                 let contextID = record.conversationContext?.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                guard parsedID == conversationID || rawSource == conversationID || contextID == conversationID else { return nil }
+                guard contextID == conversationID else { return false }
             }
+            return true
+        }
+
+        if fast, terms.isEmpty {
+            guard case .bounded(let raw) = query.resultLimit else { return records.filter(matchesFilters) }
+            let limit = min(max(raw, 1), 500)
+            var result: [SnippetRecord] = []
+            result.reserveCapacity(min(limit, records.count))
+            for record in records where matchesFilters(record) {
+                result.append(record)
+                if result.count == limit { break }
+            }
+            return result
+        }
+        if fast {
+            let placesLowerByRef = Dictionary(uniqueKeysWithValues: places.map { ($0.ref, $0.lowercasedSearchFields) })
+            let searchTerms = terms.map { term in
+                let needle = SearchNeedle(term)
+                let matchingPlaces = Set(placesLowerByRef.compactMap { ref, fields in
+                    fields.contains(where: needle.matches) ? ref : nil
+                })
+                return (needle, matchingPlaces)
+            }
+            // The snapshot is already newest-first. Sort only scores and offsets,
+            // preserving that order for ties and copying only the returned records.
+            let ranked = records.indices.compactMap { index -> (index: Int, score: Int)? in
+                let record = records[index]
+                guard matchesFilters(record) else { return nil }
+                var score = 0
+                for (needle, matchingPlaces) in searchTerms {
+                    func matches(_ field: String) -> Bool { needle.matches(field) }
+                    if record.title.map(matches) == true || record.keywords.contains(where: matches)
+                        || record.tags.contains(where: matches) || record.places.contains(where: {
+                            matchingPlaces.contains($0) || (placesLowerByRef[$0] == nil && matches($0.tag))
+                        }) {
+                        score += terms.count + 1
+                    } else if record.sessionTopic.map(matches) == true || record.contextSummary.map(matches) == true
+                                || matches(record.sourceTitle) || record.sourceURL.map(matches) == true {
+                        score += 1
+                    } else if !matches(record.verbatimText) {
+                        return nil
+                    }
+                }
+                return (index, score)
+            }.sorted { $0.score > $1.score }
+            let limit: Int
+            switch query.resultLimit {
+            case .bounded(let count): limit = min(max(count, 1), 500)
+            case .unbounded: limit = ranked.count
+            }
+            return ranked.prefix(limit).map { records[$0.index] }
+        }
+        let placesByRef = Dictionary(uniqueKeysWithValues: places.map { ($0.ref, $0) })
+        let ranked = records.compactMap { record -> (record: SnippetRecord, score: Int)? in
+            guard matchesFilters(record) else { return nil }
             guard !terms.isEmpty else { return (record, 0) }
 
             let primary = ([record.title ?? ""] + record.keywords + record.tags).map { $0.lowercased() }
@@ -375,7 +567,7 @@ public struct SnippetRepository: SnippetQuerying, Sendable {
             }
             return (record, score)
         }.sorted { lhs, rhs in
-            lhs.score == rhs.score ? newestFirst(lhs.record, rhs.record) : lhs.score > rhs.score
+            lhs.score == rhs.score ? Self.newestFirst(lhs.record, rhs.record) : lhs.score > rhs.score
         }
 
         switch query.resultLimit {

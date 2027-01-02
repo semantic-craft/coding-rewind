@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: MIT
 
+import Darwin
 import Foundation
 
 struct PendingRemoteDeleteStore: Sendable {
     private let fileURL: URL
 
-    init(paths: StoragePaths) {
+    private let environment: [String: String]
+
+    init(paths: StoragePaths, environment: [String: String] = [:]) {
+        self.environment = environment
         fileURL = paths.dataDirectoryURL.appendingPathComponent("pending-remote-deletes.json")
     }
 
     func load() throws -> Set<String> {
-        try SidecarFileLock.withFileLock(at: fileURL) { try readLocked() }
+        if SnippetRepository.queryFastPath(environment) {
+            var st = stat()
+            if lstat(fileURL.path, &st) != 0 && errno == ENOENT { return [] }
+        }
+        return try SidecarFileLock.withFileLock(at: fileURL) { try readLocked() }
     }
 
     func record(_ id: String) throws {

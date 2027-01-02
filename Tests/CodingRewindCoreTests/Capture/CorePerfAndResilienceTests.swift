@@ -122,7 +122,7 @@ private struct CorePerfStubCapturer: SelectionCapturing {
 struct CorePerfAndResilienceTests {
     private func makeScratchDir() throws -> URL {
         let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".build/test-coreperf-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent(".test-data/test-coreperf-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -131,6 +131,263 @@ struct CorePerfAndResilienceTests {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CorePerfMockURLProtocol.self]
         return MemosClient(session: URLSession(configuration: config))
+    }
+
+    @Test("RFC3339 matches Foundation down to Date bits and UTC rounding across the epoch")
+    func wireDateEquivalence() {
+        let key = "CODING_REWIND_NO_FAST_ISO8601"
+        let original = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let original { setenv(key, original, 1) } else { unsetenv(key) }
+        }
+        let fractions = (1...9).map { String("123999999".prefix($0)) }
+        var values = [
+            "2026-01-02t03:04:05Z", "2024-02-29t12:34:56.789z",
+            "0001-01-01T00:00:00Z", "1500-03-01T12:00:00Z", "1582-10-04T23:59:59Z",
+            "1582-10-10T00:00:00Z", "1582-10-15T00:00:00Z", "9999-12-31T23:59:59Z",
+            "2000-02-29T00:00:00+08:00", "2024-02-29T23:59:59-23:59", "1970-01-01T00:00:00z",
+            "1900-02-29T00:00:00Z", "2024-04-31T00:00:00Z", "2024-13-00T24:60:60Z",
+            "2024-01-01T00:00:00+24:00", "2024-01-01T00:00:00+07:60", "2024-01-01T00:00:00-0700",
+            "2024-01-01T00:00:00.1234567890Z", "2024-01-01T00:00:00.", "2024-01-01T00:00:00.Z",
+            "2024-01-01T00:00:00.1", "2024-01-01T00:00:00.9Zjunk", "0000-00-00T00:00:00Z", "", "bad"
+        ]
+        for fraction in fractions {
+            values += ["1969-12-31T23:59:59.\(fraction)Z", "2001-01-01T00:00:00.\(fraction)Z",
+                       "2024-03-01T00:01:02.\(fraction)+08:00", "2024-02-29T23:59:59.\(fraction)-04:30"]
+        }
+        setenv(key, "1", 1)
+        let expected = values.map(MemosWireFormat.parseISO8601)
+        var dates = expected.compactMap { $0 }
+        for epoch: Double in [-62_135_769_600, -12_219_292_800, -5_359_564_801, -1, 0, 1, 978_307_200, 1_800_000_000, 253_402_300_800] {
+            for delta in [-1.0, -0.9999, -0.5001, -0.00051, -0.0005, -0.00049, 0, 0.99999] {
+                dates.append(Date(timeIntervalSince1970: epoch + delta))
+            }
+        }
+        dates += [Double.nan, .infinity, -.infinity].map(Date.init(timeIntervalSince1970:))
+        let formatted = dates.map(MemosWireFormat.formatISO8601UTC)
+        unsetenv(key)
+        for (raw, date) in zip(values, expected) {
+            let actual = MemosWireFormat.parseISO8601(raw)
+            #expect(actual?.timeIntervalSinceReferenceDate.bitPattern == date?.timeIntervalSinceReferenceDate.bitPattern, "\(raw)")
+        }
+        for (date, reference) in zip(dates, formatted) {
+            #expect(MemosWireFormat.formatISO8601UTC(date) == reference, "\(date.timeIntervalSince1970)")
+        }
+    }
+
+    @Test("Wire scanning preserves tag rules, URL validation, mixed line endings and verbatim bytes")
+    func wireScanning() throws {
+        for tag in ["#ReWinD", "##SOURCE/foo", " #source ", "#a\u{7F}", "中文\u{200B}标签"] {
+            #expect(ClipTags.sanitizeCustomTag(tag) == nil)
+        }
+        #expect(ClipTags.sanitizeCustomTag("##SourceCode") == "SourceCode")
+        #expect(ClipTags.sanitizeCustomTag(" #自\0定义 ") == "自定义")
+        #expect(MemosWireFormat.trimTrailingHorizontalWhitespace("  label"[...]) == "  label")
+        let body = "  e\u{301}\r\n> **Source:** unchanged\r\n\n"
+        for separator in ["\r\n", "\n", "\r"] {
+            for space in [" ", "\t", "\u{3000}"] {
+                let header = ["#rewind/ready\(space)#source/web\(space)#Tag\(space)#tag", "",
+                              "> **Title:** 中文", "> **Source:** [Site](https://example.org/a-b/2) · 2026-01-02T03:04:05Z", "", ""]
+                let raw = header.joined(separator: separator) + body
+                let record = try #require(MemosWireFormat.parseSnippetRecord(
+                    id: "memos/rw-scan", rawContent: raw, createdAt: Date(), dataOrigin: .remote
+                ))
+                #expect(record.tags == ["Tag"])
+                #expect(record.title == "中文")
+                #expect(record.sourceURL == "https://example.org/a-b/2")
+                #expect(record.verbatimText.utf8.elementsEqual(body.utf8))
+            }
+        }
+        for link in ["https:///missing", "http://", "https://e.org/\u{200B}", "https://x y", "https://e.org:bad"] {
+            #expect(MemosWireFormat.parseSourceLine("[Site](\(link))").url == nil)
+        }
+    }
+
+    @Test("Search, ranking, literal and parsed session URLs, bounded and unbounded filters agree")
+    func queryFastPathParity() async throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let url = try #require(URL(string: "https://query.coreperf.mock.local"))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let ref = try #require(PlaceRef(tag: "project/fast"))
+        let place = PlaceRecord(ref: ref, title: "Swift 资料库", aliases: ["Café"])
+        let sources = ["conversation://Case-42", "dsh-session://case-42", "conversation:///Case-42/",
+                       "conversation://case%2D42", "https://chatgpt.com/c/Case-42",
+                       "conversation://other/Case-42", "dsh-session://Case-42?tab=1", "https://example.com"]
+        let unicodeBody = "aBcD EF Straße ς ſ dottedİ Kelvin xe\u{0301} 神社 架構\u{FE00} 東京-42 한글 テスト Mixed中文ABC か\u{3099} 가 丽 tail\u{212A}"
+        let records = sources.enumerated().map { i, source in
+            SnippetRecord(id: "rw-\(i)", status: i == 0 ? .synthesized : .ready, sourcePlatform: "Mac",
+                          title: i == 2 ? "SWIFT" : nil, sessionTopic: i == 3 ? "swift" : nil,
+                          contextSummary: "search Summary", keywords: i == 4 ? ["Swift"] : [],
+                          sourceTitle: "Source", sourceURL: source,
+                          verbatimText: i == 6 ? unicodeBody : "Swift 设计 e\u{301} 🧑🏽‍💻",
+                          createdAt: now.addingTimeInterval(-Double(i / 2)), dataOrigin: .remote,
+                          conversationContext: i == 7 ? CaptureContext(sessionTitle: "s", sessionID: "case-42", prompt: "p") : nil,
+                          tags: i == 5 ? ["#project/fast"] : [])
+        }
+        try LibraryCache(fileURL: paths.libraryCacheFileURL).save(snippets: records.reversed(), places: [place],
+                                                                 baseURL: url, token: "fixture", syncedAt: now)
+        func repository(_ rollback: Bool) -> SnippetRepository {
+            SnippetRepository(paths: paths, environment: [
+                StoragePaths.memosURLEnvironmentKey: url.absoluteString, StoragePaths.memosTokenEnvironmentKey: "fixture",
+                StoragePaths.qaEnvironmentKey: "1", "CODING_REWIND_NO_QUERY_FASTPATH": rollback ? "1" : "0"
+            ], client: makeMockClient())
+        }
+        let fast = repository(false), legacy = repository(true)
+        var queries = ["swift 设计", "sWiFt", "cafe\u{301}", "资料库", "é 🧑🏽‍💻", "BCD ef", "strasse", "Σ", "summary", "project/fast", "missing",
+                       "İ", "dottedi", "kelvin", "tailk", "straße", "ss", "xe", "xé", "神社", "架構", "東京-42", "한글", "テスト", "中文abc", "mixed",
+                       "が", "가", "丽"]
+            .map { SnippetQuery(searchText: $0) }
+        queries += [SnippetQuery(conversationID: "CASE-42"), SnippetQuery(conversationID: "conversation://case-42"),
+                    SnippetQuery(sourcePlatform: "mac", limit: 2), SnippetQuery(place: ref, limit: 1),
+                    SnippetQuery(status: .all, resultLimit: .unbounded)]
+        for query in queries {
+            let a = try await fast.listSnippets(query, now: now)
+            let b = try await legacy.listSnippets(query, now: now)
+            #expect(a == b, "\(query)")
+            #expect(a.resolution == .online)
+        }
+        let ranked = try await fast.listSnippets(SnippetQuery(searchText: "swift"), now: now)
+        #expect(ranked.snippets.prefix(4).map(\.id) == ["rw-2", "rw-4", "rw-5", "rw-3"])
+    }
+
+    @Test("Outbox metadata rejects damaged JSON, fields and originals without decoding attachment bytes")
+    func outboxMetadataParity() throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outbox = OfflineOutbox(fileURL: dir.appendingPathComponent("outbox.jsonl"))
+        let fields = #""clientClipId":"rw-1","memoContent":"body","createdAt":"2024-01-01T00:00:00Z""#
+        let good = #"{"filename":"f","data":"\/w=="}"#
+        let rows = [good, "null", "{}", "true", #"{"filename":1,"data":"AA=="}"#,
+                    #"{"filename":"f","data":1}"#, #"{"filename":"f","data":"!bad"}"#,
+                    #"{"filename":"f","data":"AA"}"#, #"{"filename":"f"}"#]
+            .map { "{\(fields),\"original\":\($0)}" }
+            + ["{\(fields),\"remoteMemoID\":3}", "{\(fields),\"originalUploadAttempted\":0}", "{\(fields)", "{}"]
+        try AtomicFile.writeUTF8(rows.joined(separator: "\n"), to: outbox.fileURL)
+        let full = outbox.loadEntries()
+        #expect(full.count == 2)
+        for flag in ["0", "1"] {
+            let metadata = outbox.loadMetadataEntries(environment: ["CODING_REWIND_NO_QUERY_FASTPATH": flag])
+            #expect(metadata.map(\.clientClipId) == full.map(\.clientClipId))
+            #expect(metadata.map(\.createdAt) == full.map(\.createdAt))
+            #expect(metadata.map(\.memoContent) == full.map(\.memoContent))
+        }
+        try AtomicFile.writeUTF8("{\(fields),\"original\":{\"filename\":\"\",\"data\":\"AA==\"}}\n" +
+                                 "{\(fields),\"original\":{\"filename\":\"f\",\"data\":\"\"}}", to: outbox.fileURL)
+        #expect(outbox.loadMetadataEntries(environment: ["CODING_REWIND_NO_QUERY_FASTPATH": "0"]).isEmpty)
+    }
+
+    @Test("Only ENOENT skips the tombstone lock, dangling symlinks remain unsafe")
+    func tombstoneFastPath() throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let url = dir.appendingPathComponent("pending-remote-deletes.json")
+        let fast = PendingRemoteDeleteStore(paths: paths, environment: ["CODING_REWIND_NO_QUERY_FASTPATH": "0"])
+        let legacy = PendingRemoteDeleteStore(paths: paths, environment: ["CODING_REWIND_NO_QUERY_FASTPATH": "1"])
+        #expect(try fast.load().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("lock").path))
+        #expect(try legacy.load().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: url.appendingPathExtension("lock").path))
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: dir.appendingPathComponent("missing"))
+        #expect(throws: RewindError.self) { try fast.load() }
+        #expect(throws: RewindError.self) { try legacy.load() }
+    }
+
+    @Test("Slim snapshots never satisfy hot-card readers, including rollback within five seconds")
+    func hotCardIsolation() async throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let suite = UUID().uuidString.lowercased()
+        defer { CorePerfMockURLProtocol.unregister(suiteID: suite) }
+        let url = try #require(URL(string: "https://\(suite).coreperf.mock.local"))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let iso = MemosWireFormat.formatISO8601UTC(now)
+        let memo = MemoWireDTO(name: "memos/rw-hot", content: "#rewind/ready #source/macos\n\n> **Source:** [Mac](macos://mac) · \(iso)\n\nBody", createTime: iso)
+        let body = try JSONEncoder().encode(["memos": [memo]])
+        CorePerfMockURLProtocol.register(suiteID: suite) { _, _ in (200, [:], body) }
+        let cache = LibrarySnapshotCache(initialState: nil)
+        func repo(_ flag: String) -> SnippetRepository {
+            let provider = MemosCredentialProvider(paths: paths, environment: [
+                StoragePaths.qaEnvironmentKey: "1", StoragePaths.memosURLEnvironmentKey: url.absoluteString,
+                StoragePaths.memosTokenEnvironmentKey: "fixture", "CODING_REWIND_NO_QUERY_FASTPATH": flag
+            ])
+            return SnippetRepository(provider: provider, client: makeMockClient(), snapshotCache: cache)
+        }
+        let fast = repo("0")
+        _ = try await fast.listSnippets(now: now)
+        #expect(cache.withLock { $0?.snapshot.includesHotCards } == false)
+        #expect(fast.libraryCache.load()?.syncedAt == now)
+        let full = try await fast.loadLibrarySnapshot(now: now)
+        #expect(full.includesHotCards)
+        #expect(full.hotCards.map(\.id) == ["rw-hot"])
+        #expect(CorePerfMockURLProtocol.recordedCalls(suiteID: suite).count == 1)
+        fast.invalidateSnapshotCache()
+        _ = try await fast.listSnippets(now: now)
+        #expect(cache.withLock { $0?.snapshot.includesHotCards } == false)
+        _ = try await repo("1").listSnippets(now: now)
+        #expect(cache.withLock { $0?.snapshot.hotCards.map(\.id) } == ["rw-hot"])
+        fast.invalidateSnapshotCache()
+        _ = try await fast.listKnowledgeTensions(now: now)
+        #expect(cache.withLock { $0?.snapshot.includesHotCards } == false)
+        fast.invalidateSnapshotCache()
+        _ = try await fast.listPlaces()
+        #expect(cache.withLock { $0?.snapshot.includesHotCards } == false)
+        let empty = try await fast.loadLibrarySnapshot(now: Date())
+        #expect(empty.hotCards.isEmpty)
+        #expect(empty.includesHotCards)
+        let deadline = cache.withLock { $0?.expires }
+        _ = try await fast.loadLibrarySnapshot(now: Date())
+        #expect(cache.withLock { $0?.expires } == deadline)
+    }
+
+    @Test("Offline detail reads use credential-scoped old records only after local misses, never for mutations")
+    func offlineDetailBoundary() async throws {
+        let dir = try makeScratchDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let suite = UUID().uuidString.lowercased()
+        defer { CorePerfMockURLProtocol.unregister(suiteID: suite) }
+        let url = try #require(URL(string: "https://\(suite).coreperf.mock.local"))
+        let status = OSAllocatedUnfairLock(initialState: -1)
+        CorePerfMockURLProtocol.register(suiteID: suite) { _, _ in (status.withLock { $0 }, [:], Data()) }
+        let env = [StoragePaths.qaEnvironmentKey: "1", StoragePaths.memosURLEnvironmentKey: url.absoluteString,
+                   StoragePaths.memosTokenEnvironmentKey: "fixture"]
+        let repo = SnippetRepository(paths: paths, environment: env, client: makeMockClient())
+        let old = Date().addingTimeInterval(-14 * 86400)
+        let context = CaptureContext(sessionTitle: "Session", sessionID: "old", prompt: "Question")
+        let record = SnippetRecord(id: "rw-old", status: .ready, sourcePlatform: "macos", sourceTitle: "Mac",
+                                   verbatimText: "中文\r\nBody", createdAt: old, dataOrigin: .remote, conversationContext: context)
+        try repo.libraryCache.save(snippets: [record], places: [], baseURL: url, token: "fixture", syncedAt: old)
+        let detail = try await repo.getSnippet(id: "memos/rw-old")
+        #expect(detail.dataOrigin == .localCache)
+        #expect(detail.conversationContext == context)
+        #expect(detail.verbatimText.utf8.elementsEqual(record.verbatimText.utf8))
+        status.withLock { $0 = 503 }
+        #expect(try await repo.getSnippet(id: record.id, includeContext: false).conversationContext == nil)
+        await #expect(throws: RewindError.self) { try await repo.appendSnippetNote(id: record.id, content: "denied") }
+        let local = SnippetRepository(paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1"], client: makeMockClient())
+        await #expect(throws: RewindError.self) { try await local.appendSnippetNote(id: record.id, content: "denied") }
+        #expect(repo.localNotesStore.loadNotes(for: record.id).isEmpty)
+        var wrong = env
+        wrong[StoragePaths.memosTokenEnvironmentKey] = "different"
+        let other = SnippetRepository(paths: paths, environment: wrong, client: makeMockClient())
+        await #expect(throws: RewindError.self) { try await other.getSnippet(id: record.id) }
+        try repo.pendingRemoteDeletes.record(record.id)
+        await #expect(throws: RewindError.self) { try await repo.getSnippet(id: record.id) }
+        try repo.pendingRemoteDeletes.clear(record.id)
+        for code in [404, 401] {
+            status.withLock { $0 = code }
+            do {
+                _ = try await repo.getSnippet(id: record.id)
+                Issue.record("Unexpected library fallback on HTTP \(code)")
+            } catch RewindError.httpError(let actual, _) {
+                #expect(actual == code)
+            }
+        }
+        #expect(repo.libraryCache.load() == nil)
     }
 
     @Test("A configuration change in flight cannot relabel the source of a completed interval")

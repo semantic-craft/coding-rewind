@@ -542,12 +542,21 @@ package struct MemosCredentialProvider: Sendable {
         }
     }
 
-    package func request(for url: URL, cachedToken: String? = nil) -> MemosCredentialContext {
+    package func request(
+        for url: URL, cachedToken: String? = nil, keychainResult: KeychainTokenStore.Lookup? = nil
+    ) -> MemosCredentialContext {
+        // A completed lookup, including a miss, must not trigger a second Keychain IPC.
+        let reader: KeychainTokenReader
+        if let keychainResult {
+            reader = { _ in keychainResult.token }
+        } else {
+            reader = keychainTokenReader
+        }
         let resolution = cachedToken.map(DeveloperCredentialsResolver.TokenResolution.resolved)
             ?? DeveloperCredentialsResolver.resolveToken(
                 paths: paths, environment: environment, bundledDeveloperCredentialsURL: bundledURL,
                 timeoutSeconds: timeoutSeconds, executableValidator: executableValidator,
-                keychainTokenReader: keychainTokenReader
+                keychainTokenReader: reader
             )
         return MemosCredentialContext(baseURL: url, resolution: resolution)
     }

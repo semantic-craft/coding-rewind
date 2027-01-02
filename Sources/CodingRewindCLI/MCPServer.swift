@@ -620,10 +620,40 @@ public struct MCPServer: Sendable {
         return try encoder.encode(payload)
     }
 
-    private static func encodeJSONStringLiteral(_ utf8Data: Data) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        return try encoder.encode(String(decoding: utf8Data, as: UTF8.self))
+    static func encodeJSONStringLiteral(_ utf8Data: Data) throws -> Data {
+        guard SnippetRepository.queryFastPath() else {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            return try encoder.encode(String(decoding: utf8Data, as: UTF8.self))
+        }
+        // Input is an already encoded JSON payload. Preserve every non-escaped UTF-8 byte.
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(utf8Data.count + utf8Data.count / 4 + 2)
+        bytes.append(34)
+        utf8Data.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+            for byte in source {
+                if byte >= 32, byte != 34, byte != 92 {
+                    bytes.append(byte)
+                    continue
+                }
+                bytes.append(92)
+                switch byte {
+                case 34, 92: bytes.append(byte)
+                case 8: bytes.append(98)
+                case 9: bytes.append(116)
+                case 10: bytes.append(110)
+                case 12: bytes.append(102)
+                case 13: bytes.append(114)
+                default:
+                    bytes.append(contentsOf: "u00".utf8)
+                    bytes.append(48 + byte / 16)
+                    let low = byte % 16
+                    bytes.append(low < 10 ? 48 + low : 87 + low)
+                }
+            }
+        }
+        bytes.append(34)
+        return Data(bytes)
     }
 
     private static func makeToolResultFrame(idBytes: Data, payloadJSON: Data) throws -> Data {

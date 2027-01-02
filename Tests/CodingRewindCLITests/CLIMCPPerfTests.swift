@@ -187,6 +187,92 @@ struct CLIMCPPerfTests {
         #expect(lines[3].contains("Scan 3"))
     }
 
+    @Test("MCP quotes the full control range and multibyte text byte-for-byte")
+    func jsonLiteralParity() throws {
+        let text = String((0...31).map { Character(UnicodeScalar($0)!) }) + "\"\\/中文👩🏽‍💻\u{2028}\u{2029}"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let expected = try encoder.encode(text)
+        let actual = try MCPServer.encodeJSONStringLiteral(Data(text.utf8))
+        #expect(actual == expected)
+        #expect(try JSONDecoder().decode(String.self, from: actual) == text)
+    }
+
+    @Test("MCP budget includes both equivalent payloads and the newline")
+    func quotedPayloadBudget() async throws {
+        let now = SnippetCLIFixtures.fixedNow
+        let body = String(repeating: "a\"/\\\n中文🧑🏽‍💻", count: 4000)
+        let records = (0..<12).map { index in
+            SnippetRecord(id: "rw-\(index)", status: .ready, sourcePlatform: "web", sourceTitle: "Test",
+                          verbatimText: body, createdAt: now, dataOrigin: .remote)
+        }
+        let backend = FakeSnippetBackend(records: records)
+        let server = MCPServer(repositoryProvider: { backend }, now: { now })
+        let line = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_snippets","arguments":{}}}"#
+        let frame = try #require(await server.handleLine(Data(line.utf8)))
+        #expect(frame.count + 1 < MCPServer.softResponseCapBytes)
+        guard case .object(let root) = try JSONValue.decode(from: frame),
+              case .object(let result) = root["result"], case .array(let content) = result["content"],
+              case .object(let first) = content.first, case .string(let quoted) = first["text"],
+              case .object(let structured) = result["structuredContent"] else {
+            Issue.record("Missing MCP payload")
+            return
+        }
+        #expect(structured["responseTruncated"] == .bool(true))
+        #expect(try JSONValue.decode(from: Data(quoted.utf8)) == .object(structured))
+    }
+
+    @Test("MCP caches only confirmed misses for a fixed 30s and drops them on generation change or rollback")
+    func missingCredentialCache() async throws {
+        let key = "CODING_REWIND_NO_QUERY_FASTPATH"
+        let previous = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
+        }
+        unsetenv(key)
+        let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".test-data/mcp-miss-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        try paths.saveMemosURLString("https://missing.invalid")
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let reads = OSAllocatedUnfairLock(initialState: [Int]())
+        let input = Pipe(), output = Pipe()
+        let frames = (1...58).map { id in
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"list_places","arguments":{}}}"#
+        }.joined(separator: "\n") + "\n"
+        try input.fileHandleForWriting.write(contentsOf: Data(frames.utf8))
+        try input.fileHandleForWriting.close()
+        let exit = await CLIRunner.run(
+            arguments: ["coding-rewind", "mcp", "--data-dir", dir.path],
+            environment: [StoragePaths.qaEnvironmentKey: "1"],
+            now: {
+                // list_places consults the injected clock once per tool request.
+                let index = calls.withLock { $0 += 1; return $0 }
+                if index == 52 { try? KeychainTokenStore.bumpCredentialGeneration(at: paths.credentialGenerationFileURL) }
+                if index == 54 { setenv(key, "1", 1) }
+                if index == 56 { unsetenv(key) }
+                return Date(timeIntervalSince1970: index == 1 ? 1000 : (index <= 50 ? 1029 : 1030))
+            },
+            inputFD: input.fileHandleForReading.fileDescriptor, mcpOutputFD: output.fileHandleForWriting.fileDescriptor,
+            keychainTokenReader: { _ in
+                Issue.record("Repeated Keychain read inside credential provider")
+                return nil
+            },
+            keychainStatusReader: { _ in
+                let index = calls.withLock { $0 }
+                reads.withLock { $0.append(index) }
+                return index >= 56 ? .unavailable : .confirmedMissing
+            }
+        )
+        try output.fileHandleForWriting.close()
+        let responses = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
+        #expect(exit == 0)
+        #expect(responses.count == 58)
+        #expect(responses.allSatisfy { String(decoding: $0, as: UTF8.self).contains(#""isError":true"#) })
+        #expect(reads.withLock { $0 } == [1, 51, 52, 54, 55, 56, 57, 58])
+    }
+
     // MARK: - Deliverable 3: Safe 30s Keychain Caching + credential.gen + 401 Invalidation
 
     @Test("MCP caches Keychain token up to 30s TTL and invalidates immediately on credential.gen bump, 401, or TTL expiry")
