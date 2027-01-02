@@ -698,6 +698,44 @@ struct AppShortcutsTests {
         #expect(permissionState.isTrusted)
     }
 
+    @Test("SettingsWindowController default Task.sleep polling completes without crashing")
+    func settingsWindowDefaultPermissionPolling() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let dir = repoRoot.appendingPathComponent(".test-data/settings-default-polling-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(
+            dataDirectoryURL: dir.appendingPathComponent("Data"),
+            antigravityConfigDirectoryURL: dir.appendingPathComponent("Config")
+        )
+        let coord = try AppCoordinator(paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1"], capturer: UnusedSelectionCapturer(), dshReadinessCheck: { false })
+        let appearance = AppAppearancePreferences(defaults: UserDefaults(suiteName: "dev.codingrewind.qa.appearance")!)
+        let shortcuts = AppShortcuts(onCommand: { _ in })
+
+        final class FlagBox { var isTrusted = false }
+        let flagBox = FlagBox()
+        let permissionState = AccessibilityPermissionState(checkTrusted: { flagBox.isTrusted })
+        let settings = SettingsWindowController(
+            coordinator: coord,
+            appearance: appearance,
+            shortcuts: shortcuts,
+            permissionState: permissionState,
+            permissionPollInterval: .milliseconds(1),
+            onCommand: { _ in }
+        )
+        defer {
+            settings.window?.close()
+            shortcuts.stop()
+            Self.cleanUserDefaultsSuite("dev.codingrewind.qa.appearance")
+        }
+
+        settings.show()
+        #expect(settings.window?.isVisible == true)
+        #expect(!permissionState.isTrusted)
+        flagBox.isTrusted = true
+        try #require(try await waitForState(timeout: 2.0) { permissionState.isTrusted })
+    }
+
     @Test("CodingRewindAppDelegate.resetAccessibilityApproval only runs tccutil for approved bundle IDs")
     func resetAccessibilityApprovalValidation() {
         var executed: [(executable: String, arguments: [String])] = []

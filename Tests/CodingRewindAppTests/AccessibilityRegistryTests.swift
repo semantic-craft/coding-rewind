@@ -739,10 +739,11 @@ extension AppShortcutsTests {
                 permissionState: AccessibilityPermissionState { true },
                 navigationModel: nav,
                 onCommand: { _ in },
-                onClose: { settingsWindow.orderOut(nil) }
+                onClose: { [weak settingsWindow] in settingsWindow?.orderOut(nil) }
             )
             settingsWindow.orderFrontRegardless()
             defer {
+                (settingsWindow.contentView as? SettingsRootView)?.stopObserving()
                 settingsWindow.orderOut(nil)
             }
             try await flushAppKitUpdates()

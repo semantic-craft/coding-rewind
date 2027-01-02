@@ -663,7 +663,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     public let connectionDraft: SettingsConnectionDraft
     public let navigationModel: SettingsNavigationModel
     private let permissionPollInterval: Duration
-    private let waitForPoll: @MainActor (Duration) async throws -> Void
+    private let waitForPoll: (@MainActor (Duration) async throws -> Void)?
     private var permissionPollTask: Task<Void, Never>?
     private var hasCenteredOnce = false
 
@@ -677,7 +677,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         connectionDraft: SettingsConnectionDraft? = nil,
         navigationModel: SettingsNavigationModel = SettingsNavigationModel(),
         permissionPollInterval: Duration = .seconds(1),
-        waitForPoll: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        waitForPoll: (@MainActor (Duration) async throws -> Void)? = nil,
         onCommand: @escaping @MainActor (AppCommand) -> Void
     ) {
         let draft = connectionDraft ?? SettingsConnectionDraft(memosURL: coordinator.connectionSettings.memosURL)
@@ -755,7 +755,11 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         permissionPollTask = Task { @MainActor [weak self] in
             guard let self else { return }
             while !Task.isCancelled && self.window?.isVisible == true {
-                try? await self.waitForPoll(self.permissionPollInterval)
+                if let waitForPoll = self.waitForPoll {
+                    try? await waitForPoll(self.permissionPollInterval)
+                } else {
+                    try? await Task.sleep(for: self.permissionPollInterval)
+                }
                 guard !Task.isCancelled && self.window?.isVisible == true else { break }
                 self.permissionState.refresh()
                 self.loginItemController?.refresh()

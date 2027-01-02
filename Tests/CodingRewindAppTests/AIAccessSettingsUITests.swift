@@ -257,10 +257,11 @@ extension AppShortcutsTests {
                     delegate.perform(command)
                 }
             },
-            onClose: { window.orderOut(nil) }
+            onClose: { [weak window] in window?.orderOut(nil) }
         )
         window.orderFrontRegardless()
         defer {
+            (window.contentView as? SettingsRootView)?.stopObserving()
             window.orderOut(nil)
             panel.orderOut(nil)
             shortcuts.stop()
@@ -403,6 +404,8 @@ extension AppShortcutsTests {
         delegate.coordinator = coord
         let shortcuts = AppShortcuts(language: .zhHans) { delegate.perform($0) }
         let nav = SettingsNavigationModel(selectedPage: .integrations)
+        let feedback = ManualPoll()
+        defer { feedback.advance() }
         var copiedPayloads: [String] = []
         var dispatchedCommands: [AppCommand] = []
 
@@ -420,14 +423,16 @@ extension AppShortcutsTests {
             permissionState: AccessibilityPermissionState { true },
             navigationModel: nav,
             onCopyText: { copiedPayloads.append($0) },
+            waitForCopyFeedback: feedback.wait,
             onCommand: { command in
                 dispatchedCommands.append(command)
                 delegate.perform(command)
             },
-            onClose: { window.orderOut(nil) }
+            onClose: { [weak window] in window?.orderOut(nil) }
         )
         window.orderFrontRegardless()
         defer {
+            (window.contentView as? SettingsRootView)?.stopObserving()
             window.orderOut(nil)
             shortcuts.stop()
             if NSApplication.shared.responds(to: setEnhanced) {
@@ -442,6 +447,11 @@ extension AppShortcutsTests {
         #expect(pressAIAXButton(matching: { aiAXIdentifier($0) == "settings.antigravityCopyLaunchCommand" }, in: window))
         try await flushAppKitUpdates()
         #expect(copiedPayloads == [AntigravityIntegration.manualCDPStartupCommand])
+        let copiedFeedback = AppStrings.copiedMCPConfigFeedback(in: .zhHans)
+        #expect(hasAIAXText(copiedFeedback, in: window))
+        #expect(feedback.intervals == [.seconds(2)])
+        feedback.advance()
+        #expect(try await waitForState { !hasAIAXText(copiedFeedback, in: window) })
 
         diagnosticsBox.withLock {
             $0 = AntigravityRuntimeDiagnostics(
@@ -549,10 +559,11 @@ extension AppShortcutsTests {
             permissionState: AccessibilityPermissionState { true },
             navigationModel: nav,
             onCommand: { _ in },
-            onClose: { window.orderOut(nil) }
+            onClose: { [weak window] in window?.orderOut(nil) }
         )
         window.orderFrontRegardless()
         defer {
+            (window.contentView as? SettingsRootView)?.stopObserving()
             window.orderOut(nil)
             shortcuts.stop()
             if NSApplication.shared.responds(to: setEnhanced) {

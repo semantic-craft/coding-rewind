@@ -89,7 +89,7 @@ public enum DSHAppIntegration {
 public final class DSHCaptureBridgeWatcher {
     private let store: DSHCaptureBridgeStore
     private let pollInterval: Duration
-    private let waitForPoll: @MainActor (Duration) async throws -> Void
+    private let waitForPoll: (@MainActor (Duration) async throws -> Void)?
     private let handler: @MainActor (DSHCaptureBridgeRequest) async -> DSHCaptureBridgeReceipt
     private let onProcessed: (@MainActor () -> Void)?
     private let isDSHRunningProvider: @MainActor (_ excludingPID: pid_t?) -> Bool
@@ -141,7 +141,7 @@ public final class DSHCaptureBridgeWatcher {
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         installDirectoryWatcherEnabled: Bool = true,
         usesLegacyWatchers: @escaping () -> Bool = idleWatcherOptimizationDisabled,
-        waitForPoll: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        waitForPoll: (@MainActor (Duration) async throws -> Void)? = nil
     ) {
         self.store = store
         self.pollInterval = pollInterval
@@ -297,7 +297,12 @@ public final class DSHCaptureBridgeWatcher {
                         // Preserve explicit polling intervals supplied by callers.
                         let slow = self.pollInterval == .seconds(2) && self.isDirectoryWatcherActive
                             && !self.usesLegacyWatchers()
-                        try await self.waitForPoll(slow ? .seconds(30) : self.pollInterval)
+                        let interval: Duration = slow ? .seconds(30) : self.pollInterval
+                        if let waitForPoll = self.waitForPoll {
+                            try await waitForPoll(interval)
+                        } else {
+                            try await Task.sleep(for: interval)
+                        }
                     } catch {
                         break
                     }

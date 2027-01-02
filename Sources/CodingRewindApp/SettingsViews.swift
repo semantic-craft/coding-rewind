@@ -202,7 +202,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
     public var onCopyText: (@MainActor (String) -> Void)?
     public let onCommand: @MainActor (AppCommand) -> Void
     public let onClose: @MainActor () -> Void
-    private let waitForCopyFeedback: @MainActor (Duration) async throws -> Void
+    private let waitForCopyFeedback: (@MainActor (Duration) async throws -> Void)?
     private var didCopyMCPConfig = false { didSet { observation.refresh() } }
     private var copyFeedbackResetTask: Task<Void, Never>?
     private var didCopyCDPLaunchCommand = false { didSet { observation.refresh() } }
@@ -218,7 +218,7 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         connectionDraft: SettingsConnectionDraft? = nil,
         navigationModel: SettingsNavigationModel = SettingsNavigationModel(),
         onCopyText: (@MainActor (String) -> Void)? = nil,
-        waitForCopyFeedback: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        waitForCopyFeedback: (@MainActor (Duration) async throws -> Void)? = nil,
         onCommand: @escaping @MainActor (AppCommand) -> Void,
         onClose: @escaping @MainActor () -> Void
     ) {
@@ -243,7 +243,14 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         observation.start()
     }
 
-    func stopObserving() { observation.stop() }
+    func stopObserving() {
+        observation.stop()
+        copyFeedbackResetTask?.cancel()
+        copyFeedbackResetTask = nil
+        cdpCopyFeedbackResetTask?.cancel()
+        cdpCopyFeedbackResetTask = nil
+    }
+
     func resumeObserving() { observation.start() }
 
     private var lang: AppLanguage {
@@ -262,7 +269,11 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         didCopyMCPConfig = true
         copyFeedbackResetTask?.cancel()
         copyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
-            try? await waitForCopyFeedback(.seconds(2))
+            if let waitForCopyFeedback {
+                try? await waitForCopyFeedback(.seconds(2))
+            } else {
+                try? await Task.sleep(for: .seconds(2))
+            }
             guard !Task.isCancelled else { return }
             self?.didCopyMCPConfig = false
         }
@@ -281,7 +292,11 @@ public final class SettingsRootView: NSView, NSTextFieldDelegate {
         didCopyCDPLaunchCommand = true
         cdpCopyFeedbackResetTask?.cancel()
         cdpCopyFeedbackResetTask = Task { @MainActor [weak self, waitForCopyFeedback] in
-            try? await waitForCopyFeedback(.seconds(2))
+            if let waitForCopyFeedback {
+                try? await waitForCopyFeedback(.seconds(2))
+            } else {
+                try? await Task.sleep(for: .seconds(2))
+            }
             guard !Task.isCancelled else { return }
             self?.didCopyCDPLaunchCommand = false
         }
