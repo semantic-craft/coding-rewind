@@ -269,7 +269,7 @@ private func makeSleepMockClient() -> MemosClient {
 
 private func makeTempDir() throws -> URL {
     let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        .appendingPathComponent(".build/test-tmp-sleep-\(UUID().uuidString.lowercased())", isDirectory: true)
+        .appendingPathComponent(".test-data/sleep-\(UUID().uuidString.lowercased())", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
@@ -454,8 +454,67 @@ struct MemorySleepTests {
         #expect(!clusteredIDs.contains("place-item"))
     }
 
+    private func checkParity(
+        _ inputs: [MemorySleepInput], threshold: Double, now: Date, maxClusterSize: Int = 50
+    ) throws -> [(Int, Int, Double)] {
+        let config = MemorySleepConfig(olderThanHours: 0, similarityThreshold: threshold, maxClusterSize: maxClusterSize)
+        let naive = [MemorySleepEngine.disablePruneEnvironmentKey: "1"]
+        let expected = MemorySleepEngine.matchedEdgesForTesting(
+            inputs: inputs, threshold: threshold, usePruning: true, environment: naive
+        )
+        let reference = try MemorySleepEngine.analyze(inputs: inputs, config: config, now: now, environment: naive)
+        #expect(!reference.summary.pruningUsed)
+        for environment in [[:], [MemorySleepEngine.disableFastpathEnvironmentKey: "1"]] {
+            let edges = MemorySleepEngine.matchedEdgesForTesting(
+                inputs: inputs, threshold: threshold, usePruning: true, environment: environment
+            )
+            let identical = edges.elementsEqual(expected) { a, b in
+                a.0 == b.0 && a.1 == b.1 && a.2.bitPattern == b.2.bitPattern
+            }
+            #expect(identical, "Edge or score mismatch at \(threshold) with \(environment)")
+            let report = try MemorySleepEngine.analyze(inputs: inputs, config: config, now: now, environment: environment)
+            #expect(report.summary.pruningUsed)
+            #expect(report.clusters == reference.clusters)
+        }
+        return expected
+    }
+
+    @Test("Equal-DF term order keeps the IEEE-754 threshold edge at exactly 0.85")
+    func thresholdBitParity() throws {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        let inputs = [[1, 2, 1, 1, 2, 3], [2, 2, 1, 1, 3, 1]].enumerated().map { i, counts in
+            let words = counts.enumerated().flatMap { term, count in
+                Array(repeating: "word\(term)", count: count)
+            }
+            return MemorySleepInput(
+                id: "doc\(i)", memoName: "memos/doc\(i)", sourcePlatform: "x",
+                verbatimText: words.joined(separator: " "), createdAt: now
+            )
+        }
+        let boundary = 0.85
+        for threshold in [boundary, boundary.nextUp, boundary.nextDown] {
+            let edges = try checkParity(inputs, threshold: threshold, now: now)
+            #expect(edges.map { $0.2.bitPattern } == (threshold > boundary ? [] : [boundary.bitPattern]))
+        }
+    }
+
+    @Test("Layer 2 keeps case-sensitive Unicode scalars, private terms in norms and tied edges under the hub cap")
+    func sharedCleaningPreservesTokenization() throws {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        let texts = [
+            "AAKİbb", "aa bb", "AAkİbb", "aa bb private private", "界 東京", "東京 界",
+            "CC DD", "DD CC", "cc!dd", "dd?cc", "cc~dd", "dd-cc", "cc:dd",
+            "e\u{301} HtTpS://EXAMPLE.com/?s=1", "é https://example.com/"
+        ]
+        let inputs = texts.enumerated().map { i, text in
+            MemorySleepInput(id: "doc\(i)", memoName: "memos/doc\(i)", sourcePlatform: "x",
+                             verbatimText: text, createdAt: now)
+        }
+        _ = try checkParity(inputs, threshold: 0.85, now: now, maxClusterSize: 2)
+    }
+
     @Test("Layer 2 pruned Bayardo + Cauchy-Schwarz matches naive O(N^2) with 0 FN and 0 FP across bilingual corpus")
-    func layer2ExactParityAcrossThresholds() {
+    func layer2ExactParityAcrossThresholds() throws {
         var rng = SeededRNG(seed: 20261226)
         let enVocab = [
             "swift", "actor", "isolation", "memos", "archive", "ledger",
@@ -471,9 +530,9 @@ struct MemorySleepTests {
 
         let now = Date(timeIntervalSince1970: 1_798_000_000)
         var corpus: [MemorySleepInput] = []
-        corpus.reserveCapacity(140)
+        corpus.reserveCapacity(300)
 
-        for i in 0..<140 {
+        for i in 0..<300 {
             let text: String
             if i >= 20 && rng.nextDouble() < 0.35 {
                 // Near-duplicate derived from an earlier document with slight edits and tracking URL noise.
@@ -509,17 +568,7 @@ struct MemorySleepTests {
         }
 
         for threshold in [0.80, 0.85, 0.92, 0.99] {
-            let naive = MemorySleepEngine.matchedEdgesForTesting(inputs: corpus, threshold: threshold, usePruning: false)
-            let pruned = MemorySleepEngine.matchedEdgesForTesting(inputs: corpus, threshold: threshold, usePruning: true)
-            let naivePairs = Set(naive.map { "\($0.0)-\($0.1)" })
-            let prunedPairs = Set(pruned.map { "\($0.0)-\($0.1)" })
-            #expect(prunedPairs == naivePairs, "Mismatch at threshold \(threshold)")
-            #expect(pruned.count == naive.count)
-            for (a, b) in zip(naive, pruned) {
-                #expect(a.0 == b.0)
-                #expect(a.1 == b.1)
-                #expect(abs(a.2 - b.2) < 1e-12)
-            }
+            _ = try checkParity(corpus, threshold: threshold, now: now)
         }
     }
 
@@ -664,7 +713,22 @@ struct MemorySleepTests {
         #expect(threwDisabled)
 
         // Recovery MUST succeed even when CODING_REWIND_NO_SLEEP_TRIAGE=1.
-        let undoResult = try await disabledRepo.undoDuplicateTriage(batchID: batchID, now: now)
+        let boundary = now.addingTimeInterval(MemorySleepLedger.retentionSeconds)
+        let expired = boundary.addingTimeInterval(1)
+        let before = try Data(contentsOf: paths.sleepBatchesFileURL)
+        let ledger = MemorySleepLedger(fileURL: paths.sleepBatchesFileURL)
+        #expect(try disabledRepo.listSleepBatches(now: boundary).map(\.batchID) == [batchID])
+        #expect(try ledger.findBatch(id: batchID, now: boundary) != nil)
+        #expect(try disabledRepo.listSleepBatches(now: expired).isEmpty)
+        #expect(try ledger.findBatch(id: batchID, now: expired) == nil)
+        let requestCount = SleepMockURLProtocol.recordedRequests(suiteID: suiteID).count
+        await #expect(throws: RewindError.snippetNotFound(batchID)) {
+            try await disabledRepo.undoDuplicateTriage(batchID: batchID, now: expired)
+        }
+        #expect(SleepMockURLProtocol.recordedRequests(suiteID: suiteID).count == requestCount)
+        #expect(try Data(contentsOf: paths.sleepBatchesFileURL) == before)
+
+        let undoResult = try await disabledRepo.undoDuplicateTriage(batchID: batchID, now: boundary)
         #expect(undoResult.restoredMemoNames == applied.archivedMemoNames)
         #expect(!undoResult.alreadyRestored)
         #expect(undoResult.failed.isEmpty)
@@ -673,12 +737,81 @@ struct MemorySleepTests {
         #expect(MemorySleepEngine.isTriageEnabled())
     }
 
-    @Test("MemorySleepLedger enforces >=30d rolling retention, 0600 permissions, and stores zero memo bodies")
+    @Test("Batch notes normalize aliases, merge by ID, sort and tolerate missing or damaged storage")
+    func batchLocalNotes() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalNotesStore(fileURL: dir.appendingPathComponent("notes.json"))
+        #expect(store.loadAllNotes().isEmpty)
+        let date = Date(timeIntervalSince1970: 1_798_000_000)
+        let old = SnippetNote(id: "n1", author: "user", content: "old", createdAt: date)
+        let updated = SnippetNote(id: "n1", author: "user", content: "new", createdAt: date)
+        let early = SnippetNote(id: "n2", author: "user", content: "first", createdAt: date.addingTimeInterval(-10))
+        try store.appendNote(old, for: " memos/a ")
+        #expect(store.loadAllNotes()["a"] == store.loadNotes(for: "memos/a"))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode([
+            "memos/a": [old, early], "a": [updated], " memos/b ": [old, updated], "bad/id": [early]
+        ])
+        try data.write(to: store.fileURL)
+        #expect(store.loadAllNotes() == ["a": [early, updated], "b": [updated]])
+        try Data("{".utf8).write(to: store.fileURL)
+        #expect(store.loadAllNotes().isEmpty)
+    }
+
+    @Test("A live rollback restores per-request notes and re-enabling refreshes after the last comment await")
+    func dynamicFastpathAndLateNotes() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = try StoragePaths(dataDirectoryURL: dir)
+        let store = LocalNotesStore(fileURL: paths.localNotesFileURL)
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        let suiteID = "notes-\(UUID().uuidString.lowercased())"
+        let server = MockMemosServer(memos: ["a", "b"].map { id in
+            .init(name: "memos/\(id)", content: makeMemoContent(body: "same text"),
+                  createTime: "2026-12-01T08:00:00Z", state: "NORMAL")
+        })
+        SleepMockURLProtocol.register(suiteID: suiteID) { request, data in
+            if request.url?.path == "/api/memos/b/comments" {
+                let note = SnippetNote(id: "late", author: "user", content: "added during fetch", createdAt: now)
+                try? store.appendNote(note, for: "memos/a")
+            }
+            return await server.handle(request: request, body: data)
+        }
+        defer { SleepMockURLProtocol.unregister(suiteID: suiteID) }
+        let repo = SnippetRepository(paths: paths, environment: [
+            StoragePaths.qaEnvironmentKey: "1",
+            StoragePaths.memosURLEnvironmentKey: "https://\(suiteID).sleep.mock.local",
+            StoragePaths.memosTokenEnvironmentKey: "tok-sleep"
+        ], client: makeSleepMockClient())
+        let key = MemorySleepEngine.disableFastpathEnvironmentKey
+        let previous = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
+        }
+        let config = MemorySleepConfig(olderThanHours: 0)
+        setenv(key, "1", 1)
+        #expect(!MemorySleepEngine.isFastpathEnabled())
+        let legacy = try await repo.triageDuplicates(config, now: now)
+        #expect(legacy.clusters.first?.anchor.noteCount == 0)
+        #expect(try store.removeNotes(for: "a"))
+        unsetenv(key)
+        #expect(MemorySleepEngine.isFastpathEnabled())
+        let fast = try await repo.triageDuplicates(config, now: now)
+        #expect(fast.clusters.first?.anchor.id == "a")
+        #expect(fast.clusters.first?.anchor.noteCount == 1)
+    }
+
+    @Test("MemorySleepLedger enforces >30d rolling retention, 0600 permissions, and stores zero memo bodies")
     func ledgerRetentionAndZeroBodyStorage() throws {
         let tempDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let paths = try StoragePaths(dataDirectoryURL: tempDir)
         let ledger = MemorySleepLedger(fileURL: paths.sleepBatchesFileURL)
+
+        #expect(try ledger.loadBatches().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: ledger.fileURL.appendingPathExtension("lock").path))
 
         let now = Date(timeIntervalSince1970: 1_798_000_000)
         let day31Ago = now.addingTimeInterval(-31 * 24 * 3600)

@@ -52,10 +52,8 @@ public struct MemorySleepLedger: Sendable {
     }
 
     public func loadBatches(now: Date = Date()) throws -> [MemorySleepBatchRecord] {
-        _ = now
-        return try SidecarFileLock.withFileLock(at: fileURL) {
-            try readLocked().sorted(by: Self.newestFirst)
-        }
+        // Writers atomically replace the ledger. A snapshot read needs no lock file.
+        try readBatches().filter { !Self.isExpired($0, now: now) }.sorted(by: Self.newestFirst)
     }
 
     @discardableResult
@@ -82,7 +80,7 @@ public struct MemorySleepLedger: Sendable {
             undoneAt: nil
         )
         try SidecarFileLock.withFileLock(at: fileURL) {
-            var batches = try readLocked().filter { !Self.isExpired($0, now: now) }
+            var batches = try readBatches().filter { !Self.isExpired($0, now: now) }
             batches.append(record)
             batches.sort(by: Self.newestFirst)
             try writeLocked(batches)
@@ -93,7 +91,7 @@ public struct MemorySleepLedger: Sendable {
     @discardableResult
     public func markUndone(batchID: String, now: Date = Date()) throws -> MemorySleepBatchRecord? {
         try SidecarFileLock.withFileLock(at: fileURL) {
-            let loaded = try readLocked()
+            let loaded = try readBatches()
             var retained = loaded.filter { !Self.isExpired($0, now: now) }
             var changed = retained.count != loaded.count
             var updatedRecord: MemorySleepBatchRecord?
@@ -126,7 +124,7 @@ public struct MemorySleepLedger: Sendable {
         return lhs.batchID < rhs.batchID
     }
 
-    private func readLocked() throws -> [MemorySleepBatchRecord] {
+    private func readBatches() throws -> [MemorySleepBatchRecord] {
         guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
             return []
         }
