@@ -178,6 +178,7 @@ public final class LibraryWindowController: NSWindowController, NSWindowDelegate
     }
 
     public func presentAndFocus() {
+        coordinator.hydrateLibraryCacheIfNeeded()
         let wasMounted = isContentMounted
         mountContentIfNeeded()
         guard let window else { return }

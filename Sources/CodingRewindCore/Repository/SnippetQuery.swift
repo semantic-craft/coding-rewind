@@ -97,6 +97,17 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let hotCards: [RewindCard]
     public let resolution: SnippetResolutionMode
     public let pendingOutboxCount: Int
+    public let includesHotCards: Bool
+
+    init(snippets: [SnippetRecord], places: [PlaceRecord], hotCards: [RewindCard],
+         resolution: SnippetResolutionMode, pendingOutboxCount: Int, includesHotCards: Bool = true) {
+        self.snippets = snippets
+        self.places = places
+        self.hotCards = hotCards
+        self.resolution = resolution
+        self.pendingOutboxCount = pendingOutboxCount
+        self.includesHotCards = includesHotCards
+    }
 }
 
 package typealias LibrarySnapshotCache = OSAllocatedUnfairLock<(snapshot: LibrarySnapshot, expires: ContinuousClock.Instant)?>

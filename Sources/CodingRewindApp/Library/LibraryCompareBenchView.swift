@@ -18,6 +18,7 @@ final class LibraryCompareBenchView: RewindView {
     private var renderedColumns: ColumnContent?
     private var columnBoxes: [String: NSBox] = [:]
     private let columnArea = RewindView()
+    private let divider = RewindUI.divider()
     private let drawer = NSStackView.column()
     private let titleField = RewindField()
     private let bodyField = RewindField()
@@ -103,7 +104,7 @@ final class LibraryCompareBenchView: RewindView {
                                                 .stageAndOpenHandoff(clipIDs: benchItemIDs), role: .secondary))
         header.addArrangedSubview(context.button(AppStrings.libraryCompareCloseButton(in: language), ID.close, .closeCompareBench))
         updateColumns()
-        content.display([header, columnArea, RewindUI.divider(), drawer])
+        content.display([header, columnArea, divider, drawer])
         renderDrawer()
     }
 
@@ -164,7 +165,7 @@ final class LibraryCompareBenchView: RewindView {
             text.appendRow(NSStackView.row([RewindUI.label(title, color: link.kind.tint, lines: 0), button]))
             if let reason = link.rationale, !reason.isEmpty { text.appendRow(RewindUI.label(reason, lines: 0)) }
         }
-        let date = item.createdAt.formatted(.dateTime.month().day().hour().minute().locale(language.locale))
+        let date = item.createdAt.formatted(LibraryDates.timestamp(language))
         let source = NSStackView.row([context.source(item.source, item.sourcePlatform), NSView.spring(), RewindUI.caption(date)])
         let body = NSStackView.column([header, source, RewindUI.divider(), NSScrollView.scrolling(text.padded(2))])
         let card = context.framedCard(item, id: ID.column(id), content: body)

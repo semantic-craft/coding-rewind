@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import AppKit
-import CodingRewindCore
+@testable import CodingRewindCore
 import Foundation
 import os
 import Testing
@@ -471,6 +471,134 @@ private struct HUDManagementUnusedCapturer: SelectionCapturing {
 }
 
 extension AppShortcutsTests {
+    @Test func quickPeekHUDManagementTestsRefreshVerbatimBytes() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+        try #require(LibraryRendering.windowed)
+        let c = harness.coordinator
+        let id = "rw-normalization"
+        let now = Date()
+        let nfd = "cafe\u{301}", nfc = "caf\u{E9}"
+        var copies: [[UInt8]] = []
+        c.onCopyText = { copies.append(Array($0.utf8)) }
+        c.focusedCardID = id
+        c.cardDetailStates[id] = .loaded(.init(context: nil, notes: [], isCompleteFromServer: true))
+        func card(_ text: String) -> RewindCard {
+            RewindCard(id: id, rawContent: text, status: .ready, sourcePlatform: "macos",
+                       sourceTitle: "Mac", verbatimText: text, createdAt: now, isOfflinePending: true)
+        }
+        func shows(_ text: String, in view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.stringValue.utf8.elementsEqual(text.utf8) { return true }
+            return view.subviews.contains { shows(text, in: $0) }
+        }
+        c.cards = [card(nfd)]
+        harness.panel.presentNonActivating()
+        for text in [nfd, nfc] {
+            c.cards[0] = card(text)
+            try await flushAppKitUpdates()
+            let row = try #require(findMgmtAXElement(identifier: AXID.HUD.card(id), in: harness.panel) as? ClipSurface)
+            let menu = try #require(row.menu)
+            let index = try #require(menu.items.firstIndex { $0.title == AppStrings.copyClipTextMenu(in: c.language) })
+            let inspector = try #require(findMgmtAXElement(identifier: AXID.HUD.Inspector.container, in: harness.panel) as? HUDCardInspectorView)
+            #expect(shows(text, in: inspector))
+            copies.removeAll()
+            menu.performActionForItem(at: index)
+            #expect(pressMgmtAXElement(identifier: AXID.HUD.Inspector.copyText, in: inspector))
+            #expect(copies == [Array(text.utf8), Array(text.utf8)])
+        }
+    }
+
+    @Test func quickPeekHUDManagementTestsWindowedStateAndJump() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+        let c = harness.coordinator
+        let now = Date()
+        let ref = try #require(PlaceRef(tag: "project/rewind"))
+        let records = (0..<96).map { i in
+            SnippetRecord(id: "hud-\(i)", status: .ready, sourcePlatform: "chatgpt", title: "Clip \(i)",
+                          sourceTitle: "ChatGPT", verbatimText: "Snippet \(i)", createdAt: now.addingTimeInterval(-Double(i)),
+                          dataOrigin: .offlinePending, tags: i.isMultiple(of: 2) ? [] : [ref.tag])
+        }
+        c.places = [PlaceRecord(ref: ref, title: "Rewind")]
+        c.libraryRecords = records
+        c.cards = records.map(LibraryProjector.synthesizeRewindCard(from:))
+        let id = records[0].id
+        let last = records[95].id
+        c.focusedCardID = id
+        harness.panel.presentNonActivating()
+        try await flushAppKitUpdates()
+        let panel = harness.panel
+        typealias ID = AXID.HUD
+        let row = try #require(findMgmtAXElement(identifier: ID.card(id), in: panel) as? ClipSurface)
+        let archive = try #require(row.control(RewindButton.self, identifiedBy: ID.cardArchive(id)))
+        let delete = try #require(row.control(RewindButton.self, identifiedBy: ID.cardDelete(id)))
+        let preview = try #require(row.control(RewindButton.self, identifiedBy: ID.cardPreview(id)))
+        let menu = try #require(row.menu)
+        let title = menu.items.first?.title
+        #expect(preview.isAccessibilitySelected())
+        c.toggleCheck(for: id)
+        c.lockedConversationCardIDs = [id]
+        try await flushAppKitUpdates()
+        #expect((findMgmtAXElement(identifier: ID.card(id), in: panel) as? ClipSurface) === row)
+        #expect(mgmtAXHasSelectedAncestor(identifier: ID.cardArchive(id), in: panel))
+        #expect(!archive.isEnabled && !delete.isEnabled)
+        #expect(menu.items.last?.isEnabled == false)
+        c.lockedConversationCardIDs = []
+        c.isMutatingCards = true
+        c.pendingDeleteConfirmation = PendingDeleteConfirmation(cardIDs: [id], allOfflinePending: true)
+        try await flushAppKitUpdates()
+        #expect(!archive.isEnabled && !delete.isEnabled && menu.items.last?.isEnabled == false)
+        #expect(delete.contentTintColor == NSColor.systemRed)
+        c.cancelDeleteConfirmation()
+        c.isMutatingCards = false
+        c.toggleCheck(for: id)
+        c.stepHUDFocus(delta: 1)
+        try await flushAppKitUpdates()
+        #expect(archive.isEnabled && delete.isEnabled && menu.items.last?.isEnabled == true)
+        #expect(!row.isAccessibilitySelected() && !preview.isAccessibilitySelected())
+        #expect(menu.items.first?.title != title)
+        row.hover?(true)
+        #expect(delete.alphaValue == 1)
+        row.hover?(false)
+        #expect(delete.alphaValue < 1)
+        for section in [HUDSection.hot, .allHistory, .unplaced, .place(ref)] {
+            c.hudSection = section
+            let visible = c.hudVisibleCards
+            let start = try #require(visible.first?.id)
+            let end = try #require(visible.last?.id)
+            let browse = section != .hot && section != .allHistory
+            func mounted(_ clip: String) -> Bool {
+                hasMgmtAXIdentifier(browse ? ID.record(clip) : ID.card(clip), in: panel)
+            }
+            c.focusHUDCard(id: start)
+            try await flushAppKitUpdates()
+            #expect(mounted(start) && !mounted(end))
+            c.stepHUDFocus(delta: 95)
+            try await flushAppKitUpdates()
+            #expect(mounted(end) && !mounted(start))
+            #expect(c.hudFocusedCard?.id == end)
+        }
+        c.searchText = "Snippet"
+        c.focusHUDCard(id: last)
+        try await flushAppKitUpdates()
+        #expect(hasMgmtAXIdentifier(ID.card(last), in: panel))
+        #expect(!hasMgmtAXIdentifier(ID.card(id), in: panel))
+        let flag = "CODING_REWIND_NO_LIBRARY_VIRTUALIZATION"
+        let saved = ProcessInfo.processInfo.environment[flag]
+        defer { if let saved { setenv(flag, saved, 1) } else { unsetenv(flag) } }
+        setenv(flag, "1", 1)
+        c.searchText = "Snippet 9"
+        c.toggleCheck(for: last)
+        try await flushAppKitUpdates()
+        #expect(c.filteredCards.allSatisfy { hasMgmtAXIdentifier(ID.card($0.id), in: panel) })
+        #expect(mgmtAXHasSelectedAncestor(identifier: ID.cardArchive(last), in: panel))
+        unsetenv(flag)
+        c.searchText = "Snippet"
+        try await flushAppKitUpdates()
+        #expect(!hasMgmtAXIdentifier(ID.card(id), in: panel))
+        #expect(mgmtAXHasSelectedAncestor(identifier: ID.cardArchive(last), in: panel))
+    }
+
     @Test func quickPeekHUDCardButtonsWorkInNonActivatingAndActiveModesWithoutHover() async throws {
         let harness = try HUDManagementHarness.make()
         defer { harness.tearDown() }

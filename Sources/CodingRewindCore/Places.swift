@@ -190,6 +190,10 @@ public struct PlaceRecord: Codable, Equatable, Sendable {
         self.archived = archived
     }
 
+    var lowercasedSearchFields: [String] {
+        [title.lowercased(), ref.tag] + aliases.map { $0.lowercased() }
+    }
+
     public func matches(_ needle: String) -> Bool {
         let lowered = needle.lowercased()
         return title.lowercased().contains(lowered)

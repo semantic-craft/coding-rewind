@@ -15,6 +15,42 @@ extension AppShortcutsTests {
         #expect(edits == ["#project/alpha"])
     }
 
+    @Test func metadataEditorRebasesCleanDraftWithoutClobberingLocalEdits() throws {
+        let editor = SnippetMetadataEditorView()
+        let ids = AXID.MetadataEditor.libraryInspector
+        func update(_ draft: SnippetMetadataDraft) {
+            editor.update(initialDraft: draft, isDisabled: false, language: .en,
+                          namespace: ids, onSave: { _ in }, onCancel: {})
+        }
+        func button(_ id: String, in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.accessibilityIdentifier() == id { return button }
+            let detached = (view as? NSStackView)?.detachedViews ?? []
+            for child in view.subviews + detached {
+                if let match = button(id, in: child) { return match }
+            }
+            return nil
+        }
+
+        update(.init(title: "Old", color: nil))
+        let title = try #require(editor.editableField(ids.title))
+        let clearColor = try #require(button(ids.clearColor, in: editor))
+        let save = try #require(button(ids.save, in: editor))
+        #expect(title.stringValue == "Old")
+        #expect(clearColor.isHidden)
+        #expect(!save.isEnabled)
+
+        update(.init(title: "Saved", color: .purple))
+        #expect(title.stringValue == "Saved")
+        #expect(!clearColor.isHidden)
+        #expect(!save.isEnabled)
+
+        title.setAccessibilityValue("In Progress")
+        #expect(save.isEnabled)
+        update(.init(title: "Background", color: .rose))
+        #expect(title.stringValue == "In Progress")
+        #expect(save.isEnabled)
+    }
+
     @Test func nativeMetadataFocusAndReturnSubmitOnlyValidatedChanges() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 380),
                               styleMask: [.titled], backing: .buffered, defer: false)

@@ -527,6 +527,209 @@ extension AppShortcutsTests {
             )
         }
 
+        @Test func cachedPresentationRetainsDisclosureAndConsumesCoveredSearch() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            let c = harness.coordinator
+            let context = CaptureContext(sessionTitle: "Test", prompt: "Prompt",
+                                         recentTurns: [.init(role: "user", text: "Earlier")])
+            let now = Date()
+            let records = ["first", "second"].map {
+                SnippetRecord(id: $0, status: .ready, sourcePlatform: "chatgpt", sourceTitle: "ChatGPT",
+                              verbatimText: $0, createdAt: now, dataOrigin: .remote, conversationContext: context)
+            }
+            let url = try #require(c.paths.resolveMemosBaseURL(environment: c.environment))
+            let token = try #require(c.environment[StoragePaths.memosTokenEnvironmentKey])
+            try LibraryCache(fileURL: c.paths.libraryCacheFileURL).save(snippets: records, places: [], baseURL: url,
+                                                                        token: token, syncedAt: now)
+            c.libraryFocusedClipID = "first"
+            harness.controller.presentAndFocus()
+            #expect(c.libraryRecords?.map(\.id) == ["first", "second"])
+            let window = try #require(harness.controller.window)
+            let root = try #require(window.contentView)
+            try await flushAppKitUpdates()
+            func turns() throws -> RewindButton {
+                try #require(root.control(RewindButton.self, identifiedBy: AXID.Library.Inspector.toggleTurns))
+            }
+            let toggle = try turns()
+            #expect(toggle.isAccessibilityExpanded())
+            #expect(toggle.accessibilityPerformPress())
+            c.cardDetailStates["first"] = .loaded(.init(context: context, notes: [], isCompleteFromServer: true))
+            try await flushAppKitUpdates()
+            #expect(try !turns().isAccessibilityExpanded())
+            c.libraryFocusedClipID = "second"
+            try await flushAppKitUpdates()
+            #expect(try turns().isAccessibilityExpanded())
+            let search = try #require(root.editableField(AXID.Library.searchField))
+            let event = try makeLibraryKeyEvent(windowNumber: window.windowNumber, keyCode: 3,
+                                                characters: "f", modifiers: .command)
+            c.placePicker = PlacePickerState(targetID: "second", query: "")
+            #expect(window.performKeyEquivalent(with: event))
+            try await flushAppKitUpdates()
+            #expect(search.currentEditor() == nil)
+            c.closePlacePicker()
+            try await flushAppKitUpdates()
+            #expect(search.currentEditor() == nil)
+            #expect(window.performKeyEquivalent(with: event))
+            try await flushAppKitUpdates()
+            #expect(search.currentEditor() != nil)
+        }
+
+        @Test func repeatedTensionRowsRebindFocusAndShareExpansion() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            let c = harness.coordinator
+            let now = Date()
+            c.libraryRecords = ["a", "b", "c"].map { id in
+                SnippetRecord(id: id, status: .ready, sourcePlatform: "chatgpt", title: id, sourceTitle: "ChatGPT",
+                    verbatimText: "Excerpt \(id)", createdAt: now, dataOrigin: .offlinePending,
+                    links: id == "a" ? [.init(kind: .contradicts, targetID: "b"), .init(kind: .contradicts, targetID: "c")] : [])
+            }
+            c.libraryScope = .tensions
+            c.libraryLayoutMode = .readingStrip
+            c.libraryFocusedClipID = "b"
+            harness.controller.presentAndFocus()
+            let window = try #require(harness.controller.window)
+            try await flushAppKitUpdates()
+            let groups = c.libraryProjection.tensions.filter { $0.kind == .contradiction }
+            try #require(groups.count == 2)
+            let first = groups[0].id
+            let second = groups[1].id
+            typealias ID = AXID.Library
+            func row(_ scope: String) -> ClipSurface? {
+                var visited = Set<ObjectIdentifier>()
+                return findLibraryAXElement(identifier: ID.readingStripRow("a", scopeID: scope),
+                                            in: window, visited: &visited) as? ClipSurface
+            }
+            let original = try #require(row(first))
+            let sibling = try #require(row(second))
+            #expect(original !== sibling)
+            #expect(original.accessibilityPerformPress())
+            try await flushAppKitUpdates()
+            #expect(c.libraryFocusedClipID == "a")
+            #expect(row(first) === original && row(second) === sibling)
+            #expect(sibling.accessibilityPerformPress())
+            try await flushAppKitUpdates()
+            for group in [first, second] {
+                #expect(hasLibraryAXIdentifier(ID.readingStripExpanded("a", scopeID: group), in: window))
+                #expect(!hasLibraryAXIdentifier(ID.readingStripFocus("a", scopeID: group), in: window))
+            }
+            let expanded = try #require(row(first))
+            await c.handleLibraryIntent(.focusClip("b"))
+            try await flushAppKitUpdates()
+            #expect(row(first) === expanded)
+            #expect(hasLibraryAXIdentifier(ID.readingStripFocus("a", scopeID: first), in: window))
+            #expect(expanded.accessibilityPerformPress())
+            try await flushAppKitUpdates()
+            #expect(c.libraryFocusedClipID == "a")
+            #expect(hasLibraryAXIdentifier(ID.readingStripExpanded("a", scopeID: second), in: window))
+            c.librarySearchText = "missing"
+            try await flushAppKitUpdates()
+            c.librarySearchText = ""
+            try await flushAppKitUpdates()
+            #expect(!hasLibraryAXIdentifier(ID.readingStripExpanded("a", scopeID: first), in: window))
+        }
+
+        @Test func virtualizedRowsAndInspectorRefreshVerbatimBytes() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            try #require(LibraryRendering.windowed)
+            let c = harness.coordinator
+            let now = Date()
+            let id = "rw-normalization"
+            let nfd = "cafe\u{301}", nfc = "caf\u{E9}"
+            var copied: [UInt8] = []
+            c.onCopyText = { copied = Array($0.utf8) }
+            c.libraryFocusedClipID = id
+            func record(_ text: String) -> SnippetRecord {
+                SnippetRecord(id: id, status: .ready, sourcePlatform: "chatgpt", title: "Clip",
+                              sourceTitle: "ChatGPT", sourceURL: "conversation://shared", verbatimText: text,
+                              createdAt: now, dataOrigin: .offlinePending)
+            }
+            func shows(_ text: String, in view: NSView) -> Bool {
+                if let field = view as? NSTextField, field.stringValue.utf8.elementsEqual(text.utf8) { return true }
+                return view.subviews.contains { shows(text, in: $0) }
+            }
+            c.libraryRecords = [record(nfd)]
+            harness.controller.presentAndFocus()
+            let root = try #require(harness.controller.window?.contentView as? LibrarySplitRootView)
+            for mode in LibraryLayoutMode.allCases {
+                c.libraryLayoutMode = mode
+                let identifier = switch mode {
+                case .bentoCards: AXID.Library.card(id)
+                case .readingStrip: AXID.Library.readingStripRow(id)
+                case .sessionTimeline: AXID.Library.sessionCard(id)
+                }
+                for text in [nfd, nfc] {
+                    // Mutate in place so Observation delivers even canonically equal strings to the root.
+                    c.libraryRecords?[0] = record(text)
+                    try await flushAppKitUpdates()
+                    var visited = Set<ObjectIdentifier>()
+                    let row = try #require(findLibraryAXElement(identifier: identifier, in: root, visited: &visited) as? ClipSurface)
+                    #expect(shows(text, in: row), "\(mode)")
+                    copied.removeAll()
+                    #expect(pressLibraryAXElement(identifier: AXID.Library.Inspector.copyExcerpt, in: root))
+                    #expect(copied == Array(text.utf8), "\(mode)")
+                }
+            }
+        }
+
+        @Test func keyboardJumpMountsBothEndsOfEachLayoutAndRollback() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            let c = harness.coordinator
+            let now = Date()
+            let records = (0..<64).map { i in
+                SnippetRecord(id: "row-\(i)", status: .ready, sourcePlatform: "chatgpt", title: "Clip \(i)",
+                              sourceTitle: "ChatGPT", sourceURL: "conversation://shared", verbatimText: "Excerpt \(i)",
+                              createdAt: now.addingTimeInterval(-Double(i)), dataOrigin: .offlinePending)
+            }
+            c.libraryRecords = records
+            let first = records[0].id
+            let last = records[63].id
+            c.libraryFocusedClipID = first
+            harness.controller.presentAndFocus()
+            let window = try #require(harness.controller.window)
+            let flag = "CODING_REWIND_NO_LIBRARY_VIRTUALIZATION"
+            let saved = ProcessInfo.processInfo.environment[flag]
+            defer { if let saved { setenv(flag, saved, 1) } else { unsetenv(flag) } }
+            for mode in LibraryLayoutMode.allCases {
+                c.libraryLayoutMode = mode
+                c.libraryFocusedClipID = first
+                try await flushAppKitUpdates()
+                func mounted(_ id: String) -> Bool {
+                    let identifier = switch mode {
+                    case .bentoCards: AXID.Library.card(id)
+                    case .readingStrip: AXID.Library.readingStripRow(id)
+                    case .sessionTimeline: AXID.Library.sessionCard(id)
+                    }
+                    return hasLibraryAXIdentifier(identifier, in: window)
+                }
+                #expect(mounted(first) && !mounted(last))
+                await c.handleLibraryIntent(.stepFocus(delta: 63))
+                try await flushAppKitUpdates()
+                #expect(c.libraryFocusedClipID == last)
+                #expect(mounted(last) && !mounted(first))
+                c.applyFilter(.searchLibrary("Excerpt 63"))
+                try await flushAppKitUpdates()
+                #expect(c.libraryProjection.visibleItems.map(\.id) == [last])
+                #expect(mounted(last))
+                c.applyFilter(.searchLibrary(""))
+                try await flushAppKitUpdates()
+                await c.handleLibraryIntent(.focusClip(first))
+                try await flushAppKitUpdates()
+                #expect(mounted(first) && !mounted(last))
+                c.libraryRecords = Array(records.prefix(6))
+                setenv(flag, "1", 1)
+                try await flushAppKitUpdates()
+                #expect(records.prefix(6).allSatisfy { mounted($0.id) })
+                unsetenv(flag)
+                c.libraryRecords = records
+                try await flushAppKitUpdates()
+                #expect(mounted(first) && !mounted(last))
+            }
+        }
+
         private func makeSeededServer(
             now: Date = Date(),
             chatExcerpt: String = "Hot ChatGPT excerpt inheriting session place."

@@ -61,36 +61,36 @@ struct AntigravityActionHandoffTests {
             turnIndex: 2,
             lifetime: 5
         )
+        let submitted = TestSignal()
         let responder = Task.detached {
-            try await waitForFiles(in: [store.requestsDirectory], timeout: 0.75) {
-                let files = (try? FileManager.default.contentsOfDirectory(
-                    at: store.requestsDirectory,
-                    includingPropertiesForKeys: nil
-                )) ?? []
-                if let fileURL = files.first(where: { $0.pathExtension == "json" }),
-                   let data = try? Data(contentsOf: fileURL),
-                   let decoded = try? JSONDecoder().decode(AntigravityActionRequest.self, from: data) {
-                    var reqInfo = stat()
-                    #expect(lstat(fileURL.path, &reqInfo) == 0)
-                    #expect((reqInfo.st_mode & 0o077) == 0)
-                    #expect(decoded.version == 1)
-                    #expect(decoded.action == .jumpToSnippet)
-                    #expect(decoded.sessionId == "sess-ag-100")
-                    #expect(decoded.fingerprint == "line one line two")
-                    #expect(decoded.stepIndex == 4)
-                    #expect(decoded.turnIndex == 2)
-                    try? store.saveReceipt(AntigravityActionReceipt(
-                        requestId: decoded.requestId,
-                        state: .succeeded,
-                        strategy: "fingerprint",
-                        updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
-                    ))
-                    return true
-                }
-                return false
-            }
+            guard await submitted.wait(timeout: 5.0) else { return false }
+            let files = try FileManager.default.contentsOfDirectory(
+                at: store.requestsDirectory,
+                includingPropertiesForKeys: nil
+            )
+            guard let fileURL = files.first(where: { $0.pathExtension == "json" }) else { return false }
+            let data = try Data(contentsOf: fileURL)
+            let decoded = try JSONDecoder().decode(AntigravityActionRequest.self, from: data)
+            var reqInfo = stat()
+            #expect(lstat(fileURL.path, &reqInfo) == 0)
+            #expect((reqInfo.st_mode & 0o077) == 0)
+            #expect(decoded.version == 1)
+            #expect(decoded.action == .jumpToSnippet)
+            #expect(decoded.sessionId == "sess-ag-100")
+            #expect(decoded.fingerprint == "line one line two")
+            #expect(decoded.stepIndex == 4)
+            #expect(decoded.turnIndex == 2)
+            try store.saveReceipt(AntigravityActionReceipt(
+                requestId: decoded.requestId,
+                state: .succeeded,
+                strategy: "fingerprint",
+                updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+            ))
+            return true
         }
-        let result = await client.perform(req, timeout: 2.0, pollInterval: .milliseconds(20))
+        let result = await client.perform(
+            req, timeout: 5.0, pollInterval: .milliseconds(20), beforePoll: { submitted.signal() }
+        )
         #expect(try await responder.value)
         #expect(result == .succeeded)
         #expect(!FileManager.default.fileExists(atPath: store.requestURL(for: req.requestId).path))

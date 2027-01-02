@@ -239,6 +239,69 @@ public struct OfflineOutbox: Sendable {
         (try? readEntries()) ?? []
     }
 
+    // A metadata projection must never be used for delivery or a queue rewrite.
+    struct Metadata {
+        let clientClipId: String
+        let memoContent: String
+        let createdAt: Date
+
+        init(_ entry: OutboxEntry) {
+            clientClipId = entry.clientClipId
+            memoContent = entry.memoContent
+            createdAt = entry.createdAt
+        }
+    }
+
+    func loadMetadataEntries(environment: [String: String] = [:]) -> [Metadata] {
+        guard SnippetRepository.queryFastPath(environment) else { return loadEntries().map(Metadata.init) }
+        guard let data = try? SidecarFile.read(at: fileURL), !data.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        // Reuse the full schema (including optional fields), replacing only the attachment decoder.
+        decoder.dataDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let encoded = try container.decode(String.self)
+            guard Self.validBase64(encoded) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid original data")
+            }
+            return Data()
+        }
+        var result: [Metadata] = []
+        var start = data.startIndex
+        while start < data.endIndex {
+            let end = data.withUnsafeBytes { bytes -> Int in
+                guard let base = bytes.baseAddress,
+                      let newline = memchr(base + start, 10, bytes.count - start) else { return data.endIndex }
+                return UnsafeRawPointer(newline) - base
+            }
+            if start < end, let entry = try? decoder.decode(OutboxEntry.self, from: data[start..<end]) {
+                result.append(Metadata(entry))
+            }
+            start = end + 1
+        }
+        return result
+    }
+
+    private static let base64Alphabet: [Bool] = {
+        var table = Array(repeating: false, count: 256)
+        for byte in 65...90 { table[byte] = true }   // A-Z
+        for byte in 97...122 { table[byte] = true }  // a-z
+        for byte in 48...57 { table[byte] = true }   // 0-9
+        table[43] = true                             // +
+        table[47] = true                             // /
+        return table
+    }()
+
+    private static func validBase64(_ encoded: String) -> Bool {
+        var encoded = encoded
+        return encoded.withUTF8 { bytes in
+            if bytes.isEmpty { return true }
+            guard bytes.count.isMultiple(of: 4) else { return false }
+            let padding = bytes.last == 61 ? (bytes.dropLast().last == 61 ? 2 : 1) : 0
+            return bytes.dropLast(padding).allSatisfy { base64Alphabet[Int($0)] }
+        }
+    }
+
     private func readEntries() throws -> [OutboxEntry] {
         guard let data = try SidecarFile.read(at: fileURL), !data.isEmpty else {
             return []

@@ -17,6 +17,18 @@ public struct LocalNotesStore: Sendable {
         return SnippetNote.merged(all[normalized] ?? [])
     }
 
+    public func loadAllNotes() -> [String: [SnippetNote]] {
+        guard let all = try? loadAll() else { return [:] }
+        var normalized = all
+        // Merge aliases deterministically, giving the canonical key the last word.
+        for key in all.keys.sorted() {
+            let id = try? MemosWireFormat.normalizeSnippetID(key)
+            guard id != key, let notes = normalized.removeValue(forKey: key) else { continue }
+            if let id { normalized[id] = notes + (normalized[id] ?? []) }
+        }
+        return normalized.mapValues(SnippetNote.merged)
+    }
+
     public func appendNote(_ note: SnippetNote, for snippetID: String) throws {
         let normalized = try MemosWireFormat.normalizeSnippetID(snippetID)
         try SidecarFileLock.withFileLock(at: fileURL) {

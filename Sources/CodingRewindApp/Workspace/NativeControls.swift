@@ -173,15 +173,18 @@ final class RewindMenuItem: NSMenuItem {
 }
 
 final class ClipSurface: RewindView {
-    private let clicked: () -> Void
+    var onPress: () -> Void
 
     init(onPress: @escaping () -> Void) {
-        clicked = onPress
+        self.onPress = onPress
         super.init(frame: .zero)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var measureContent: ((CGFloat) -> CGFloat)?
+    var updateInteractionState: ((String?) -> Void)?
+    private(set) var hovering = false
     var hover: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
 
@@ -190,6 +193,15 @@ final class ClipSurface: RewindView {
         stripe.boxType = .custom
         stripe.fillColor = tint
         stripe.borderWidth = 0
+        if let measure = measureContent {
+            measureContent = { width in
+                let height = measure(width)
+                stripe.frame = NSRect(x: 0, y: 4, width: 3, height: max(0, height - 8))
+                return height
+            }
+            addSubview(stripe)
+            return
+        }
         stripe.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stripe)
         NSLayoutConstraint.activate([stripe.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -197,8 +209,8 @@ final class ClipSurface: RewindView {
             stripe.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)])
     }
 
-    override func accessibilityPerformPress() -> Bool { clicked(); return true }
-    override func mouseDown(with event: NSEvent) { clicked() }
+    override func accessibilityPerformPress() -> Bool { onPress(); return true }
+    override func mouseDown(with event: NSEvent) { onPress() }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -208,6 +220,6 @@ final class ClipSurface: RewindView {
         addTrackingArea(area)
         tracking = area
     }
-    override func mouseEntered(with event: NSEvent) { hover?(true) }
-    override func mouseExited(with event: NSEvent) { hover?(false) }
+    override func mouseEntered(with event: NSEvent) { hovering = true; hover?(true) }
+    override func mouseExited(with event: NSEvent) { hovering = false; hover?(false) }
 }

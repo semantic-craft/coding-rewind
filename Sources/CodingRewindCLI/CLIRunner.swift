@@ -4,6 +4,8 @@ import CodingRewindCore
 import Darwin
 import Foundation
 
+private typealias RepositoryContext = (paths: StoragePaths, environment: [String: String], bundledCredentialsURL: URL?)
+
 private final class MCPSessionTokenBox: @unchecked Sendable {
     struct Key: Equatable, Sendable {
         let normalizedBaseURL: String
@@ -11,13 +13,28 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private var fixedDirectory: RepositoryContext?
     private var key: Key?
     private var token: String?
     private var tokenExpiresAt: Date?
+    private var missingRequest: MemosCredentialContext?
     private var lastTokenDigest: String?
     private var snapshots = LibrarySnapshotCache(initialState: nil)
 
-    func get(for key: Key?, now: Date) -> (token: String?, snapshots: LibrarySnapshotCache?) {
+    // Reuse only the explicit --data-dir paths. The endpoint, access mode
+    // and credential generation are still read from disk on demand.
+    func directoryContext(resolve: () throws -> RepositoryContext) rethrows -> RepositoryContext {
+        try lock.withLock {
+            if let fixedDirectory { return fixedDirectory }
+            let context = try resolve()
+            fixedDirectory = context
+            return context
+        }
+    }
+
+    func get(
+        for key: Key?, now: Date, allowMissing: Bool = false
+    ) -> (token: String?, confirmedMissing: MemosCredentialContext?, snapshots: LibrarySnapshotCache?) {
         lock.withLock {
             if self.key != key {
                 self.key = key
@@ -29,19 +46,24 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
                 token = nil
                 tokenExpiresAt = nil
             }
-            return (token, key == nil ? nil : snapshots)
+            // A deadline without a token represents only a confirmed Keychain miss.
+            if !allowMissing, token == nil { tokenExpiresAt = nil }
+            if tokenExpiresAt == nil { missingRequest = nil }
+            return (token, missingRequest, key == nil ? nil : snapshots)
         }
     }
 
     func recordResolution(
-        _ resolution: DeveloperCredentialsResolver.TokenResolution,
+        _ request: MemosCredentialContext,
         for key: Key,
         ttl: TimeInterval?,
+        confirmedMissing: Bool = false,
         now: Date
     ) {
         lock.withLock {
             guard self.key == key else { return }
-            switch resolution {
+            missingRequest = nil
+            switch request.resolution {
             case .resolved(let resolvedToken):
                 let digest = LibraryCache.credentialDigest(for: resolvedToken)
                 if let previousDigest = lastTokenDigest, previousDigest != digest {
@@ -52,7 +74,8 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
                 tokenExpiresAt = ttl.map { now.addingTimeInterval($0) }
             case .missing, .developerCredentialsFailed:
                 token = nil
-                tokenExpiresAt = nil
+                if confirmedMissing, request.resolution == .missing { missingRequest = request }
+                tokenExpiresAt = missingRequest == nil ? nil : ttl.map { now.addingTimeInterval($0) }
                 if lastTokenDigest != nil {
                     snapshots.withLock { $0 = nil }
                 }
@@ -66,6 +89,7 @@ private final class MCPSessionTokenBox: @unchecked Sendable {
             if self.key == key, self.token == nil || self.token == token {
                 self.token = nil
                 self.tokenExpiresAt = nil
+                self.missingRequest = nil
                 self.lastTokenDigest = nil
                 snapshots.withLock { $0 = nil }
             }
@@ -105,7 +129,8 @@ public enum CLIRunner {
             mcpOutputFD: mcpOutputFD,
             repositoryFactory: repositoryFactory,
             executableValidator: executableValidator,
-            keychainTokenReader: KeychainTokenStore.resolveToken
+            keychainTokenReader: KeychainTokenStore.resolveToken,
+            keychainStatusReader: KeychainTokenStore.lookup
         )
     }
 
@@ -119,7 +144,8 @@ public enum CLIRunner {
         mcpOutputFD: Int32 = STDOUT_FILENO,
         repositoryFactory: (@Sendable (StoragePaths, [String: String], URL?) -> any SnippetQuerying)? = nil,
         executableValidator: @escaping DeveloperCredentialsResolver.ExecutableValidator = DeveloperCredentialsResolver.isTrustedOnePasswordCLI,
-        keychainTokenReader: @escaping MemosCredentialProvider.KeychainTokenReader
+        keychainTokenReader: @escaping MemosCredentialProvider.KeychainTokenReader,
+        keychainStatusReader: (@Sendable ([String: String]) -> KeychainTokenStore.Lookup)? = nil
     ) async -> Int32 {
         let redactedSecrets: [String] = [
             environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -569,6 +595,9 @@ public enum CLIRunner {
 
         case .mcp(let dataDir):
             let sessionTokenBox = MCPSessionTokenBox()
+            @Sendable func sessionContext() throws -> RepositoryContext {
+                try resolveRepositoryContext(dataDirOverride: dataDir, environment: environment, executablePath: executablePath)
+            }
             let server = MCPServer(
                 repositoryProvider: {
                     if let repositoryFactory {
@@ -579,11 +608,9 @@ public enum CLIRunner {
                             factory: repositoryFactory
                         )
                     }
-                    let context = try resolveRepositoryContext(
-                        dataDirOverride: dataDir,
-                        environment: environment,
-                        executablePath: executablePath
-                    )
+                    let context = try dataDir != nil && SnippetRepository.queryFastPath(environment)
+                        ? sessionTokenBox.directoryContext(resolve: sessionContext)
+                        : sessionContext()
                     let provider = MemosCredentialProvider(
                         paths: context.paths, environment: context.environment,
                         bundledURL: context.bundledCredentialsURL,
@@ -605,14 +632,31 @@ public enum CLIRunner {
                                 credentialFingerprint: "\(provider.fingerprint):gen:\(generation)"
                             )
                             key = keychainKey
-                            let cached = sessionTokenBox.get(for: keychainKey, now: currentNow)
+                            let fast = SnippetRepository.queryFastPath(context.environment)
+                            let cached = sessionTokenBox.get(for: keychainKey, now: currentNow, allowMissing: fast)
                             snapshots = cached.snapshots
-                            let resolved = provider.request(for: baseURL, cachedToken: cached.token)
+                            if let missing = cached.confirmedMissing {
+                                return SnippetRepository(provider: provider.fixed(missing), snapshotCache: snapshots)
+                            }
+                            let lookup: KeychainTokenStore.Lookup
+                            if let token = cached.token {
+                                lookup = .resolved(token)
+                            } else if let keychainStatusReader {
+                                lookup = keychainStatusReader(context.environment)
+                            } else {
+                                // The legacy injected reader models a token or a definite absence.
+                                lookup = keychainTokenReader(context.environment).map(KeychainTokenStore.Lookup.resolved)
+                                    ?? .confirmedMissing
+                            }
+                            let resolved = provider.request(for: baseURL, cachedToken: cached.token, keychainResult: lookup)
                             if cached.token == nil {
+                                let missing: Bool
+                                if case .confirmedMissing = lookup { missing = fast } else { missing = false }
                                 sessionTokenBox.recordResolution(
-                                    resolved.resolution,
+                                    resolved,
                                     for: keychainKey,
                                     ttl: Self.defaultKeychainCacheTTL,
+                                    confirmedMissing: missing,
                                     now: currentNow
                                 )
                             }
@@ -628,7 +672,7 @@ public enum CLIRunner {
                             let resolved = provider.request(for: baseURL, cachedToken: cached.token)
                             if cached.token == nil {
                                 sessionTokenBox.recordResolution(
-                                    resolved.resolution,
+                                    resolved,
                                     for: cachedKey,
                                     ttl: nil,
                                     now: currentNow
@@ -654,11 +698,7 @@ public enum CLIRunner {
                     )
                 },
                 accessModeProvider: {
-                    guard let context = try? resolveRepositoryContext(
-                        dataDirOverride: dataDir,
-                        environment: environment,
-                        executablePath: executablePath
-                    ) else {
+                    guard let context = try? sessionContext() else {
                         return .readOnly
                     }
                     return context.paths.resolveAIAccessMode(environment: context.environment)
@@ -729,7 +769,7 @@ public enum CLIRunner {
         dataDirOverride: String?,
         environment: [String: String],
         executablePath: String?
-    ) throws -> (paths: StoragePaths, environment: [String: String], bundledCredentialsURL: URL?) {
+    ) throws -> RepositoryContext {
         var resolvedEnv = environment
         let hasCustomDataDir: Bool
         if let dataDirOverride {

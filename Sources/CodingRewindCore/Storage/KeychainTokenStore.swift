@@ -43,12 +43,27 @@ public enum KeychainTokenStore {
     public static func resolveToken(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String? {
+        lookup(environment: environment).token
+    }
+
+    package enum Lookup: Sendable {
+        case resolved(String)
+        case confirmedMissing
+        case unavailable
+
+        package var token: String? {
+            if case .resolved(let token) = self { return token }
+            return nil
+        }
+    }
+
+    package static func lookup(environment: [String: String]) -> Lookup {
         if let envToken = environment[StoragePaths.memosTokenEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !envToken.isEmpty {
-            return envToken
+            return .resolved(envToken)
         }
         if environment[disableKeychainFallbackEnvironmentKey] == "1" {
-            return nil
+            return .unavailable
         }
         let service = serviceName(environment: environment)
         let query: [String: Any] = [
@@ -59,13 +74,14 @@ public enum KeychainTokenStore {
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return .confirmedMissing }
         guard status == errSecSuccess,
               let data = result as? Data,
               let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !token.isEmpty else {
-            return nil
+            return .unavailable
         }
-        return token
+        return .resolved(token)
     }
 
     /// Checks that a token exists without reading its data, so the system never asks for Keychain access.

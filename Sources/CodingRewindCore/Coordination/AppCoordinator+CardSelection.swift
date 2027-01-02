@@ -2,7 +2,35 @@
 
 import Foundation
 
+struct HUDProjectionCache {
+    struct Source: Equatable {
+        let cards, records, deleted: UInt64
+    }
+    struct Key: Equatable {
+        let source: Source
+        let places: UInt64
+        let section: HUDSection
+        let status: StatusFilter
+        let search: String
+    }
+    var searchable: (Source, [RewindCard])?
+    var filtered: (Key, [RewindCard])?
+    var browse: (Key, [SnippetRecord])?
+    var browseCards: (Key, [RewindCard])?
+}
+
 extension AppCoordinator {
+    var hudProjectionKey: HUDProjectionCache.Key? {
+        _ = cards.count
+        _ = libraryRecords?.count
+        _ = deletedClipIDs.count
+        _ = places.count
+        guard projectionCacheEnabled else { return nil }
+        return .init(source: .init(cards: cardsProjectionRevision, records: libraryRecordsProjectionRevision,
+                                   deleted: deletedIDsRevision), places: placesProjectionRevision,
+                     section: hudSection, status: statusFilter, search: searchText)
+    }
+
     package enum FilterChange {
         case searchHUD(String)
         case searchLibrary(String)
@@ -52,22 +80,16 @@ extension AppCoordinator {
         }
     }
 
-    private func allSearchableCards() -> [RewindCard] {
-        var result = cards
-        var seen = Set(cards.map(\.id))
-        for record in libraryRecords ?? [] {
-            guard !deletedClipIDs.contains(record.id),
-                  seen.insert(record.id).inserted else {
-                continue
-            }
-            result.append(LibraryProjector.synthesizeRewindCard(from: record))
-        }
-        return result.sorted { lhs, rhs in
+    private func allSearchableCards(_ key: HUDProjectionCache.Source?) -> [RewindCard] {
+        if let key, let cached = hudCache.searchable, cached.0 == key { return cached.1 }
+        let sorted = resolvableCardsForHandoff().sorted { lhs, rhs in
             if lhs.createdAt != rhs.createdAt {
                 return lhs.createdAt > rhs.createdAt
             }
             return lhs.id < rhs.id
         }
+        if let key { hudCache.searchable = (key, sorted) }
+        return sorted
     }
 
     private func cardMatchesSearch(_ card: RewindCard, query: String) -> Bool {
@@ -99,9 +121,17 @@ extension AppCoordinator {
     }
 
     public var filteredCards: [RewindCard] {
+        let key = hudProjectionKey
+        if let key, let cached = hudCache.filtered, cached.0 == key { return cached.1 }
+        let result = filterHUDCards(key?.source)
+        if let key { hudCache.filtered = (key, result) }
+        return result
+    }
+
+    private func filterHUDCards(_ source: HUDProjectionCache.Source?) -> [RewindCard] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !query.isEmpty {
-            return allSearchableCards().filter { card in
+            return allSearchableCards(source).filter { card in
                 matchesStatusFilter(card) && cardMatchesSearch(card, query: query)
             }
         }
@@ -109,7 +139,7 @@ extension AppCoordinator {
         case .hot:
             return cards.filter(matchesStatusFilter)
         case .allHistory:
-            return allSearchableCards().filter(matchesStatusFilter)
+            return allSearchableCards(source).filter(matchesStatusFilter)
         case .unplaced, .map, .place:
             return []
         }
@@ -156,7 +186,20 @@ extension AppCoordinator {
     }
 
     public var checkedActionableCardIDs: [String] {
-        resolvableCardsForHandoff().map(\.id).filter { checkedCardIDs.contains($0) }
+        guard !checkedCardIDs.isEmpty else { return [] }
+        guard projectionCacheEnabled else {
+            return resolvableCardsForHandoff().map(\.id).filter { checkedCardIDs.contains($0) }
+        }
+        var remaining = checkedCardIDs
+        var result: [String] = []
+        for card in cards where remaining.remove(card.id) != nil { result.append(card.id) }
+        if !remaining.isEmpty {
+            for record in libraryRecords ?? [] where !deletedClipIDs.contains(record.id) && remaining.remove(record.id) != nil {
+                result.append(record.id)
+                if remaining.isEmpty { break }
+            }
+        }
+        return result
     }
 
     public var targetActionCardIDs: [String] {

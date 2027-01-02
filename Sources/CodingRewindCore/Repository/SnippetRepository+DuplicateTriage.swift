@@ -200,6 +200,22 @@ extension SnippetRepository {
         try sleepLedger.loadBatches(now: now)
     }
 
+    // The provider can outlive a process-level rollback. Resolve it once per pass.
+    private var sleepEnvironment: [String: String] {
+        var current = environment
+        if !MemorySleepEngine.isFastpathEnabled() {
+            current[MemorySleepEngine.disableFastpathEnvironmentKey] = "1"
+        }
+        return current
+    }
+
+    private func sleepNotes(for id: String, snapshot: [String: [SnippetNote]]?) -> [SnippetNote] {
+        guard let snapshot else { return localNotesStore.loadNotes(for: id) }
+        if let notes = snapshot[id] { return notes }
+        guard let key = try? MemosWireFormat.normalizeSnippetID(id) else { return [] }
+        return snapshot[key] ?? []
+    }
+
     private func runOnlineTriage(
         _ config: MemorySleepConfig,
         baseURL: URL,
@@ -226,6 +242,9 @@ extension SnippetRepository {
             appendUnique(archivedMemos, fallbackState: "ARCHIVED")
         }
 
+        let environment = sleepEnvironment
+        let fast = MemorySleepEngine.isFastpathEnabled(environment: environment)
+        let localNotes = fast ? localNotesStore.loadAllNotes() : nil
         var inputs: [MemorySleepInput] = []
         inputs.reserveCapacity(rawMemos.count)
         for item in rawMemos {
@@ -263,7 +282,7 @@ extension SnippetRepository {
                 continue
             }
             let memoName = dto.name.hasPrefix("memos/") ? dto.name : "memos/\(record.id)"
-            let localNoteCount = localNotesStore.loadNotes(for: record.id).count
+            let localNoteCount = sleepNotes(for: record.id, snapshot: localNotes).count
             inputs.append(
                 MemorySleepInput(
                     id: record.id,
@@ -300,15 +319,28 @@ extension SnippetRepository {
         }
 
         var noteCountsByID: [String: Int] = [:]
+        var remoteNotes: [String: [SnippetNote]] = [:]
         for memberID in clusterMemberIDs.sorted() {
             if let comments = try? await client.listMemoComments(id: memberID, baseURL: baseURL, token: token) {
                 let parsed = MemosWireFormat.parseMemoComments(
                     comments,
-                    localNotes: localNotesStore.loadNotes(for: memberID),
+                    localNotes: fast ? [] : localNotesStore.loadNotes(for: memberID),
                     includeContext: false,
                     now: now
                 )
-                noteCountsByID[memberID] = parsed.notes.count
+                if fast {
+                    remoteNotes[memberID] = parsed.notes
+                } else {
+                    noteCountsByID[memberID] = parsed.notes.count
+                }
+            }
+        }
+        if fast {
+            // Include local appends made during any of the comment requests.
+            let refreshed = localNotesStore.loadAllNotes()
+            for memberID in clusterMemberIDs {
+                let local = sleepNotes(for: memberID, snapshot: refreshed)
+                noteCountsByID[memberID] = SnippetNote.merged(local + (remoteNotes[memberID] ?? [])).count
             }
         }
         return MemorySleepEngine.reElectAnchors(in: initialReport, noteCountsByID: noteCountsByID)
@@ -320,10 +352,13 @@ extension SnippetRepository {
         cachedEntry: LibraryCache.Entry?,
         dataTrust: String
     ) throws -> MemorySleepReport {
+        let environment = sleepEnvironment
+        let localNotes = MemorySleepEngine.isFastpathEnabled(environment: environment)
+            ? localNotesStore.loadAllNotes() : nil
         var inputsByID: [String: MemorySleepInput] = [:]
         if let cachedEntry {
             for record in cachedEntry.snippets {
-                let noteCount = max(record.notes.count, localNotesStore.loadNotes(for: record.id).count)
+                let noteCount = max(record.notes.count, sleepNotes(for: record.id, snapshot: localNotes).count)
                 inputsByID[record.id] = MemorySleepInput(
                     id: record.id,
                     memoName: "memos/\(record.id)",
@@ -348,7 +383,7 @@ extension SnippetRepository {
             ) else {
                 continue
             }
-            let noteCount = localNotesStore.loadNotes(for: record.id).count
+            let noteCount = sleepNotes(for: record.id, snapshot: localNotes).count
             inputsByID[record.id] = MemorySleepInput(
                 id: record.id,
                 memoName: "memos/\(record.id)",

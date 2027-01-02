@@ -301,6 +301,7 @@ public struct MemorySleepUndoResult: Codable, Equatable, Sendable {
 public enum MemorySleepEngine {
     public static let disableTriageEnvironmentKey = "CODING_REWIND_NO_SLEEP_TRIAGE"
     public static let disablePruneEnvironmentKey = "CODING_REWIND_NO_SLEEP_PRUNE"
+    public static let disableFastpathEnvironmentKey = "CODING_REWIND_NO_SLEEP_FASTPATH"
     public static let defaultMaxClusterSize = 50
 
     private static let dotEpsilon: Double = 1e-12
@@ -330,6 +331,12 @@ public enum MemorySleepEngine {
     ) -> Bool {
         let value = environment[disablePruneEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value != "1"
+    }
+
+    public static func isFastpathEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[disableFastpathEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) != "1"
     }
 
     public static func normalizeURLStrippingTracking(_ raw: String) -> String {
@@ -377,8 +384,16 @@ public enum MemorySleepEngine {
 
     public static func normalizeTextForFingerprint(_ raw: String) -> String {
         let nfc = raw.precomposedStringWithCanonicalMapping
-        let stripped = replaceEmbeddedURLs(in: nfc)
-        return stripped
+        return fingerprintBody(replaceEmbeddedURLs(in: nfc))
+    }
+
+    private static func cleanText(_ text: String) -> String {
+        let nfc = text.utf8.allSatisfy { $0 < 0x80 } ? text : text.precomposedStringWithCanonicalMapping
+        return replaceEmbeddedURLs(in: nfc, preflight: true)
+    }
+
+    private static func fingerprintBody(_ stripped: String) -> String {
+        stripped
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -407,9 +422,22 @@ public enum MemorySleepEngine {
         let eligible = filterEligible(inputs: inputs, config: config, now: now)
 
         // Layer 1: O(N) exact normalized body / bare URL fingerprint grouping.
+        let fast = isFastpathEnabled(environment: environment)
+        let prepared = fast ? mapDocuments(count: eligible.count) { idx in
+            let item = eligible[idx]
+            let cleaned = cleanText(item.verbatimText)
+            return (cleaned: cleaned, key: exactFingerprint(for: item, normalizedBody: fingerprintBody(cleaned), fast: true))
+        } : nil
         var bucketsByFingerprint: [String: [Int]] = [:]
         for idx in eligible.indices {
-            if let key = exactFingerprint(for: eligible[idx]) {
+            let key: String?
+            if let prepared {
+                key = prepared[idx].key
+            } else {
+                let item = eligible[idx]
+                key = exactFingerprint(for: item, normalizedBody: normalizeTextForFingerprint(item.verbatimText), fast: false)
+            }
+            if let key {
                 bucketsByFingerprint[key, default: []].append(idx)
             }
         }
@@ -473,9 +501,10 @@ public enum MemorySleepEngine {
         }
 
         // Layer 2: Unmatched singletons only -> bilingual TF cosine + bounded union-find.
-        let singletons = eligible.indices.filter { !exactMatched[$0] }.map { eligible[$0] }
+        let singletonIndices = eligible.indices.filter { !exactMatched[$0] }
         let approxClusters = clusterApproximately(
-            items: singletons,
+            items: singletonIndices.map { eligible[$0] },
+            cleaned: prepared.map { docs in singletonIndices.map { docs[$0].cleaned } },
             threshold: config.similarityThreshold,
             maxClusterSize: config.maxClusterSize,
             usePruning: usePruning
@@ -549,12 +578,14 @@ public enum MemorySleepEngine {
     package static func matchedEdgesForTesting(
         inputs: [MemorySleepInput],
         threshold: Double,
-        usePruning: Bool
+        usePruning: Bool,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [(Int, Int, Double)] {
-        let matrix = buildSparseTFMatrix(for: inputs)
-        let rawEdges = usePruning
-            ? findPairsPruned(matrix: matrix, threshold: threshold)
-            : findPairsNaive(matrix: matrix, threshold: threshold)
+        let prune = usePruning && isPruningEnabled(environment: environment)
+        let fast = isFastpathEnabled(environment: environment)
+        let rawEdges = matchedEdges(
+            items: inputs, cleaned: nil, threshold: threshold, usePruning: prune, fast: fast
+        )
         return rawEdges
             .map { edge in
                 if edge.0 <= edge.1 {
@@ -634,7 +665,28 @@ public enum MemorySleepEngine {
         return lower.hasPrefix("utm_") || trackingQueryParams.contains(lower)
     }
 
-    private static func replaceEmbeddedURLs(in text: String) -> String {
+    private static func containsHTTP(_ text: String) -> Bool {
+        var matched = 0
+        for byte in text.utf8 {
+            switch (matched, byte) {
+            case (_, 72), (_, 104): matched = 1 // H
+            case (1...2, 84), (1...2, 116): matched += 1 // T
+            case (3, 80), (3, 112): matched = 4 // P
+            case (4, 83), (4, 115): matched = 5 // S
+            // ICU case-insensitive matching also folds U+017F (long s) to s.
+            case (4, 0xC5): matched = 8
+            case (8, 0xBF): matched = 5
+            case (4...5, 58): matched = 6
+            case (6, 47): matched = 7
+            case (7, 47): return true
+            default: matched = 0
+            }
+        }
+        return false
+    }
+
+    private static func replaceEmbeddedURLs(in text: String, preflight: Bool = false) -> String {
+        if preflight && !containsHTTP(text) { return text }
         let nsString = text as NSString
         let matches = embeddedURLRegex.matches(in: text, range: NSRange(location: 0, length: nsString.length))
         guard !matches.isEmpty else { return text }
@@ -686,24 +738,31 @@ public enum MemorySleepEngine {
         }
     }
 
-    private static func exactFingerprint(for input: MemorySleepInput) -> String? {
-        let normalizedBody = normalizeTextForFingerprint(input.verbatimText)
+    private static func exactFingerprint(for input: MemorySleepInput, normalizedBody: String, fast: Bool) -> String? {
         let normalizedURL = input.sourceURL
             .map(normalizeURLStrippingTracking)
             .flatMap { $0.isEmpty ? nil : $0 }
 
         if let normalizedURL, normalizedBody.isEmpty || normalizedBody == normalizedURL.lowercased() {
-            return "url:\(sha256Hex(normalizedURL))"
+            return "url:\(sha256Hex(normalizedURL, fast: fast))"
         }
         if !normalizedBody.isEmpty {
-            return "body:\(sha256Hex(normalizedBody))"
+            return "body:\(sha256Hex(normalizedBody, fast: fast))"
         }
         return nil
     }
 
-    private static func sha256Hex(_ text: String) -> String {
+    private static func sha256Hex(_ text: String, fast: Bool) -> String {
         let digest = SHA256.hash(data: Data(text.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        if !fast { return digest.map { String(format: "%02x", $0) }.joined() }
+        let hex: StaticString = "0123456789abcdef"
+        return String(unsafeUninitializedCapacity: 64) { bytes in
+            for (i, byte) in digest.enumerated() {
+                bytes[2 * i] = hex.utf8Start[Int(byte >> 4)]
+                bytes[2 * i + 1] = hex.utf8Start[Int(byte & 15)]
+            }
+            return 64
+        }
     }
 
     private static func isBetterAnchor(_ lhs: MemorySleepInput, than rhs: MemorySleepInput) -> Bool {
@@ -718,6 +777,271 @@ public enum MemorySleepEngine {
         if lhs.hasMetadata != rhs.hasMetadata { return lhs.hasMetadata && !rhs.hasMetadata }
         if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
         return lhs.id < rhs.id
+    }
+
+    // concurrentPerform joins before the buffer escapes. Each iteration initializes
+    // exactly one distinct slot and no worker reads another worker's result.
+    private struct OutputSlots<Element: Sendable>: @unchecked Sendable {
+        let base: UnsafeMutablePointer<Element>
+    }
+
+    private static func parallelMap<T: Sendable>(
+        count: Int, _ transform: @Sendable (Int) -> T
+    ) -> [T] {
+        Array(unsafeUninitializedCapacity: count) { buffer, initialized in
+            guard let base = buffer.baseAddress else { return }
+            let slots = OutputSlots(base: base)
+            DispatchQueue.concurrentPerform(iterations: count) { i in
+                slots.base.advanced(by: i).initialize(to: transform(i))
+            }
+            initialized = count
+        }
+    }
+
+    private static func mapDocuments<T: Sendable>(
+        count: Int, _ transform: @Sendable (Int) -> T
+    ) -> [T] {
+        count < 128 ? (0..<count).map(transform) : parallelMap(count: count, transform)
+    }
+
+    private enum TermKey: Hashable, Sendable {
+        case cjk(UInt64)
+        case asciiInline(UInt64, UInt8)
+        case asciiLong(String)
+    }
+
+    private typealias TermCount = (key: TermKey, count: Int)
+
+    private static func orderedTerms(_ text: String) -> [TermCount] {
+        var positions: [TermKey: Int] = [:]
+        var terms: [TermCount] = []
+        var ascii: [UInt8] = []
+        var cjk: [UInt64] = []
+
+        func record(_ key: TermKey) {
+            let index = positions[key, default: terms.count]
+            if index == terms.count {
+                positions[key] = index
+                terms.append((key, 1))
+            } else {
+                terms[index].count += 1
+            }
+        }
+
+        func flushASCII() {
+            if ascii.count > 8 {
+                record(.asciiLong(String(decoding: ascii, as: UTF8.self)))
+            } else if ascii.count >= 2 {
+                var packed: UInt64 = 0
+                for byte in ascii { packed = (packed << 8) | UInt64(byte) }
+                record(.asciiInline(packed, UInt8(ascii.count)))
+            }
+            ascii.removeAll(keepingCapacity: true)
+        }
+
+        func flushCJK() {
+            if cjk.count == 1 {
+                record(.cjk(cjk[0]))
+            } else {
+                // Emit all bigrams before trigrams, as in tokenizeTermCounts.
+                for i in 1..<cjk.count {
+                    record(.cjk(cjk[i - 1] | (cjk[i] << 21)))
+                }
+                for i in 2..<cjk.count {
+                    record(.cjk(cjk[i - 2] | (cjk[i - 1] << 21) | (cjk[i] << 42)))
+                }
+            }
+            cjk.removeAll(keepingCapacity: true)
+        }
+
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            switch v {
+            case 48...57, 65...90, 97...122:
+                if !cjk.isEmpty { flushCJK() }
+                ascii.append(UInt8(v >= 65 && v <= 90 ? v + 32 : v))
+            default:
+                if !ascii.isEmpty { flushASCII() }
+                if isCJKScalar(v) {
+                    cjk.append(UInt64(v))
+                } else if !cjk.isEmpty {
+                    flushCJK()
+                }
+            }
+        }
+        if !ascii.isEmpty { flushASCII() }
+        if !cjk.isEmpty { flushCJK() }
+        return terms
+    }
+
+    private struct CSR {
+        let docOffsets: [Int32]
+        let dims: [Int32]
+        let weights: [Double]
+        let suffixNorm: [Double]
+        let dimensionCount: Int
+    }
+
+    private static func buildCSR(_ documents: [[TermCount]]) -> CSR? {
+        let total = documents.reduce(0) { $0 + $1.count }
+        // Fall back to the Int-based sparse path if offsets cannot fit.
+        guard total <= Int32.max, documents.count <= Int32.max else { return nil }
+        var vocabulary: [TermKey: Int] = [:]
+        var rawDocFreq: [Int] = []
+        var rawIDs: [Int] = []
+        rawIDs.reserveCapacity(total)
+        // First occurrence order breaks DF ties and therefore fixes dot-product order.
+        for terms in documents {
+            for term in terms {
+                let id: Int
+                if let existing = vocabulary[term.key] {
+                    id = existing
+                } else {
+                    id = rawDocFreq.count
+                    vocabulary[term.key] = id
+                    rawDocFreq.append(0)
+                }
+                rawDocFreq[id] += 1
+                rawIDs.append(id)
+            }
+        }
+        let ordered = rawDocFreq.indices.sorted { lhs, rhs in
+            if rawDocFreq[lhs] != rawDocFreq[rhs] { return rawDocFreq[lhs] < rawDocFreq[rhs] }
+            return lhs < rhs
+        }
+        var remap = [Int32](repeating: 0, count: ordered.count)
+        for (dim, id) in ordered.enumerated() { remap[id] = Int32(dim) }
+
+        var docOffsets: [Int32] = [0]
+        var dims: [Int32] = []
+        var weights: [Double] = []
+        var suffixNorm: [Double] = []
+        dims.reserveCapacity(total)
+        weights.reserveCapacity(total)
+        suffixNorm.reserveCapacity(total)
+        var entries: [(dim: Int32, weight: Double)] = []
+        var cursor = 0
+        for terms in documents {
+            entries.removeAll(keepingCapacity: true)
+            var normSq = 0.0
+            for term in terms {
+                let id = rawIDs[cursor]
+                cursor += 1
+                let w = Double(term.count)
+                normSq += w * w
+                // A private term affects the denominator but can never match.
+                if rawDocFreq[id] >= 2 { entries.append((remap[id], w)) }
+            }
+            if !entries.isEmpty {
+                let invNorm = 1.0 / normSq.squareRoot()
+                entries.sort { $0.dim < $1.dim }
+                let start = dims.count
+                for entry in entries {
+                    dims.append(entry.dim)
+                    weights.append(entry.weight * invNorm)
+                    suffixNorm.append(0)
+                }
+                var sq = 0.0
+                for t in (start..<dims.count).reversed() {
+                    sq += weights[t] * weights[t]
+                    suffixNorm[t] = sq.squareRoot()
+                }
+            }
+            docOffsets.append(Int32(dims.count))
+        }
+        return CSR(docOffsets: docOffsets, dims: dims, weights: weights, suffixNorm: suffixNorm,
+                   dimensionCount: ordered.count)
+    }
+
+    private struct InvertedIndex {
+        let offsets: [Int32]
+        let docs: [Int32]
+
+        init(matrix: CSR, bound: Double) {
+            let n = matrix.docOffsets.count - 1
+            var offsets = [Int32](repeating: 0, count: matrix.dimensionCount + 1)
+            var prefixEnds = [Int32](repeating: 0, count: n)
+            for i in 0..<n {
+                var t = Int(matrix.docOffsets[i])
+                let end = Int(matrix.docOffsets[i + 1])
+                while t < end {
+                    offsets[Int(matrix.dims[t]) + 1] += 1
+                    t += 1
+                    if t == end || matrix.suffixNorm[t] < bound { break }
+                }
+                prefixEnds[i] = Int32(t)
+            }
+            for d in 0..<matrix.dimensionCount { offsets[d + 1] += offsets[d] }
+            var next = offsets
+            var docs = [Int32](repeating: 0, count: Int(offsets[matrix.dimensionCount]))
+            for i in 0..<n {
+                for t in Int(matrix.docOffsets[i])..<Int(prefixEnds[i]) {
+                    let dim = Int(matrix.dims[t])
+                    docs[Int(next[dim])] = Int32(i)
+                    next[dim] += 1
+                }
+            }
+            self.offsets = offsets
+            self.docs = docs
+        }
+    }
+
+    private static func findPairsPruned(matrix: CSR, threshold: Double) -> [(Int, Int, Double)] {
+        let n = matrix.docOffsets.count - 1
+        guard n >= 2, !matrix.dims.isEmpty else { return [] }
+        let bound = max(0.0, threshold - dotEpsilon)
+        let index = InvertedIndex(matrix: matrix, bound: bound)
+        let workers = n < 128 ? 1 : min(n, ProcessInfo.processInfo.activeProcessorCount)
+
+        @Sendable func probe(_ worker: Int) -> [(Int, Int, Double)] {
+            var seenEpoch = [Int](repeating: -1, count: n)
+            var edges: [(Int, Int, Double)] = []
+            for j in stride(from: worker, to: n, by: workers) {
+                let start = Int(matrix.docOffsets[j])
+                let end = Int(matrix.docOffsets[j + 1])
+                // Only the indexed document is prefix-limited. Query every shared dimension.
+                for t in start..<end {
+                    let dim = Int(matrix.dims[t])
+                    for p in Int(index.offsets[dim])..<Int(index.offsets[dim + 1]) {
+                        let i = Int(index.docs[p])
+                        if i >= j { break }
+                        if seenEpoch[i] == j { continue }
+                        seenEpoch[i] = j
+                        let dot = cosineDotPruned(matrix, i, start, end, bound)
+                        if dot >= threshold { edges.append((i, j, dot)) }
+                    }
+                }
+            }
+            return edges
+        }
+
+        // Both callers sort the merged edges before consuming them.
+        if workers == 1 { return probe(0) }
+        return parallelMap(count: workers, probe).flatMap { $0 }
+    }
+
+    private static func cosineDotPruned(
+        _ matrix: CSR, _ i: Int, _ start: Int, _ end: Int, _ bound: Double
+    ) -> Double {
+        var a = Int(matrix.docOffsets[i])
+        let aEnd = Int(matrix.docOffsets[i + 1])
+        var b = start
+        var dot = 0.0
+        while a < aEnd && b < end {
+            if dot + matrix.suffixNorm[a] * matrix.suffixNorm[b] < bound { break }
+            let da = matrix.dims[a]
+            let db = matrix.dims[b]
+            if da == db {
+                dot += matrix.weights[a] * matrix.weights[b]
+                a += 1
+                b += 1
+            } else if da < db {
+                a += 1
+            } else {
+                b += 1
+            }
+        }
+        return dot
     }
 
     private struct SparseVector {
@@ -741,7 +1065,7 @@ public enum MemorySleepEngine {
 
         var termToRawID: [String: Int] = [:]
         var rawDocFreq: [Int] = []
-        var docTermCounts: [[Int: Int]] = []
+        var docTermCounts: [[(rawID: Int, count: Int)]] = []
         docTermCounts.reserveCapacity(docCount)
 
         for item in inputs {
@@ -812,11 +1136,13 @@ public enum MemorySleepEngine {
         _ rawText: String,
         termToRawID: inout [String: Int],
         rawDocFreq: inout [Int]
-    ) -> [Int: Int] {
+    ) -> [(rawID: Int, count: Int)] {
         let nfc = rawText.precomposedStringWithCanonicalMapping
         let cleaned = replaceEmbeddedURLs(in: nfc)
-        guard !cleaned.isEmpty else { return [:] }
+        guard !cleaned.isEmpty else { return [] }
 
+        // Keep the reference norm independent of Dictionary's randomized iteration order.
+        var firstSeen: [Int] = []
         var counts: [Int: Int] = [:]
         var asciiBuffer: [UInt8] = []
         var cjkBuffer: [Unicode.Scalar] = []
@@ -833,6 +1159,7 @@ public enum MemorySleepEngine {
             if let prev = counts[rawID] {
                 counts[rawID] = prev + 1
             } else {
+                firstSeen.append(rawID)
                 counts[rawID] = 1
                 rawDocFreq[rawID] += 1
             }
@@ -894,7 +1221,7 @@ public enum MemorySleepEngine {
         }
         flushASCII()
         flushCJK()
-        return counts
+        return firstSeen.map { ($0, counts[$0]!) }
     }
 
     private static func isCJKScalar(_ v: UInt32) -> Bool {
@@ -1024,8 +1351,26 @@ public enum MemorySleepEngine {
         return dot
     }
 
+    private static func matchedEdges(
+        items: [MemorySleepInput], cleaned: [String]?, threshold: Double, usePruning: Bool, fast: Bool
+    ) -> [(Int, Int, Double)] {
+        if fast && usePruning {
+            let terms = mapDocuments(count: items.count) { i in
+                orderedTerms(cleaned?[i] ?? cleanText(items[i].verbatimText))
+            }
+            if let matrix = buildCSR(terms) {
+                return findPairsPruned(matrix: matrix, threshold: threshold)
+            }
+        }
+        let matrix = buildSparseTFMatrix(for: items)
+        return usePruning
+            ? findPairsPruned(matrix: matrix, threshold: threshold)
+            : findPairsNaive(matrix: matrix, threshold: threshold)
+    }
+
     private static func clusterApproximately(
         items: [MemorySleepInput],
+        cleaned: [String]?,
         threshold: Double,
         maxClusterSize: Int,
         usePruning: Bool
@@ -1033,14 +1378,29 @@ public enum MemorySleepEngine {
         let n = items.count
         guard n >= 2 else { return [] }
 
-        let matrix = buildSparseTFMatrix(for: items)
-        let edges = usePruning
-            ? findPairsPruned(matrix: matrix, threshold: threshold)
-            : findPairsNaive(matrix: matrix, threshold: threshold)
+        let edges = matchedEdges(
+            items: items, cleaned: cleaned, threshold: threshold, usePruning: usePruning, fast: cleaned != nil
+        )
         guard !edges.isEmpty else { return [] }
 
+        // Many edges can tie. Rank IDs once so that the same (minID, maxID)
+        // comparison doesn't re-read strings for every comparison in the sort.
+        var ranks: [Int] = []
+        if cleaned != nil && usePruning && edges.count > n {
+            ranks = Array(repeating: 0, count: n)
+            let order = items.indices.sorted { items[$0].id < items[$1].id }
+            for k in 1..<n {
+                let prev = order[k - 1], next = order[k]
+                ranks[next] = items[prev].id == items[next].id ? ranks[prev] : k
+            }
+        }
         let sortedEdges = edges.sorted { lhs, rhs in
             if lhs.2 != rhs.2 { return lhs.2 > rhs.2 }
+            if !ranks.isEmpty {
+                let a = ranks[lhs.0], b = ranks[lhs.1], c = ranks[rhs.0], d = ranks[rhs.1]
+                if min(a, b) != min(c, d) { return min(a, b) < min(c, d) }
+                return max(a, b) < max(c, d)
+            }
             let lhsMin = min(items[lhs.0].id, items[lhs.1].id)
             let rhsMin = min(items[rhs.0].id, items[rhs.1].id)
             if lhsMin != rhsMin { return lhsMin < rhsMin }

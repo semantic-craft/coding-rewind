@@ -230,10 +230,39 @@ extension NSScrollView {
 }
 
 @MainActor enum RewindUI {
+    private struct FontKey: Hashable {
+        let size: CGFloat
+        let weight: CGFloat
+        let monospaced: Bool
+    }
+
+    private static var fonts: [FontKey: NSFont] = [:]
+    private static var symbols: [String: NSImage] = [:]
+    private static var configurations: [CGFloat: NSImage.SymbolConfiguration] = [:]
+
+    static func font(_ size: CGFloat, weight: NSFont.Weight = .regular, monospaced: Bool = false) -> NSFont {
+        let key = FontKey(size: size, weight: weight.rawValue, monospaced: monospaced)
+        let cache = LibraryRendering.windowed
+        if cache, let font = fonts[key] { return font }
+        let font = monospaced ? NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+                              : NSFont.systemFont(ofSize: size, weight: weight)
+        if cache { fonts[key] = font }
+        return font
+    }
+
+    // Configuration and tint belong to the view. Never mutate the shared symbol.
+    static func symbolImage(_ name: String) -> NSImage? {
+        let cache = LibraryRendering.windowed
+        if cache, let image = symbols[name] { return image }
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        if cache { symbols[name] = image }
+        return image
+    }
+
     static func label(_ text: String, size: CGFloat = 11.5, weight: NSFont.Weight = .regular,
                       color: NSColor = .labelColor, lines: Int = 1, selectable: Bool = false) -> NSTextField {
         let label = lines == 1 ? NSTextField(labelWithString: text) : NSTextField(wrappingLabelWithString: text)
-        label.font = .systemFont(ofSize: size, weight: weight)
+        label.font = RewindUI.font(size, weight: weight)
         label.textColor = color
         label.maximumNumberOfLines = lines
         if lines == 1 { label.lineBreakMode = .byTruncatingTail }
@@ -249,8 +278,15 @@ extension NSScrollView {
 
     static func symbol(_ name: String, size: CGFloat = 12, color: NSColor = .controlAccentColor) -> NSImageView {
         let image = NSImageView()
-        image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-        image.symbolConfiguration = .init(pointSize: size, weight: .medium)
+        image.image = symbolImage(name)
+        let cache = LibraryRendering.windowed
+        if cache, let configuration = configurations[size] {
+            image.symbolConfiguration = configuration
+        } else {
+            let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
+            if cache { configurations[size] = configuration }
+            image.symbolConfiguration = configuration
+        }
         image.contentTintColor = color
         image.setAccessibilityElement(false)
         return image
@@ -277,7 +313,7 @@ final class RewindField: NSTextField, NSTextFieldDelegate {
         placeholderString = placeholder
         bezelStyle = .roundedBezel
         controlSize = .small
-        font = .systemFont(ofSize: 11.5)
+        font = RewindUI.font(11.5)
         focusRingType = .exterior
         delegate = self
         setAccessibilityElement(true)
@@ -311,7 +347,23 @@ final class RewindField: NSTextField, NSTextFieldDelegate {
     }
 }
 
+extension NSTextField {
+    func updateText(_ text: String) {
+        if !stringValue.utf8.elementsEqual(text.utf8) { stringValue = text }
+    }
+
+    func showText(_ text: String?) {
+        let value = text ?? ""
+        updateText(value)
+        if isHidden != value.isEmpty { isHidden = value.isEmpty }
+    }
+}
+
 class RewindButton: NSButton {
+    func updateTitle(_ value: String) {
+        if title != value { title = value }
+    }
+
     var invoke: () -> Void = {}
     var accent: NSColor = .controlAccentColor
     private var role: RewindButtonRole = .secondary
@@ -330,11 +382,11 @@ class RewindButton: NSButton {
         controlSize = .small
         bezelStyle = .rounded
         isBordered = role == .secondary
-        font = .systemFont(ofSize: role == .primary ? 12 : 11, weight: role == .primary ? .semibold : .regular)
+        font = RewindUI.font(role == .primary ? 12 : 11, weight: role == .primary ? .semibold : .regular)
         focusRingType = .exterior
         lineBreakMode = .byTruncatingTail
         if let symbol {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            image = RewindUI.symbolImage(symbol)
             imagePosition = .imageLeading
         }
         if let id { identified(id) }
@@ -379,6 +431,13 @@ class RewindButton: NSButton {
         return size
     }
 
+    private static let titleStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        return style.copy() as! NSParagraphStyle
+    }()
+
     private var outline: NSBezierPath {
         let radius: CGFloat = role == .chip ? bounds.height / 2 : 6
         return NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
@@ -401,11 +460,8 @@ class RewindButton: NSButton {
         }
         let color: NSColor = !isEnabled ? .disabledControlTextColor :
             (role == .primary ? .white : (selected ? accent : .labelColor))
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        style.lineBreakMode = .byTruncatingTail
         let text = NSAttributedString(string: title, attributes: [
-            .foregroundColor: color, .font: font ?? NSFont.systemFont(ofSize: 11), .paragraphStyle: style
+            .foregroundColor: color, .font: font ?? RewindUI.font(11), .paragraphStyle: Self.titleStyle
         ])
         text.draw(in: bounds.insetBy(dx: 4, dy: floor((bounds.height - text.size().height) / 2)))
     }
@@ -425,7 +481,7 @@ extension RewindUI {
         toggle.imagePosition = .imageLeading
         column.appendRow(toggle)
         func display(_ open: Bool, _ toggle: RewindButton, _ column: NSStackView) {
-            toggle.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+            toggle.image = RewindUI.symbolImage(open ? "chevron.down" : "chevron.right")
             toggle.setAccessibilityExpanded(open)
             if open {
                 rows().forEach { column.appendRow($0) }
@@ -459,12 +515,82 @@ extension NSTextView {
         textContainerInset = NSSize(width: 6, height: 6)
         textContainer?.widthTracksTextView = true
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        font = .systemFont(ofSize: 12)
+        font = RewindUI.font(12)
         textColor = .labelColor
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
         focusRingType = .exterior
+    }
+}
+
+/// A card without captured context only needs a session row and (in the HUD)
+/// the excerpt. Keep these controls mounted until a richer detail state arrives.
+@MainActor
+final class InspectorProvenance {
+    let view = ClipProvenanceSectionView()
+    private let namespace: AXID.ProvenanceNamespace
+    private var simple: SimpleRows?
+
+    init(_ namespace: AXID.ProvenanceNamespace) {
+        self.namespace = namespace
+    }
+
+    func update(detailState: CardDetailLoadState, sessionID: String?, fallbackPrompt: String?,
+                fullExcerptText: String?, isTurnsExpanded: Bool, onExpansionChange: @escaping (Bool) -> Void,
+                language: AppLanguage, onCopySessionID: @escaping (String) -> Void, onRetry: @escaping () -> Void) {
+        if LibraryRendering.windowed, fallbackPrompt?.isEmpty != false, detailState.resolvedDetail?.context == nil {
+            switch detailState {
+            case .idle, .loaded:
+                let rows = simple ?? SimpleRows(namespace)
+                if simple == nil {
+                    simple = rows
+                    view.install(rows.column)
+                }
+                rows.update(sessionID, fullExcerptText, language, onCopySessionID)
+                return
+            case .loading, .failed: break
+            }
+        }
+        simple = nil
+        view.update(detailState: detailState, sessionID: sessionID, fallbackPrompt: fallbackPrompt,
+                    fullExcerptText: fullExcerptText, isTurnsExpanded: isTurnsExpanded, onExpansionChange: onExpansionChange,
+                    language: language, namespace: namespace, style: namespace == .hudInspector ? .hudCompact : .libraryBoxed,
+                    onCopySessionID: onCopySessionID, onRetry: onRetry)
+    }
+
+    @MainActor
+    private final class SimpleRows {
+        let column = NSStackView.column()
+        let label = RewindUI.caption("")
+        let value = RewindUI.label("", selectable: true)
+        let copy = RewindButton("") {}
+        lazy var session = NSStackView.row([label, value, copy])
+        lazy var heading = RewindUI.caption("")
+        lazy var excerpt = RewindUI.label("", size: 11, lines: 0, selectable: true)
+
+        init(_ namespace: AXID.ProvenanceNamespace) {
+            copy.identified(namespace.copySessionID)
+            value.lineBreakMode = .byTruncatingMiddle
+            value.font = RewindUI.font(10.5, monospaced: true)
+            column.appendRow(session)
+            if namespace == .hudInspector {
+                column.appendRow(NSStackView.column([heading, excerpt], spacing: 3))
+            }
+        }
+
+        func update(_ id: String?, _ text: String?, _ lang: AppLanguage, _ onCopy: @escaping (String) -> Void) {
+            session.isHidden = id?.isEmpty != false
+            label.updateText(AppStrings.inspectorSessionIDLabel(in: lang))
+            value.updateText(id ?? "")
+            copy.updateTitle(AppStrings.inspectorCopySessionIDButton(in: lang))
+            copy.setAccessibilityHelp(AppStrings.inspectorCopySessionIDHelp(in: lang))
+            copy.invoke = { if let id { onCopy(id) } }
+            if let text {
+                heading.updateText(AppStrings.inspectorFullExcerptHeading(in: lang))
+                excerpt.updateText(text)
+            }
+        }
     }
 }

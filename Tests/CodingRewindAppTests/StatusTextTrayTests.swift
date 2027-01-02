@@ -12,9 +12,10 @@ private struct StatusTrayUnusedCapturer: SelectionCapturing {
     }
 }
 
-@Suite(.serialized)
-@MainActor
-struct StatusTextTrayTests {
+extension AppShortcutsTests {
+    @Suite(.serialized)
+    @MainActor
+    struct StatusTextTrayTests {
     private static let appearanceSuite = "dev.codingrewind.qa.appearance"
     private static let standardDisplay = StatusTrayDisplayGeometry(
         frame: NSRect(x: 0, y: 0, width: 2560, height: 1440),
@@ -456,5 +457,6 @@ struct StatusTextTrayTests {
         #expect(decision == .close(.escapeKey))
         #expect(!tray.isVisible)
         #expect(openChanges == [true, false])
+    }
     }
 }

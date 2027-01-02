@@ -8,7 +8,7 @@ extension SnippetRepository {
     }
 
     public func listPlaces(includeArchived: Bool, fresh: Bool) async throws -> PlaceListResult {
-        let snapshot = try await loadLibrarySnapshot(now: Date(), allowCachedSnapshot: !fresh)
+        let snapshot = try await loadLibrarySnapshot(now: Date(), allowCachedSnapshot: !fresh, includeHotCards: false)
         return PlaceListResult(
             places: snapshot.places.filter { includeArchived || !$0.archived },
             resolution: snapshot.resolution
@@ -156,7 +156,7 @@ extension SnippetRepository {
         fresh: Bool,
         now: Date
     ) async throws -> KnowledgeTensionsResult {
-        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !fresh)
+        let snapshot = try await loadLibrarySnapshot(now: now, allowCachedSnapshot: !fresh, includeHotCards: false)
         let nodes = snapshot.snippets.map(KnowledgeNodeSnapshot.init(record:))
         let analysis = KnowledgeTensionDetector.analyze(nodes: nodes, now: now)
         let recordsByID = Dictionary(uniqueKeysWithValues: snapshot.snippets.map { ($0.id, $0) })

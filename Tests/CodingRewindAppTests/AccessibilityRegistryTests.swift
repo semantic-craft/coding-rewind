@@ -165,9 +165,10 @@ private func collectViewIdentifiers(in view: NSView) -> [String] {
     return result
 }
 
-@Suite(.serialized)
-@MainActor
-struct AccessibilityRegistryTests {
+extension AppShortcutsTests {
+    @Suite(.serialized)
+    @MainActor
+    struct AccessibilityRegistryTests {
     private static let suiteName = "dev.codingrewind.qa.shortcuts.axregistry"
 
     nonisolated private static func cleanSuite(_ suite: String) {
@@ -738,10 +739,11 @@ struct AccessibilityRegistryTests {
                 permissionState: AccessibilityPermissionState { true },
                 navigationModel: nav,
                 onCommand: { _ in },
-                onClose: { settingsWindow.orderOut(nil) }
+                onClose: { [weak settingsWindow] in settingsWindow?.orderOut(nil) }
             )
             settingsWindow.orderFrontRegardless()
             defer {
+                (settingsWindow.contentView as? SettingsRootView)?.stopObserving()
                 settingsWindow.orderOut(nil)
             }
             try await flushAppKitUpdates()
@@ -776,5 +778,6 @@ struct AccessibilityRegistryTests {
             let placePickerNode = try #require(findAXNode(identifier: AXID.Settings.capturePlace, in: settingsWindow))
             #expect(axLabel(of: placePickerNode) == "Default Place")
         }
+    }
     }
 }

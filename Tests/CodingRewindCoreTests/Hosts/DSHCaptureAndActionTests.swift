@@ -230,26 +230,26 @@ struct DSHCaptureAndActionTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = try DSHActionStore(dataDirectoryURL: root)
+        let submitted = TestSignal()
         let responder = Task.detached {
-            try await waitForFiles(in: [store.requestsDirectory], timeout: 0.6) {
-                let files = (try? FileManager.default.contentsOfDirectory(at: store.requestsDirectory, includingPropertiesForKeys: nil)) ?? []
-                if let reqURL = files.first(where: { $0.pathExtension == "json" }),
-                   let data = try? Data(contentsOf: reqURL),
-                   let req = try? JSONDecoder().decode(DSHActionRequest.self, from: data) {
-                    #expect(req.action == "openSession")
-                    #expect(req.sessionId == "sess-live-99")
-                    try? store.saveReceipt(DSHActionReceipt(
-                        requestId: req.requestId,
-                        state: .succeeded,
-                        sessionId: req.sessionId,
-                        updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
-                    ))
-                    return true
-                }
-                return false
-            }
+            guard await submitted.wait(timeout: 5.0) else { return false }
+            let files = try FileManager.default.contentsOfDirectory(at: store.requestsDirectory, includingPropertiesForKeys: nil)
+            guard let reqURL = files.first(where: { $0.pathExtension == "json" }) else { return false }
+            let data = try Data(contentsOf: reqURL)
+            let req = try JSONDecoder().decode(DSHActionRequest.self, from: data)
+            #expect(req.action == "openSession")
+            #expect(req.sessionId == "sess-live-99")
+            try store.saveReceipt(DSHActionReceipt(
+                requestId: req.requestId,
+                state: .succeeded,
+                sessionId: req.sessionId,
+                updatedAtMs: Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+            ))
+            return true
         }
-        let ok = await store.openSession(sessionID: "sess-live-99", timeout: 2.0, pollInterval: .milliseconds(20))
+        let ok = await store.openSession(
+            sessionID: "sess-live-99", timeout: 5.0, pollInterval: .milliseconds(20), beforePoll: { submitted.signal() }
+        )
         #expect(try await responder.value)
         #expect(ok)
 

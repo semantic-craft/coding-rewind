@@ -94,6 +94,14 @@ extension AppCoordinator {
     }
 
     public var browseRecords: [SnippetRecord] {
+        let key = hudProjectionKey
+        if let key, let cached = hudCache.browse, cached.0 == key { return cached.1 }
+        let records = filteredBrowseRecords()
+        if let key { hudCache.browse = (key, records) }
+        return records
+    }
+
+    private func filteredBrowseRecords() -> [SnippetRecord] {
         let source: [SnippetRecord]
         switch hudSection {
         case .allHistory, .hot, .map:
@@ -131,10 +139,14 @@ extension AppCoordinator {
         case .allHistory, .hot:
             return filteredCards
         case .unplaced, .place:
+            let key = hudProjectionKey
+            if let key, let cached = hudCache.browseCards, cached.0 == key { return cached.1 }
             let hotByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
-            return browseRecords.map { record in
+            let visible = browseRecords.map { record in
                 hotByID[record.id] ?? LibraryProjector.synthesizeRewindCard(from: record)
             }
+            if let key { hudCache.browseCards = (key, visible) }
+            return visible
         case .map:
             return []
         }

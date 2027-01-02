@@ -13,6 +13,24 @@ public final class LibraryWindowFocusModel {
 }
 
 @MainActor
+enum LibraryDates {
+    private static var timestamps: [AppLanguage: Date.FormatStyle] = [:]
+    private static var days: [AppLanguage: Date.FormatStyle] = [:]
+    static func timestamp(_ language: AppLanguage) -> Date.FormatStyle {
+        if let style = timestamps[language] { return style }
+        let style = Date.FormatStyle.dateTime.month().day().hour().minute().locale(language.locale)
+        timestamps[language] = style
+        return style
+    }
+    static func day(_ language: AppLanguage) -> Date.FormatStyle {
+        if let style = days[language] { return style }
+        let style = Date.FormatStyle.dateTime.month().day().locale(language.locale)
+        days[language] = style
+        return style
+    }
+}
+
+@MainActor
 struct LibraryContext {
     let coordinator: AppCoordinator
     let projection: LibraryWorkspaceProjection
@@ -41,7 +59,14 @@ struct LibraryContext {
         return view.enabled(!coordinator.lockedConversationCardIDs.contains(item.id))
     }
 
-    func chips(_ item: LibraryClipItem, namespace: AXID.PlaceChipNamespace = .libraryCard, scopeID: String? = nil) -> NSView {
+    func chips(_ item: LibraryClipItem, namespace: AXID.PlaceChipNamespace = .libraryCard, scopeID: String? = nil,
+               windowed: Bool = false) -> NSView {
+        if windowed {
+            return SlotLines.chips(item.id, refs: item.places, namespace: namespace,
+                                   title: coordinator.placeTitle(for:), language: lang) { [coordinator] ref in
+                Task { await coordinator.handleLibraryIntent(.removePlace(clipID: item.id, ref: ref)) }
+            }
+        }
         let strip = HUDPlaceChipStrip()
         strip.update(snippetID: item.id, refs: item.places, namespace: namespace, scopeID: scopeID,
                      title: coordinator.placeTitle(for:), language: lang) { [coordinator] ref in
@@ -58,6 +83,33 @@ final class LibrarySplitRootView: NSView {
     private var token: Int
     private let command: (AppCommand) -> Void
     private let resign: () -> Void
+    private struct ToolbarInput: Equatable {
+        let language: AppLanguage
+        let scope: LibraryScope
+        let title: String
+        let layout: LibraryLayoutMode
+        let search: String
+        let count: Int
+    }
+    private struct InspectorInput: Equatable {
+        let language: AppLanguage
+        let item: LibraryClipItem?
+        let detail: CardDetailLoadState
+        let related: [LibraryClipItem]
+        let checkedPeers: [Bool]
+        let locked: Bool
+        let places: [PlaceRecord]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.language == rhs.language, lhs.detail == rhs.detail, lhs.related == rhs.related,
+                  lhs.checkedPeers == rhs.checkedPeers, lhs.locked == rhs.locked, lhs.places == rhs.places else { return false }
+            if let left = lhs.item, let right = rhs.item { return LibraryRendering.sameValue(left, right) }
+            return lhs.item == nil && rhs.item == nil
+        }
+    }
+    private var lastToolbar: ToolbarInput?
+    private var lastInspector: InspectorInput?
+    private var handoffDock: HandoffDock?
     private let sidebar = LibrarySidebarView()
     private let split = NSSplitView()
     private let center = NSStackView.column()
@@ -117,6 +169,9 @@ final class LibrarySplitRootView: NSView {
         setAccessibilityValue(AXID.SemanticValue.libraryRoot(scope: c.libraryScope, layout: c.libraryLayoutMode,
             itemCount: p.visibleItems.count, selectedCount: ids.count, compareCount: p.compareBench.items.count,
             tensionCount: p.tensions.count, inspectorOpen: c.isLibraryInspectorPresented))
+        let windowed = LibraryRendering.windowed
+        _ = c.checkedCardIDs.count
+        _ = c.lockedConversationCardIDs.count
         sidebar.update(context)
         if c.isLibraryInspectorPresented {
             if inspector == nil {
@@ -126,12 +181,21 @@ final class LibrarySplitRootView: NSView {
                 split.setHoldingPriority(.defaultHigh, forSubviewAt: 2)
                 setWidth(view, 300, 344, 440)
             }
-            inspector?.update(context)
+            let input = InspectorInput(language: lang, item: p.inspectedItem, detail: p.inspectedDetailState,
+                related: p.relatedPlaceItems, checkedPeers: p.relatedPlaceItems.map { c.checkedCardIDs.contains($0.id) },
+                locked: p.inspectedItem.map { c.isCardLocked($0.id) } ?? false, places: c.places)
+            if !windowed || input != lastInspector { inspector?.update(context) }
+            lastInspector = windowed ? input : nil
         } else {
             inspector?.removeFromSuperview()
             inspector = nil
+            lastInspector = nil
         }
-        toolbar(context)
+        let input = ToolbarInput(language: lang, scope: c.libraryScope,
+            title: AppStrings.libraryScopeTitle(c.libraryScope, placeTitle: c.placeTitle(for:), in: lang),
+            layout: c.libraryLayoutMode, search: c.librarySearchText, count: p.visibleItems.count)
+        if !windowed || input != lastToolbar { toolbar(context) }
+        lastToolbar = input
         var rows: [NSView] = [bar]
         if let message = c.bannerMessage {
             rows.append(NSStackView.row([
@@ -165,7 +229,17 @@ final class LibrarySplitRootView: NSView {
             rows.append(RewindUI.deleteBar(message, coordinator: c, bar: ID.deleteConfirm,
                                            cancel: ID.deleteConfirmCancel, confirm: ID.deleteConfirmConfirm))
         }
-        if !ids.isEmpty && c.conversationDraft == nil { rows.append(dock(context, ids)) }
+        if !windowed { handoffDock = nil }
+        if !ids.isEmpty && c.conversationDraft == nil {
+            if windowed {
+                let dock = handoffDock ?? HandoffDock(context, command: command)
+                handoffDock = dock
+                dock.update(context, ids)
+                rows.append(dock.view)
+            } else {
+                rows.append(dock(context, ids))
+            }
+        }
         center.display(rows)
         if let model = c.conversationDraft {
             let view = draft ?? HUDConversationDraftView()
@@ -188,7 +262,7 @@ final class LibrarySplitRootView: NSView {
         }
         if token != focus.searchFocusToken {
             token = focus.searchFocusToken
-            window?.makeFirstResponder(search)
+            if c.conversationDraft == nil && c.placePicker == nil { window?.makeFirstResponder(search) }
         }
     }
 
@@ -244,5 +318,41 @@ final class LibrarySplitRootView: NSView {
         }.enabled(!coordinator.isLaunchingConversation))
         return row.surface(.controlAccentColor, opacity: 0.1).identified(ID.handoffDock, role: .group)
             .semantic(AXID.SemanticValue.libraryHandoffDock(selectedCount: ids.count, compareEnabled: canCompare))
+    }
+}
+
+@MainActor
+private final class HandoffDock {
+    private typealias ID = AXID.Library
+    private let count = RewindUI.caption("")
+    private let clear: RewindButton
+    private let place: RewindButton
+    private let compare: RewindButton
+    private let launch: RewindButton
+    let view: NSBox
+
+    init(_ context: LibraryContext, command: @escaping (AppCommand) -> Void) {
+        clear = context.button("", ID.handoffDockClear, .clearChecked)
+        place = context.button("", ID.handoffDockPlace, .openPlacePicker(clipIDs: []))
+        compare = context.button("", ID.handoffDockCompare, .openCompareBench([]))
+        launch = RewindButton("", id: ID.handoffDockLaunch, role: .primary) { command(.launchConversation) }
+        view = NSStackView.row([count, clear, place, NSView.spring(), compare, launch])
+            .surface(.controlAccentColor, opacity: 0.1).identified(ID.handoffDock, role: .group)
+    }
+
+    func update(_ context: LibraryContext, _ ids: [String]) {
+        let lang = context.lang
+        let c = context.coordinator
+        let canCompare = (2...4).contains(ids.count)
+        count.updateText(AppStrings.libraryHandoffSelectedCount(ids.count, in: lang))
+        clear.updateTitle(AppStrings.libraryClearSelectionButton(in: lang))
+        place.updateTitle(AppStrings.libraryBatchPlaceButton(in: lang))
+        place.invoke = { Task { await c.handleLibraryIntent(.openPlacePicker(clipIDs: ids)) } }
+        compare.updateTitle(AppStrings.libraryCompareShortcutButton(in: lang))
+        compare.isHidden = !canCompare
+        compare.invoke = { Task { await c.handleLibraryIntent(.openCompareBench(ids)) } }
+        launch.updateTitle(c.conversationActionTitle)
+        launch.isEnabled = !c.isLaunchingConversation
+        view.setAccessibilityValue(AXID.SemanticValue.libraryHandoffDock(selectedCount: ids.count, compareEnabled: canCompare))
     }
 }

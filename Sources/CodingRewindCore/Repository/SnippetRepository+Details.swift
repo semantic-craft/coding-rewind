@@ -33,13 +33,16 @@ extension SnippetRepository {
         let dto: MemoWireDTO
         do {
             dto = try await client.getMemo(id: normalizedID, baseURL: baseURL, token: token)
-        } catch let error as RewindError {
-            if case .httpError(let statusCode, _) = error, statusCode == 401 {
+        } catch {
+            if case RewindError.httpError(let statusCode, _) = error, statusCode == 401 {
                 invalidateSnapshotCache()
                 try? libraryCache.clear()
                 throw error
             }
-            if case .httpError(let statusCode, _) = error, statusCode == 404 {
+            guard try !pendingRemoteDeletes.load().contains(normalizedID) else {
+                throw RewindError.snippetNotFound(normalizedID)
+            }
+            if case RewindError.httpError(let statusCode, _) = error, statusCode == 404 {
                 if let outboxRecord = loadOutboxSnippet(id: normalizedID, includeContext: includeContext) {
                     return outboxRecord
                 }
@@ -48,12 +51,19 @@ extension SnippetRepository {
             if let local = try? loadLocalSnippet(id: normalizedID, includeContext: includeContext, now: now) {
                 return local
             }
-            throw error
-        } catch {
-            if let local = try? loadLocalSnippet(id: normalizedID, includeContext: includeContext, now: now) {
-                return local
+            if let cached = libraryCache.loadOfflineFallback(baseURL: baseURL, token: token)?
+                .snippets.first(where: { $0.id == normalizedID }) {
+                guard try !pendingRemoteDeletes.load().contains(normalizedID) else {
+                    throw RewindError.snippetNotFound(normalizedID)
+                }
+                let localNotes = localNotesStore.loadNotes(for: normalizedID)
+                let record = Self.localCacheRecord(cached, includeContext: includeContext)
+                return record.withAttachments(
+                    conversationContext: record.conversationContext,
+                    notes: SnippetNote.merged(cached.notes + localNotes)
+                )
             }
-            throw RewindError.networkFailure(error.localizedDescription)
+            throw (error as? RewindError) ?? RewindError.networkFailure(error.localizedDescription)
         }
 
         let createdAt = dto.createTime.flatMap(MemosWireFormat.parseISO8601)
