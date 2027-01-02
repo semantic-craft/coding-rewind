@@ -263,10 +263,12 @@ struct CorePerfAndResilienceTests {
         let queued = try String(contentsOf: outbox.fileURL, encoding: .utf8)
         let fields = #""clientClipId":"rw-1","memoContent":"body","createdAt":"2024-01-01T00:00:00Z""#
         let good = #"{"filename":"f","data":"\/w=="}"#
-        let rows = [good, "null", #"{"filename":"","data":"AA=="}"#, "{}", "true", #"{"filename":1,"data":"AA=="}"#,
+        let alphabet = #"{"filename":"f","data":"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"}"#
+        let invalid = "@[`{.:*,-_".map { #"{"filename":"f","data":"\#($0)AAA"}"# }
+        let rows = ([good, "null", alphabet, #"{"filename":"","data":"AA=="}"#, "{}", "true", #"{"filename":1,"data":"AA=="}"#,
                     #"{"filename":"f","data":1}"#, #"{"filename":"f","data":"!bad"}"#,
                     #"{"filename":"f","data":"==="}"#, #"{"data":"AA=="}"#,
-                    #"{"filename":"f","data":"AA"}"#, #"{"filename":"f"}"#]
+                    #"{"filename":"f","data":"AA"}"#, #"{"filename":"f"}"#] + invalid)
             .enumerated().map { index, original in
                 let row = fields.replacingOccurrences(of: "rw-1", with: "rw-row-\(index)")
                 return "{\(row),\"original\":\(original)}"
@@ -274,7 +276,7 @@ struct CorePerfAndResilienceTests {
             + ["{\(fields),\"remoteMemoID\":3}", "{\(fields),\"originalUploadAttempted\":0}", "{\(fields)", "{}"]
         try AtomicFile.writeUTF8(queued + rows.joined(separator: "\n"), to: outbox.fileURL)
         let full = outbox.loadEntries()
-        #expect(full.map(\.clientClipId) == ["rw-empty", "rw-row-0", "rw-row-1", "rw-row-2"])
+        #expect(full.map(\.clientClipId) == ["rw-empty", "rw-row-0", "rw-row-1", "rw-row-2", "rw-row-3"])
         #expect(full.first?.original == empty)
         #expect(full.last?.original?.filename == "")
         for flag in ["0", "1"] {

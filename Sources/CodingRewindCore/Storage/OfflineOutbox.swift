@@ -282,9 +282,15 @@ public struct OfflineOutbox: Sendable {
         return result
     }
 
-    private static let base64Alphabet = (0...255).map { byte in
-        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 43 || byte == 47
-    }
+    private static let base64Alphabet: [Bool] = {
+        var table = Array(repeating: false, count: 256)
+        for byte in 65...90 { table[byte] = true }   // A-Z
+        for byte in 97...122 { table[byte] = true }  // a-z
+        for byte in 48...57 { table[byte] = true }   // 0-9
+        table[43] = true                             // +
+        table[47] = true                             // /
+        return table
+    }()
 
     private static func validBase64(_ encoded: String) -> Bool {
         var encoded = encoded
