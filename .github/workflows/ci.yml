@@ -121,13 +121,16 @@ jobs:
         run: |
           export CODING_REWIND_QA=1
           BUNDLE=$(find .build -path "*/debug/CodingRewindPackageTests.xctest/Contents/MacOS/CodingRewindPackageTests" | head -n 1 || true)
-          HELPER="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper" || true
+          DEV_DIR="$(xcode-select -p)" || true; HELPER="${DEV_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper"
           echo "HELPER=${HELPER}"
           echo "BUNDLE=${BUNDLE}"
           sudo DevToolsSecurity -enable >/dev/null 2>&1 || true
 
           if [[ -x "${HELPER}" && -x "${BUNDLE}" ]]; then
+            [[ "${BUNDLE}" = /* ]] || BUNDLE="$(pwd)/${BUNDLE}"; BUILD_DIR="$(dirname "$(dirname "$(dirname "${BUNDLE}")")")"
             LLDB_ARGS=(
+              -o "env DYLD_FRAMEWORK_PATH=${DEV_DIR}/Platforms/MacOSX.platform/Developer/Library/Frameworks:${DEV_DIR}/Library/Frameworks:${BUILD_DIR}"
+              -o "env DYLD_LIBRARY_PATH=${DEV_DIR}/Platforms/MacOSX.platform/Developer/usr/lib:${DEV_DIR}/usr/lib:${BUILD_DIR}"
               -o "process handle SIGPIPE -n false -p true -s false"
               -o "process handle SIGUSR1 -n false -p true -s false"
               -o "process handle SIGUSR2 -n false -p true -s false"
