@@ -43,9 +43,10 @@ extension KeyboardShortcuts {
 		private var bindingShortcut: Shortcut?
 		private var canBecomeKey = false
 		private var eventMonitor: LocalEventMonitor?
-		private var shortcutsNameChangeObserver: NSObjectProtocol?
-		private var windowDidResignKeyObserver: NSObjectProtocol?
-		private var windowDidBecomeKeyObserver: NSObjectProtocol?
+		// Only the main actor mutates these tokens. Nonisolated teardown only unregisters them.
+		nonisolated(unsafe) private var shortcutsNameChangeObserver: NSObjectProtocol?
+		nonisolated(unsafe) private var windowDidResignKeyObserver: NSObjectProtocol?
+		nonisolated(unsafe) private var windowDidBecomeKeyObserver: NSObjectProtocol?
 
 		/**
 		A closure that validates a shortcut before it is saved.
@@ -218,10 +219,16 @@ extension KeyboardShortcuts {
 			fatalError("init(coder:) has not been implemented")
 		}
 
-		isolated deinit {
-			removeObserver(&shortcutsNameChangeObserver)
-			removeObserver(&windowDidResignKeyObserver)
-			removeObserver(&windowDidBecomeKeyObserver)
+		deinit {
+			if let shortcutsNameChangeObserver {
+				NotificationCenter.default.removeObserver(shortcutsNameChangeObserver)
+			}
+			if let windowDidResignKeyObserver {
+				NotificationCenter.default.removeObserver(windowDidResignKeyObserver)
+			}
+			if let windowDidBecomeKeyObserver {
+				NotificationCenter.default.removeObserver(windowDidBecomeKeyObserver)
+			}
 		}
 
 		private func configureView() {
