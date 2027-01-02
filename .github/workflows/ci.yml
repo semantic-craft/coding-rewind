@@ -114,3 +114,67 @@ jobs:
         env:
           CODING_REWIND_REQUIRE_CLI: "1"
         run: ./scripts/check --macos-only
+
+      - name: Dump macOS crash reports on failure
+        if: failure()
+        shell: bash
+        run: |
+          python3 -B - <<'PY'
+          import json
+          import subprocess
+          from datetime import datetime
+          from pathlib import Path
+
+          reports = []
+          for root in (Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports")):
+              for directory in (root, root / "Retired"):
+                  for pattern in ("*.ips", "*.crash"):
+                      for path in directory.glob(pattern):
+                          try:
+                              if path.is_file():
+                                  reports.append((path.stat().st_mtime, path))
+                          except OSError as error:
+                              print(error)
+          reports.sort(reverse=True)
+          print(f"Crash reports: {len(reports)}", flush=True)
+          for mtime, path in reports[:5]:
+              print(datetime.fromtimestamp(mtime).astimezone().isoformat(), path.name)
+          if not reports:
+              subprocess.run(["bash", "-c", """log show --last 2m --style compact --predicate 'process == "ReportCrash" OR eventMessage CONTAINS "swiftpm-testing-helper" OR eventMessage CONTAINS "CodingRewindPackageTests"' | tail -n 80 || true"""])
+
+          def print_frames(thread, images, limit):
+              for idx, frame in enumerate(thread.get("frames", [])[:limit]):
+                  index = frame.get("imageIndex", -1)
+                  image = images[index].get("name", "?") if 0 <= index < len(images) else "?"
+                  print(f"#{idx} {image}: {frame.get('symbol', '?')} + {frame.get('symbolLocation', '?')} "
+                        f"{frame.get('sourceFile', '?')}:{frame.get('sourceLine', '?')}")
+
+          ips = [path for _, path in reports if path.suffix == ".ips"]
+          ips.sort(key=lambda path: "swiftpm-testing-helper" not in path.name and "CodingRewind" not in path.name)
+          for path in ips[:3]:
+              print(f"--- {path.name} ---")
+              try:
+                  raw = path.read_text(encoding="utf-8", errors="replace")
+              except OSError as error:
+                  print(error)
+                  continue
+              try:
+                  header, _, body = raw.partition("\n")
+                  metadata = json.loads(header)
+                  report = json.loads(body)
+              except json.JSONDecodeError:
+                  print(raw[:8000])
+                  continue
+              for key in ("app_name", "timestamp", "bug_type", "exception", "termination", "asi", "faultingThread"):
+                  print(f"{key}: {json.dumps(report.get(key, metadata.get(key)), ensure_ascii=False)}")
+              threads = report.get("threads", [])
+              images = report.get("usedImages", [])
+              fault = report.get("faultingThread")
+              if isinstance(fault, int) and 0 <= fault < len(threads):
+                  print_frames(threads[fault], images, 50)
+              for idx, thread in enumerate(threads):
+                  if idx != fault and thread.get("queue") == "com.apple.main-thread":
+                      print(f"Main thread {idx}:")
+                      print_frames(thread, images, 25)
+                      break
+          PY
