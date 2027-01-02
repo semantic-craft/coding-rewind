@@ -274,8 +274,7 @@ public struct OfflineOutbox: Sendable {
                       let newline = memchr(base + start, 10, bytes.count - start) else { return data.endIndex }
                 return UnsafeRawPointer(newline) - base
             }
-            if start < end, let entry = try? decoder.decode(OutboxEntry.self, from: data[start..<end]),
-               entry.original?.filename.isEmpty != true {
+            if start < end, let entry = try? decoder.decode(OutboxEntry.self, from: data[start..<end]) {
                 result.append(Metadata(entry))
             }
             start = end + 1
@@ -290,7 +289,8 @@ public struct OfflineOutbox: Sendable {
     private static func validBase64(_ encoded: String) -> Bool {
         var encoded = encoded
         return encoded.withUTF8 { bytes in
-            guard !bytes.isEmpty, bytes.count.isMultiple(of: 4) else { return false }
+            if bytes.isEmpty { return true }
+            guard bytes.count.isMultiple(of: 4) else { return false }
             let padding = bytes.last == 61 ? (bytes.dropLast().last == 61 ? 2 : 1) : 0
             return bytes.dropLast(padding).allSatisfy { base64Alphabet[Int($0)] }
         }

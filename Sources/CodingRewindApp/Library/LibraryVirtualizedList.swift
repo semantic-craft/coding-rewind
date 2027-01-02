@@ -8,6 +8,36 @@ enum LibraryRendering {
         guard let value = getenv("CODING_REWIND_NO_LIBRARY_VIRTUALIZATION") else { return true }
         return strcmp(value, "1") != 0
     }
+
+    // Swift String equality permits different UTF-8 bytes in labels and captured copy actions.
+    static func sameValue(_ lhs: RewindCard, _ rhs: RewindCard) -> Bool {
+        lhs == rhs && lhs.verbatimText.utf8.elementsEqual(rhs.verbatimText.utf8)
+            && lhs.rawContent.utf8.elementsEqual(rhs.rawContent.utf8)
+    }
+
+    static func sameValue(_ lhs: SnippetRecord, _ rhs: SnippetRecord) -> Bool {
+        lhs == rhs && lhs.verbatimText.utf8.elementsEqual(rhs.verbatimText.utf8)
+    }
+
+    static func sameValue(_ lhs: LibraryClipItem, _ rhs: LibraryClipItem) -> Bool {
+        lhs == rhs && lhs.verbatimMarkdown.utf8.elementsEqual(rhs.verbatimMarkdown.utf8)
+    }
+
+    static func sameValue(_ lhs: LibrarySessionBundle, _ rhs: LibrarySessionBundle) -> Bool {
+        lhs == rhs && lhs.clips.count == rhs.clips.count && zip(lhs.clips, rhs.clips).allSatisfy {
+            $0.verbatimMarkdown.utf8.elementsEqual($1.verbatimMarkdown.utf8)
+        }
+    }
+
+    static func sameItems<Value>(_ previous: [Value]?, _ current: [Value], by sameValue: (Value, Value) -> Bool) -> Bool {
+        guard let previous, previous.count == current.count else { return false }
+        // Keep the shared-storage shortcut for HUD focus and selection changes.
+        return previous.withUnsafeBufferPointer { old in
+            current.withUnsafeBufferPointer { new in
+                old.baseAddress == new.baseAddress || old.elementsEqual(new, by: sameValue)
+            }
+        }
+    }
 }
 
 private final class VirtualizedCanvasView: NSView {
@@ -69,12 +99,12 @@ final class LibraryVirtualizedScrollView<Key: Hashable, Value: Equatable>: NSScr
     }
 
     func setItems(_ items: [Value], key: (Value) -> Key, reset: Bool = false,
-                  make: @escaping (Value) -> NSView) {
+                  sameValue: (Value, Value) -> Bool = (==), make: @escaping (Value) -> NSView) {
         makeView = make
         let newKeys = items.map(key)
         let newIndices = Dictionary(uniqueKeysWithValues: newKeys.enumerated().map { ($1, $0) })
         for id in heights.keys {
-            if !reset, let old = indices[id], let new = newIndices[id], values[old] == items[new] { continue }
+            if !reset, let old = indices[id], let new = newIndices[id], sameValue(values[old], items[new]) { continue }
             heights[id] = nil
             mounted.removeValue(forKey: id)?.removeFromSuperview()
         }

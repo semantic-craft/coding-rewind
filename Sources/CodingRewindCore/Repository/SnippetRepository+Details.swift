@@ -56,7 +56,12 @@ extension SnippetRepository {
                 guard try !pendingRemoteDeletes.load().contains(normalizedID) else {
                     throw RewindError.snippetNotFound(normalizedID)
                 }
-                return Self.localCacheRecord(cached, includeContext: includeContext)
+                let localNotes = localNotesStore.loadNotes(for: normalizedID)
+                let record = Self.localCacheRecord(cached, includeContext: includeContext)
+                return record.withAttachments(
+                    conversationContext: record.conversationContext,
+                    notes: SnippetNote.merged(cached.notes + localNotes)
+                )
             }
             throw (error as? RewindError) ?? RewindError.networkFailure(error.localizedDescription)
         }

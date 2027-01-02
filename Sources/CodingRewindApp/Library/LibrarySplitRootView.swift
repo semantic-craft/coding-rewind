@@ -99,6 +99,13 @@ final class LibrarySplitRootView: NSView {
         let checkedPeers: [Bool]
         let locked: Bool
         let places: [PlaceRecord]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.language == rhs.language, lhs.detail == rhs.detail, lhs.related == rhs.related,
+                  lhs.checkedPeers == rhs.checkedPeers, lhs.locked == rhs.locked, lhs.places == rhs.places else { return false }
+            if let left = lhs.item, let right = rhs.item { return LibraryRendering.sameValue(left, right) }
+            return lhs.item == nil && rhs.item == nil
+        }
     }
     private var lastToolbar: ToolbarInput?
     private var lastInspector: InspectorInput?

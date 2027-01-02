@@ -179,7 +179,8 @@ final class LibraryBentoGridView: RewindView {
             progress = p.triageProgress
         }
         if changed {
-            viewport.setItems(p.visibleItems, key: \.id, reset: next.needsReset(from: input)) { [weak self] item in
+            viewport.setItems(p.visibleItems, key: \.id, reset: next.needsReset(from: input),
+                              sameValue: LibraryRendering.sameValue) { [weak self] item in
                 guard let self, let context = self.context else { return NSView() }
                 return self.card(item, context)
             }

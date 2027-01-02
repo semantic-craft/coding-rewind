@@ -15,6 +15,13 @@ final class LibraryReadingStripView: RewindView {
         case other
         case clip(String?, LibraryClipItem)
 
+        static func sameValue(_ lhs: Self, _ rhs: Self) -> Bool {
+            if case .clip(let scope, let item) = lhs, case .clip(let otherScope, let other) = rhs {
+                return scope == otherScope && LibraryRendering.sameValue(item, other)
+            }
+            return lhs == rhs
+        }
+
         var key: SlotKey {
             switch self {
             case .header(let tension): .header(tension.id)
@@ -106,7 +113,7 @@ final class LibraryReadingStripView: RewindView {
         for slot in slots {
             if case .clip(_, let item) = slot, firstKey[item.id] == nil { firstKey[item.id] = slot.key }
         }
-        viewport.setItems(slots, key: \.key, reset: reset) { [weak self] slot in
+        viewport.setItems(slots, key: \.key, reset: reset, sameValue: Slot.sameValue) { [weak self] slot in
             guard let self, let context = self.context else { return NSView() }
             switch slot {
             case .clip(let scope, let item): return self.row(item, context, scope: scope)

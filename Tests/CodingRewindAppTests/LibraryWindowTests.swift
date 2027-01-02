@@ -630,6 +630,50 @@ extension AppShortcutsTests {
             #expect(!hasLibraryAXIdentifier(ID.readingStripExpanded("a", scopeID: first), in: window))
         }
 
+        @Test func virtualizedRowsAndInspectorRefreshVerbatimBytes() async throws {
+            let harness = try makeHarness(server: makeSeededServer().server)
+            defer { harness.tearDown() }
+            try #require(LibraryRendering.windowed)
+            let c = harness.coordinator
+            let now = Date()
+            let id = "rw-normalization"
+            let nfd = "cafe\u{301}", nfc = "caf\u{E9}"
+            var copied: [UInt8] = []
+            c.onCopyText = { copied = Array($0.utf8) }
+            c.libraryFocusedClipID = id
+            func record(_ text: String) -> SnippetRecord {
+                SnippetRecord(id: id, status: .ready, sourcePlatform: "chatgpt", title: "Clip",
+                              sourceTitle: "ChatGPT", sourceURL: "conversation://shared", verbatimText: text,
+                              createdAt: now, dataOrigin: .offlinePending)
+            }
+            func shows(_ text: String, in view: NSView) -> Bool {
+                if let field = view as? NSTextField, field.stringValue.utf8.elementsEqual(text.utf8) { return true }
+                return view.subviews.contains { shows(text, in: $0) }
+            }
+            c.libraryRecords = [record(nfd)]
+            harness.controller.presentAndFocus()
+            let root = try #require(harness.controller.window?.contentView as? LibrarySplitRootView)
+            for mode in LibraryLayoutMode.allCases {
+                c.libraryLayoutMode = mode
+                let identifier = switch mode {
+                case .bentoCards: AXID.Library.card(id)
+                case .readingStrip: AXID.Library.readingStripRow(id)
+                case .sessionTimeline: AXID.Library.sessionCard(id)
+                }
+                for text in [nfd, nfc] {
+                    // Mutate in place so Observation delivers even canonically equal strings to the root.
+                    c.libraryRecords?[0] = record(text)
+                    try await flushAppKitUpdates()
+                    var visited = Set<ObjectIdentifier>()
+                    let row = try #require(findLibraryAXElement(identifier: identifier, in: root, visited: &visited) as? ClipSurface)
+                    #expect(shows(text, in: row), "\(mode)")
+                    copied.removeAll()
+                    #expect(pressLibraryAXElement(identifier: AXID.Library.Inspector.copyExcerpt, in: root))
+                    #expect(copied == Array(text.utf8), "\(mode)")
+                }
+            }
+        }
+
         @Test func keyboardJumpMountsBothEndsOfEachLayoutAndRollback() async throws {
             let harness = try makeHarness(server: makeSeededServer().server)
             defer { harness.tearDown() }

@@ -62,7 +62,8 @@ final class HUDCardInspectorView: RewindView {
                 details.display([controls.summary, controls.provenance.view])
             }
         }
-        let changed = modeChanged || self.card != card || self.language != language
+        let changed = modeChanged || self.language != language
+            || self.card.map { LibraryRendering.sameValue($0, card) } != true
         let refreshHeader = changed || locked != isLocked || showsClose != showsCloseButton
             || (self.actions?.updateMetadata == nil) != (actions.updateMetadata == nil)
         self.card = card

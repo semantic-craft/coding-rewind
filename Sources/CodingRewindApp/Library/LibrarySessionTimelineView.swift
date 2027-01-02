@@ -47,7 +47,7 @@ final class LibrarySessionTimelineView: RewindView {
             return
         }
         if changed {
-            sidebar.setItems(bundles, key: \.key, reset: reset) { [weak self] bundle in
+            sidebar.setItems(bundles, key: \.key, reset: reset, sameValue: LibraryRendering.sameValue) { [weak self] bundle in
                 guard let self, let context = self.context else { return NSView() }
                 return self.sessionRow(bundle, context)
             }
@@ -56,7 +56,7 @@ final class LibrarySessionTimelineView: RewindView {
             sidebar.updateInteractionState { view, _ in (view as? ClipSurface)?.updateInteractionState?(active) }
             if let current { sidebar.scrollToSlot(current.key) }
             detail.setHeader(current.map { heading($0, context) } ?? context.emptyState(), refreshImmediately: false)
-            detail.setItems(current?.clips ?? [], key: \.id, reset: reset) { [weak self] clip in
+            detail.setItems(current?.clips ?? [], key: \.id, reset: reset, sameValue: LibraryRendering.sameValue) { [weak self] clip in
                 guard let self, let context = self.context else { return NSView() }
                 return self.card(clip, context)
             }

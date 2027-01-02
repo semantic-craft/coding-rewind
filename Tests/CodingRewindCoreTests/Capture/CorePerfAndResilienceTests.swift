@@ -257,25 +257,33 @@ struct CorePerfAndResilienceTests {
         let dir = try makeScratchDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let outbox = OfflineOutbox(fileURL: dir.appendingPathComponent("outbox.jsonl"))
+        let empty = try ClipOriginal(filename: "empty.txt", data: Data())
+        try outbox.enqueue(OutboxEntry(clientClipId: "rw-empty", memoContent: "empty attachment",
+                                       commentContent: nil, original: empty))
+        let queued = try String(contentsOf: outbox.fileURL, encoding: .utf8)
         let fields = #""clientClipId":"rw-1","memoContent":"body","createdAt":"2024-01-01T00:00:00Z""#
         let good = #"{"filename":"f","data":"\/w=="}"#
-        let rows = [good, "null", "{}", "true", #"{"filename":1,"data":"AA=="}"#,
+        let rows = [good, "null", #"{"filename":"","data":"AA=="}"#, "{}", "true", #"{"filename":1,"data":"AA=="}"#,
                     #"{"filename":"f","data":1}"#, #"{"filename":"f","data":"!bad"}"#,
+                    #"{"filename":"f","data":"==="}"#, #"{"data":"AA=="}"#,
                     #"{"filename":"f","data":"AA"}"#, #"{"filename":"f"}"#]
-            .map { "{\(fields),\"original\":\($0)}" }
+            .enumerated().map { index, original in
+                let row = fields.replacingOccurrences(of: "rw-1", with: "rw-row-\(index)")
+                return "{\(row),\"original\":\(original)}"
+            }
             + ["{\(fields),\"remoteMemoID\":3}", "{\(fields),\"originalUploadAttempted\":0}", "{\(fields)", "{}"]
-        try AtomicFile.writeUTF8(rows.joined(separator: "\n"), to: outbox.fileURL)
+        try AtomicFile.writeUTF8(queued + rows.joined(separator: "\n"), to: outbox.fileURL)
         let full = outbox.loadEntries()
-        #expect(full.count == 2)
+        #expect(full.map(\.clientClipId) == ["rw-empty", "rw-row-0", "rw-row-1", "rw-row-2"])
+        #expect(full.first?.original == empty)
+        #expect(full.last?.original?.filename == "")
         for flag in ["0", "1"] {
             let metadata = outbox.loadMetadataEntries(environment: ["CODING_REWIND_NO_QUERY_FASTPATH": flag])
+            #expect(metadata.count == full.count)
             #expect(metadata.map(\.clientClipId) == full.map(\.clientClipId))
             #expect(metadata.map(\.createdAt) == full.map(\.createdAt))
             #expect(metadata.map(\.memoContent) == full.map(\.memoContent))
         }
-        try AtomicFile.writeUTF8("{\(fields),\"original\":{\"filename\":\"\",\"data\":\"AA==\"}}\n" +
-                                 "{\(fields),\"original\":{\"filename\":\"f\",\"data\":\"\"}}", to: outbox.fileURL)
-        #expect(outbox.loadMetadataEntries(environment: ["CODING_REWIND_NO_QUERY_FASTPATH": "0"]).isEmpty)
     }
 
     @Test("Only ENOENT skips the tombstone lock, dangling symlinks remain unsafe")
@@ -356,21 +364,37 @@ struct CorePerfAndResilienceTests {
         let env = [StoragePaths.qaEnvironmentKey: "1", StoragePaths.memosURLEnvironmentKey: url.absoluteString,
                    StoragePaths.memosTokenEnvironmentKey: "fixture"]
         let repo = SnippetRepository(paths: paths, environment: env, client: makeMockClient())
-        let old = Date().addingTimeInterval(-14 * 86400)
+        let old = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 14 * 86400)
         let context = CaptureContext(sessionTitle: "Session", sessionID: "old", prompt: "Question")
+        let cached = SnippetNote(id: "cached", author: "server", content: "Only cached", createdAt: old)
+        let shared = SnippetNote(id: "shared", author: "me", content: "Both", createdAt: old.addingTimeInterval(2))
+        let added = SnippetNote(id: "added", author: "me", content: "Local", createdAt: old.addingTimeInterval(1))
         let record = SnippetRecord(id: "rw-old", status: .ready, sourcePlatform: "macos", sourceTitle: "Mac",
-                                   verbatimText: "中文\r\nBody", createdAt: old, dataOrigin: .remote, conversationContext: context)
+                                   verbatimText: "中文\r\nBody", createdAt: old, dataOrigin: .remote,
+                                   conversationContext: context, notes: [cached, shared])
         try repo.libraryCache.save(snippets: [record], places: [], baseURL: url, token: "fixture", syncedAt: old)
+        try repo.localNotesStore.appendNote(shared, for: record.id)
+        try repo.localNotesStore.appendNote(added, for: record.id)
         let detail = try await repo.getSnippet(id: "memos/rw-old")
         #expect(detail.dataOrigin == .localCache)
+        #expect(detail.notes == [cached, added, shared])
         #expect(detail.conversationContext == context)
         #expect(detail.verbatimText.utf8.elementsEqual(record.verbatimText.utf8))
+        #expect(throws: RewindError.snippetNotFound(record.id)) {
+            try repo.loadLocalSnippet(id: record.id, includeContext: true, now: Date())
+        }
+        await #expect(throws: RewindError.self) {
+            try await repo.updateSnippetMetadata(id: record.id, patch: SnippetMetadataPatch(title: "denied"))
+        }
+        #expect(CorePerfMockURLProtocol.recordedCalls(suiteID: suite).allSatisfy { $0.method == "GET" })
         status.withLock { $0 = 503 }
-        #expect(try await repo.getSnippet(id: record.id, includeContext: false).conversationContext == nil)
+        let withoutContext = try await repo.getSnippet(id: record.id, includeContext: false)
+        #expect(withoutContext.conversationContext == nil)
+        #expect(withoutContext.notes == detail.notes)
         await #expect(throws: RewindError.self) { try await repo.appendSnippetNote(id: record.id, content: "denied") }
         let local = SnippetRepository(paths: paths, environment: [StoragePaths.qaEnvironmentKey: "1"], client: makeMockClient())
         await #expect(throws: RewindError.self) { try await local.appendSnippetNote(id: record.id, content: "denied") }
-        #expect(repo.localNotesStore.loadNotes(for: record.id).isEmpty)
+        #expect(repo.localNotesStore.loadNotes(for: record.id) == [added, shared])
         var wrong = env
         wrong[StoragePaths.memosTokenEnvironmentKey] = "different"
         let other = SnippetRepository(paths: paths, environment: wrong, client: makeMockClient())

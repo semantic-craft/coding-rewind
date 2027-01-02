@@ -693,9 +693,11 @@ public final class QuickPeekHUDRootView: NSView {
             target = activeInspectorCard?.id
             let cards = c.filteredCards
             if windowed && !cards.isEmpty {
-                let changed = previousCards != cards || reset || cardViewport.superview == nil
+                let changed = reset || cardViewport.superview == nil
+                    || !LibraryRendering.sameItems(previousCards, cards, by: LibraryRendering.sameValue)
                 if changed {
-                    cardViewport.setItems(cards, key: \.id, reset: reset || previousCards == nil) { [weak self] card in
+                    cardViewport.setItems(cards, key: \.id, reset: reset || previousCards == nil,
+                                          sameValue: LibraryRendering.sameValue) { [weak self] card in
                         guard let self else { return NSView() }
                         return self.cardRow(card, isFocused: card.id == self.activeInspectorCard?.id)
                     }
@@ -726,9 +728,11 @@ public final class QuickPeekHUDRootView: NSView {
             target = c.placeTargetID
             let records = c.browseRecords
             if windowed && !records.isEmpty {
-                let changed = previousRecords != records || reset || recordViewport.superview == nil
+                let changed = reset || recordViewport.superview == nil
+                    || !LibraryRendering.sameItems(previousRecords, records, by: LibraryRendering.sameValue)
                 if changed {
-                    recordViewport.setItems(records, key: \.id, reset: reset || previousRecords == nil) { record in
+                    recordViewport.setItems(records, key: \.id, reset: reset || previousRecords == nil,
+                                            sameValue: LibraryRendering.sameValue) { record in
                         let row = HUDRecordRowView()
                         row.update(record: record, isFocused: record.id == c.placeTargetID, placeTitle: c.placeTitle(for:),
                                    language: c.language, onFocus: { c.focusHUDCard(id: record.id) },

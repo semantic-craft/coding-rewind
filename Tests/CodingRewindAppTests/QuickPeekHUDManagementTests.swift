@@ -471,6 +471,43 @@ private struct HUDManagementUnusedCapturer: SelectionCapturing {
 }
 
 extension AppShortcutsTests {
+    @Test func quickPeekHUDManagementTestsRefreshVerbatimBytes() async throws {
+        let harness = try HUDManagementHarness.make()
+        defer { harness.tearDown() }
+        try #require(LibraryRendering.windowed)
+        let c = harness.coordinator
+        let id = "rw-normalization"
+        let now = Date()
+        let nfd = "cafe\u{301}", nfc = "caf\u{E9}"
+        var copies: [[UInt8]] = []
+        c.onCopyText = { copies.append(Array($0.utf8)) }
+        c.focusedCardID = id
+        c.cardDetailStates[id] = .loaded(.init(context: nil, notes: [], isCompleteFromServer: true))
+        func card(_ text: String) -> RewindCard {
+            RewindCard(id: id, rawContent: text, status: .ready, sourcePlatform: "macos",
+                       sourceTitle: "Mac", verbatimText: text, createdAt: now, isOfflinePending: true)
+        }
+        func shows(_ text: String, in view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.stringValue.utf8.elementsEqual(text.utf8) { return true }
+            return view.subviews.contains { shows(text, in: $0) }
+        }
+        c.cards = [card(nfd)]
+        harness.panel.presentNonActivating()
+        for text in [nfd, nfc] {
+            c.cards[0] = card(text)
+            try await flushAppKitUpdates()
+            let row = try #require(findMgmtAXElement(identifier: AXID.HUD.card(id), in: harness.panel) as? ClipSurface)
+            let menu = try #require(row.menu)
+            let index = try #require(menu.items.firstIndex { $0.title == AppStrings.copyClipTextMenu(in: c.language) })
+            let inspector = try #require(findMgmtAXElement(identifier: AXID.HUD.Inspector.container, in: harness.panel) as? HUDCardInspectorView)
+            #expect(shows(text, in: inspector))
+            copies.removeAll()
+            menu.performActionForItem(at: index)
+            #expect(pressMgmtAXElement(identifier: AXID.HUD.Inspector.copyText, in: inspector))
+            #expect(copies == [Array(text.utf8), Array(text.utf8)])
+        }
+    }
+
     @Test func quickPeekHUDManagementTestsWindowedStateAndJump() async throws {
         let harness = try HUDManagementHarness.make()
         defer { harness.tearDown() }
